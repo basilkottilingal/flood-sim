@@ -309,21 +309,21 @@ int hm_compact_morton (Hmesh * M, uint32_t ** remap)
   memcpy (order[0], C->order, (size_t) n0 * sizeof (uint32_t));
   hm_sort_keys (key0, order[0], n0, 0, HM_DIMENSION * HM_MORTON_BITS,
                 scratch_for (C, n0));
+  /* a simplex by the smallest of its points' keys (hm_simplex_keys ()),
+     those the cache holds */
+  uint64_t * byid = grow (NULL, hm_end (M, 0), sizeof (uint64_t));
+  for (uint32_t a = 0; a < n0; a++)
+    byid[C->order[a]] = C->key[a];
   uint64_t * key = NULL;
   for (int k = 1; k <= M->dim; k++) {
-    uint32_t n = hm_count (M, k), a = 0;
+    uint32_t n = hm_count (M, k);
     order[k] = grow (NULL, n, sizeof (uint32_t));
     key = grow (key, n, sizeof (uint64_t));
-    hm_foreach (M, k, s) {
-      double c[HM_DIMENSION];
-      hm_centroid (M, k, s, c);
-      key[a] = hm_morton_key (c, M->origin, M->size);
-      order[k][a++] = s;
-    }
+    hm_simplex_keys (M, k, byid, key, order[k]);
     hm_sort_keys (key, order[k], n, 0, HM_DIMENSION * HM_MORTON_BITS,
                   scratch_for (C, n));
   }
-  free (key);
+  free (key), free (byid);
   int r = hm_compact_order (M, order, remap);
   for (int k = 0; k <= M->dim; k++)
     free (order[k]);
@@ -345,6 +345,33 @@ int hm_compact_morton (Hmesh * M, uint32_t ** remap)
     for (uint32_t a = C->start[q]; a < C->stop[q]; a++)
       C->leaf_of[a] = q;
   C->mesh_generation = M->generation;
+  return 0;
+}
+
+int hm_tree_compact_order (Hmesh * M, uint32_t * const * order,
+                           uint32_t ** remap)
+{
+  HmTreeCache * C = M->ext;
+  int fresh = C && C->valid && C->mesh_generation == M->generation &&
+    C->tree_generation == tree_generation;
+  uint32_t * map[HM_LEVELS] = { NULL, NULL, NULL, NULL };
+  uint32_t ** r = remap ? remap : map;
+  if (hm_compact_order (M, order, r))
+    return -1;
+  if (fresh) {
+    /* the keys and the leaves' ranges stay: only the ids change */
+    for (uint32_t a = 0; a < C->n; a++)
+      C->order[a] = r[0][C->order[a]];
+    for (uint32_t v = 0; v < hm_end (M, 0); v++)
+      C->leaf_of[v] = HM_NONE;
+    for (uint32_t q = 0; q < C->nleaves; q++)
+      for (uint32_t a = C->start[q]; a < C->stop[q]; a++)
+        C->leaf_of[C->order[a]] = q;
+    C->mesh_generation = M->generation;
+  }
+  if (!remap)
+    for (int k = 0; k <= M->dim; k++)
+      free (map[k]);
   return 0;
 }
 

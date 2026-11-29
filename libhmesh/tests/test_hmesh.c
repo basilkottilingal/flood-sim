@@ -8,6 +8,9 @@
 ..   d d = 0, measures, the one-ring by next and twin
 ..   removals and additions at random, then compaction: every invariant
 ..   (hm_check ()), and the fields moved with their simplices
+..   compaction with fields of 1, 2, 3, 4, 8, 12 and 16 bytes on every
+..   level, each byte a hash of the simplex's points' positions: every
+..   level shuffled, the identity, the top level alone, the points alone
 ..   what is refused
 ..   the time of a removal and an addition
 */
@@ -15,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 #include <time.h>
 
 #include "hmesh.h"
@@ -728,6 +732,119 @@ static void test_generations (void)
   hmesh_free (M);
 }
 
+/* a simplex's hash from its points' positions, whatever its id or the
+   order of its points */
+static uint64_t simplex_hash (const Hmesh * M, int k, uint32_t s)
+{
+  uint64_t h = 0;
+  for (int i = 0; i <= k; i++) {
+    uint32_t v = hm_vertex (M, k, s, i);
+    uint64_t g = 0x9E3779B97F4A7C15ull;
+    for (int d = 0; d < HM_DIMENSION; d++) {
+      double x = hm_x (M, d)[v];
+      uint64_t b;
+      memcpy (&b, &x, sizeof (b));
+      g = (g ^ b) * 0xBF58476D1CE4E5B9ull;
+      g ^= g >> 31;
+    }
+    h += g;
+  }
+  return h;
+}
+
+static unsigned char hash_byte (uint64_t h, size_t j)
+{
+  return (unsigned char) ((h >> (8 * (j % 8))) ^ j);
+}
+
+/* fields of several sizes on every level, from the hashes */
+static const size_t sizes[] = { 1, 2, 3, 4, 8, 12, 16 };
+#define NSIZES ((int) (sizeof (sizes) / sizeof (sizes[0])))
+
+static void fill_sized (Hmesh * M, int (* f)[NSIZES])
+{
+  for (int k = 0; k <= M->dim; k++)
+    for (int a = 0; a < NSIZES; a++) {
+      unsigned char * p = hm_field (M, f[k][a], 0);
+      hm_foreach (M, k, s) {
+        uint64_t h = simplex_hash (M, k, s);
+        for (size_t j = 0; j < sizes[a]; j++)
+          p[(size_t) s * sizes[a] + j] = hash_byte (h, j);
+      }
+    }
+}
+
+static uint32_t sized_wrong (const Hmesh * M, int (* f)[NSIZES])
+{
+  uint32_t bad = 0;
+  for (int k = 0; k <= M->dim; k++)
+    for (int a = 0; a < NSIZES; a++) {
+      const unsigned char * p = hm_field (M, f[k][a], 0);
+      hm_foreach (M, k, s) {
+        uint64_t h = simplex_hash (M, k, s);
+        for (size_t j = 0; j < sizes[a]; j++)
+          bad += p[(size_t) s * sizes[a] + j] != hash_byte (h, j);
+      }
+    }
+  return bad;
+}
+
+/* the ids in use of level k, shuffled (or in order) */
+static uint32_t * ids_of (const Hmesh * M, int k, int shuffle)
+{
+  uint32_t n = hm_count (M, k), a = 0;
+  uint32_t * o = malloc ((n ? n : 1) * sizeof (uint32_t));
+  hm_foreach (M, k, s)
+    o[a++] = s;
+  for (uint32_t i = n; shuffle && i > 1; i--) {
+    uint32_t j = rnd (i), t = o[i - 1];
+    o[i - 1] = o[j], o[j] = t;
+  }
+  return o;
+}
+
+static void test_compact_sizes (int m)
+{
+  Hmesh * M = mesh (m, 0);
+  int f[HM_LEVELS][NSIZES];
+  for (int k = 0; k <= m; k++)
+    for (int a = 0; a < NSIZES; a++) {
+      char name[32];
+      snprintf (name, sizeof (name), "b%d_%zu", k, sizes[a]);
+      f[k][a] = hm_field_new (M, k, name, 1, sizes[a]);
+    }
+  /* holes first: some top simplices out, so the first compaction moves */
+  for (uint32_t r = 0; r < hm_count (M, m) / 8; r++) {
+    uint32_t s = hm_alive_from (M, m, rnd (hm_end (M, m)));
+    if (s != HM_NONE)
+      hm_remove_closure (M, m, s);
+  }
+  fill_sized (M, f);
+  long chi = euler (M);
+  const char * what[4] = { "every level shuffled", "the identity",
+                           "the top level shuffled", "the points shuffled" };
+  for (int c = 0; c < 4; c++) {
+    uint32_t * order[HM_LEVELS] = { NULL, NULL, NULL, NULL };
+    for (int k = 0; k <= m; k++) {
+      int shuffle = c == 0 || (c == 2 && k == m) || (c == 3 && k == 0);
+      order[k] = ids_of (M, k, shuffle);
+    }
+    double x0 = hm_x (M, 0)[order[0][0]];
+    CHECK (hm_compact_order (M, order, NULL) == 0, "sizes %d, %s: refused",
+           m, what[c]);
+    CHECK (hm_x (M, 0)[0] == x0, "sizes %d, %s: point 0 not order[0][0]", m,
+           what[c]);
+    CHECK (hm_check (M) == 0, "sizes %d, %s: invariants", m, what[c]);
+    CHECK (euler (M) == chi, "sizes %d, %s: Euler %ld, not %ld", m, what[c],
+           euler (M), chi);
+    uint32_t bad = sized_wrong (M, f);
+    CHECK (bad == 0, "sizes %d, %s: %u field bytes wrong", m, what[c], bad);
+    for (int k = 0; k <= m; k++)
+      free (order[k]);
+  }
+  hmesh_free (M);
+}
+
 int main (void)
 {
   test_generations ();
@@ -737,6 +854,8 @@ int main (void)
   test_closed ();
   for (int m = 1; m <= HM_DIMENSION; m++)
     test_churn (m);
+  for (int m = 1; m <= HM_DIMENSION; m++)
+    test_compact_sizes (m);
   test_refused ();
   test_corrupt ();
   bench ();

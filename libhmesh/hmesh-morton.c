@@ -63,6 +63,21 @@ uint64_t hm_morton_cell (const int * ijk, int level)
   return hm_morton_encode (q);
 }
 
+uint32_t hm_simplex_keys (const Hmesh * M, int k, const uint64_t * pkey,
+                          uint64_t * key, uint32_t * id)
+{
+  uint32_t n = 0;
+  hm_foreach (M, k, s) {
+    uint64_t m = pkey[hm_vertex (M, k, s, 0)];
+    for (int i = 1; i <= k; i++) {
+      uint64_t q = pkey[hm_vertex (M, k, s, i)];
+      m = q < m ? q : m;
+    }
+    key[n] = m, id[n++] = s;
+  }
+  return n;
+}
+
 /* bits lo to hi - 1 of the keys, as a mask after the shift by lo */
 static inline uint64_t field_mask (int lo, int hi)
 {

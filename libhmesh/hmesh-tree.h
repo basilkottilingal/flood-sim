@@ -52,10 +52,17 @@
   .. the next call.
   ..
   .. hm_compact_morton (M, remap): every level renumbered along the curve:
-  .. the points by their keys, a k-simplex by the key of its centroid
-  .. (hm_compact_order ()). Then the points' ids are the cache's order,
+  .. the points by their keys, a k-simplex by the smallest of its points'
+  .. keys (hm_simplex_keys (), hmesh-morton.h; equal keys keep their order),
+  .. by hm_compact_order (). Then the points' ids are the cache's order,
   .. order[a] = a, and a leaf's points are the ids start[q] ... stop[q] - 1:
   .. its fields, read in memory order. -1 if the cache cannot be made.
+  ..
+  .. hm_tree_compact_order (M, order, remap): hm_compact_order () (hmesh.h),
+  .. the cache kept: if it was up to date, the points' new ids are put in
+  .. it (order[], leaf_of[]; the keys and the leaves' ranges stay), so that
+  .. the next hm_tree_cache () does not sort again. -1, nothing changed, as
+  .. hm_compact_order ().
   */
 
   /*
@@ -110,6 +117,9 @@
   int                 hm_tree_clip (Hmesh * M);
   const HmTreeCache * hm_tree_cache (Hmesh * M);
   int                 hm_compact_morton (Hmesh * M, uint32_t ** remap);
+  int                 hm_tree_compact_order (Hmesh * M,
+                                             uint32_t * const * order,
+                                             uint32_t ** remap);
   long                hm_tree_from_function (Hmesh * M, HmFunction f);
   uint32_t            hm_tree_locate (Hmesh * M, const double * x);
   double              hm_tree_cell_size (Hmesh * M, const double * x);

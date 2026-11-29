@@ -46,9 +46,10 @@
   ..   hm_part_distribute (P)     every process keeps its held set: owners
   ..                              set, n_f counted on the whole mesh first,
   ..                              the rest removed, each level compacted
-  ..                              owned first. 0, or -1 if a simplex r owns
-  ..                              has a point in no leaf here (edges longer
-  ..                              than the design allows)
+  ..                              along the curve, owned first (S6). 0,
+  ..                              or -1 if a simplex r owns has a point in
+  ..                              no leaf here (edges longer than the
+  ..                              design allows)
   ..   hm_part_point_owner (P, x) the owner of a point at x
   ..   hm_part_owner (P, k, s)    a held simplex's owner, as last set
   ..   hm_part_owned (P, k)       after distribute: ids < this are owned
@@ -77,7 +78,14 @@
   ..       n_f; each receiver adds what it lacks, level by level (faces
   ..       first, by hm_add (), edges not checked: the move stretches
   ..       them), and drops what it neither owns nor was sent
-  ..   S6  owned first again, the map; c brought up to date from the
+  ..   S6  each level along the curve and owned first, by a counting
+  ..       sort: a simplex in the bucket of its point of lowest rank in
+  ..       the tree's cache (hm_tree_cache ()), the owned points' ranks
+  ..       one run taken first: the owned simplices, the ghosts below,
+  ..       those above, each in the curve's order (by keys,
+  ..       hm_simplex_keys (), without the cache); the cache kept
+  ..       (hm_tree_compact_order ()); the map again; c brought up to
+  ..       date from the
   ..       mesh as it is then (hm_advect_end ()), in the cells of the
   ..       process's own leaves
   .. Returns manifold_advect ()'s values: -1 refused, -2 cannot run, else
@@ -95,8 +103,12 @@
   ..         last refresh
   ..     R2  each simplex with its closure, from the old owner of its
   ..         carrier (its first point the new owner owns) to its new
-  ..         owner; the pairs found by MPI_Alltoall of the sizes (the
-  ..         tree's own migration pairs: libb-amr does not give them)
+  ..         owner, along the tree's own migration pairs, found from the
+  ..         old and new first keys with no message: each process talks
+  ..         to the ranks whose old interval meets its new one, or whose
+  ..         new one meets its old one, sizes first (doc/hmesh.tex,
+  ..         proposition "R2's pairs from the keys"); MPI_Alltoall only
+  ..         if no partition was kept at the last refresh
   ..     R3  each maximal simplex with its closure, from its new owner to
   ..         the new peers its grown box reaches: owners then hold their
   ..         stars

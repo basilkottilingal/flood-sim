@@ -42,6 +42,18 @@
   ..
   ..   hm_sort_scratch (n)    bytes of scratch for n keys
   ..   hm_sort_keys (...)     sorted check, insertion or radix
+  ..
+  .. A simplex's key is the smallest of its points' keys: the simplex goes
+  .. with its lowest point along the curve. libb-amr's partition gives each
+  .. process a range of keys, so the owner of that key is the smallest of
+  .. the points' owners, the owner of the simplex (hmesh-mpi.h, the min
+  .. rule). Sorted by these keys, the simplices a process owns are one run.
+  ..
+  ..   hm_simplex_keys (M, k, pkey, key, id)
+  ..                          every k-simplex in use, in the order of ids:
+  ..                          id[a] the simplex, key[a] the smallest of
+  ..                          pkey[] (a key a point id) at its points. The
+  ..                          number of them, hm_count (M, k)
   */
 
   #include <stddef.h>
@@ -63,5 +75,7 @@
   size_t   hm_sort_scratch (uint32_t n);
   void     hm_sort_keys (uint64_t * key, uint32_t * id, uint32_t n, int lo,
                          int hi, void * scratch);
+  uint32_t hm_simplex_keys (const Hmesh * M, int k, const uint64_t * pkey,
+                            uint64_t * key, uint32_t * id);
 
 #endif

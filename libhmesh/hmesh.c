@@ -448,16 +448,68 @@ int hm_remove_closure (Hmesh * M, int k, uint32_t s)
 
 /* -------- compaction -------- */
 
+/* q[t] = p[inv[t]], t < n, entries of e bytes: inlined with e a constant,
+   the memcpy is one load and one store */
+static inline __attribute__ ((always_inline))
+void gather (char * q, const char * p, size_t e, const uint32_t * inv,
+             uint32_t n)
+{
+  for (uint32_t t = 0; t < n; t++)
+    memcpy (q + (size_t) t * e, p + (size_t) inv[t] * e, e);
+}
+
 /* a new array of cap entries of e bytes: entry t is entry inv[t] of p,
-   t < n; p freed */
+   t < n; p freed. 4 and 8 bytes (ids, owners, floats, doubles) by their
+   own loops: a memcpy of a size known only here is a call an entry */
 static void * permuted (void * p, size_t e, uint32_t cap, const uint32_t * inv,
                         uint32_t n)
 {
   char * q = xrealloc (NULL, (size_t) (cap ? cap : 1) * e);
-  for (uint32_t t = 0; t < n; t++)
-    memcpy (q + (size_t) t * e, (char *) p + (size_t) inv[t] * e, e);
+  if (e == 8)
+    gather (q, p, 8, inv, n);
+  else if (e == 4)
+    gather (q, p, 4, inv, n);
+  else
+    gather (q, p, e, inv, n);
   free (p);
   return q;
+}
+
+/* level k's halves into new arrays, every reference through the maps:
+   inlined with k a constant, the divisions by k + 1 are multiplies */
+static inline __attribute__ ((always_inline))
+void relink_halves (HmLevel * l, int k, uint32_t * const * map,
+                    const uint32_t * inv)
+{
+  uint32_t a = (uint32_t) k + 1, n = l->n, cap = l->cap ? l->cap : 1;
+  uint32_t * vert = xrealloc (NULL, (size_t) a * cap * sizeof (uint32_t));
+  uint32_t * twin = xrealloc (NULL, (size_t) a * cap * sizeof (uint32_t));
+  uint32_t * facet = xrealloc (NULL, (size_t) a * cap * sizeof (uint32_t));
+  for (uint32_t t = 0; t < n; t++)
+    for (uint32_t i = 0; i < a; i++) {
+      uint32_t src = a * inv[t] + i, dst = a * t + i;
+      uint32_t tw = l->twin[src], fc = l->facet[src];
+      vert[dst] = map[0][l->vert[src]];
+      twin[dst] = a * map[k][tw / a] + tw % a;
+      facet[dst] = map[k - 1][fc & ~HM_FLIP] | (fc & HM_FLIP);
+    }
+  free (l->vert), free (l->twin), free (l->facet);
+  l->vert = vert, l->twin = twin, l->facet = facet;
+}
+
+/* level k's uses (a half of level k + 1 on each k-simplex), the same */
+static inline __attribute__ ((always_inline))
+void relink_uses (HmLevel * l, int k, uint32_t * const * map,
+                  const uint32_t * inv)
+{
+  uint32_t b = (uint32_t) k + 2, n = l->n, cap = l->cap ? l->cap : 1;
+  uint32_t * use = xrealloc (NULL, (size_t) cap * sizeof (uint32_t));
+  for (uint32_t t = 0; t < n; t++) {
+    uint32_t u = l->use[inv[t]];
+    use[t] = u == HM_NONE ? HM_NONE : b * map[k + 1][u / b] + u % b;
+  }
+  free (l->use);
+  l->use = use;
 }
 
 int hm_compact_order (Hmesh * M, uint32_t * const * order, uint32_t ** remap)
@@ -495,43 +547,44 @@ int hm_compact_order (Hmesh * M, uint32_t * const * order, uint32_t ** remap)
     return -1;
   }
 
-  /* each level into new arrays, every reference through the maps */
+  /* a level is the same if its ids stay where they are, with no holes */
+  int same[HM_LEVELS + 1] = { 0 };
   for (int k = 0; k <= m; k++) {
     HmLevel * l = &M->level[k];
-    uint32_t a = (uint32_t) k + 1, b = (uint32_t) k + 2, n = l->n;
-    uint32_t cap = l->cap ? l->cap : 1;
-    if (k >= 1) {
-      uint32_t * vert = xrealloc (NULL, (size_t) a * cap * sizeof (uint32_t));
-      uint32_t * twin = xrealloc (NULL, (size_t) a * cap * sizeof (uint32_t));
-      uint32_t * facet = xrealloc (NULL, (size_t) a * cap * sizeof (uint32_t));
-      for (uint32_t t = 0; t < n; t++)
-        for (uint32_t i = 0; i < a; i++) {
-          uint32_t src = a * inv[k][t] + i, dst = a * t + i;
-          uint32_t tw = l->twin[src], fc = l->facet[src];
-          vert[dst] = map[0][l->vert[src]];
-          twin[dst] = a * map[k][tw / a] + tw % a;
-          facet[dst] = map[k - 1][fc & ~HM_FLIP] | (fc & HM_FLIP);
-        }
-      free (l->vert), free (l->twin), free (l->facet);
-      l->vert = vert, l->twin = twin, l->facet = facet;
-    }
-    if (k < m) {
-      uint32_t * use = xrealloc (NULL, (size_t) cap * sizeof (uint32_t));
-      for (uint32_t t = 0; t < n; t++) {
-        uint32_t u = l->use[inv[k][t]];
-        use[t] = u == HM_NONE ? HM_NONE : b * map[k + 1][u / b] + u % b;
+    same[k] = l->end == l->n;
+    for (uint32_t t = 0; t < l->n && same[k]; t++)
+      same[k] = inv[k][t] == t;
+  }
+  same[m + 1] = 1;
+
+  /* each level into new arrays, every reference through the maps; what
+     reads only levels that stay the same is left as it is */
+  for (int k = 0; k <= m; k++) {
+    HmLevel * l = &M->level[k];
+    uint32_t n = l->n, cap = l->cap ? l->cap : 1;
+    if (k >= 1 && !(same[0] && same[k - 1] && same[k]))
+      switch (k) {                     /* k a constant in each */
+      case 1: relink_halves (l, 1, map, inv[1]); break;
+      case 2: relink_halves (l, 2, map, inv[2]); break;
+      default: relink_halves (l, 3, map, inv[3]); break;
       }
-      free (l->use);
-      l->use = use;
+    if (k < m && !(same[k] && same[k + 1]))
+      switch (k) {
+      case 0: relink_uses (l, 0, map, inv[0]); break;
+      case 1: relink_uses (l, 1, map, inv[1]); break;
+      default: relink_uses (l, 2, map, inv[2]); break;
+      }
+    if (!same[k]) {
+      if (k == 0)
+        for (int d = 0; d < HM_DIMENSION; d++)
+          M->x[d] = permuted (M->x[d], sizeof (double), cap, inv[k], n);
+      for (int f = 0; f < M->nfield; f++)
+        if (M->field[f].level == k)
+          for (int c = 0; c < M->field[f].ncomp; c++)
+            M->field[f].data[c] = permuted (M->field[f].data[c],
+                                            M->field[f].esize, cap, inv[k],
+                                            n);
     }
-    if (k == 0)
-      for (int d = 0; d < HM_DIMENSION; d++)
-        M->x[d] = permuted (M->x[d], sizeof (double), cap, inv[k], n);
-    for (int f = 0; f < M->nfield; f++)
-      if (M->field[f].level == k)
-        for (int c = 0; c < M->field[f].ncomp; c++)
-          M->field[f].data[c] = permuted (M->field[f].data[c],
-                                          M->field[f].esize, cap, inv[k], n);
     /* the bits: n ones, then zeros */
     if (l->alive)
       memset (l->alive, 0, words (l->end) * sizeof (uint64_t));

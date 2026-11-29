@@ -89,17 +89,36 @@ static Index index_of (int level, const long * i)
   return p;
 }
 
-static int owner_of_key (const TreePartition * T, uint64_t key)
+/* the inverse: i[] of an index, 0 above the dimension */
+static void ijk_of (Index p, long * i)
 {
-  int lo = 0, hi = T->npe;             /* key_first [lo] <= key < [hi] */
+  i[0] = p.i, i[1] = i[2] = 0;
+#if D >= 2
+  i[1] = p.j;
+#endif
+#if D >= 3
+  i[2] = p.k;
+#endif
+}
+
+/* the owner of key under the first keys K[0 ... npe] (the last
+   UINT64_MAX; a process with no leaves has the next one's) */
+static int key_owner (const uint64_t * K, int npe, uint64_t key)
+{
+  int lo = 0, hi = npe;                /* K [lo] <= key < K [hi] */
   while (hi - lo > 1) {
     int mid = (lo + hi) / 2;
-    if (T->key_first[mid] <= key)
+    if (K[mid] <= key)
       lo = mid;
     else
       hi = mid;
   }
   return lo;
+}
+
+static int owner_of_key (const TreePartition * T, uint64_t key)
+{
+  return key_owner (T->key_first, T->npe, key);
 }
 
 /* the key of the node of the deepest level at x */
@@ -189,9 +208,14 @@ static uint32_t hslot (const HmPart * P, uint64_t g)
 static void hash_build (HmPart * P)
 {
   Hmesh * M = P->M;
-  uint32_t n = hm_count (M, 0), cap = 16;
-  while (cap < 2 * n)
-    cap *= 2;
+  uint32_t n = hm_count (M, 0);
+  /* a power of 2, at least twice the points: 0 if it overflows */
+  uint32_t cap = n > UINT32_MAX / 2 ? 0 : bits_ceil_pow2_u32 (2 * n);
+  if (!cap) {
+    fprintf (stderr, "hmesh-mpi: %u points, too many for the id map\n", n);
+    abort ();
+  }
+  cap = cap < 16 ? 16 : cap;
   free (P->hkey), free (P->hval);
   P->hkey = grab (cap, sizeof (uint64_t));
   P->hval = grab (cap, sizeof (uint32_t));
@@ -332,33 +356,40 @@ static void set_owners (HmPart * P)
 
 static int compact_owned (HmPart * P);
 
-/* s in A_r: owned, or its box grown by eps meets one of r's leaves; *far
-   counts owned ones with a point in no leaf here */
-static int reached (HmPart * P, int k, uint32_t s, int * far)
+/* the box of simplex s grown by half the largest cell at its points */
+static int grown_box (const HmPart * P, int k, uint32_t s, double * lo,
+                      double * hi)
 {
   Hmesh * M = P->M;
-  int own = owners (P, k)[s] == P->rank;
-  double lo[3], hi[3], hmax = 0.;
+  double hmax = 0.;
   for (int d = 0; d < D; d++)
     lo[d] = HUGE_VAL, hi[d] = -HUGE_VAL;
   for (int i = 0; i <= k; i++) {
     double x[3];
     point_of (M, hm_vertex (M, k, s, i), x);
     double h = hm_tree_cell_size (M, x);
-    if (h <= 0.) {                     /* in no leaf here */
-      if (own)
-        (*far)++;
-      return own;
-    }
+    if (h <= 0.)
+      return -1;
     hmax = fmax (hmax, h);
     for (int d = 0; d < D; d++)
       lo[d] = fmin (lo[d], x[d]), hi[d] = fmax (hi[d], x[d]);
   }
-  if (own)
-    return 1;
   for (int d = 0; d < D; d++)
     lo[d] -= 0.5 * hmax, hi[d] += 0.5 * hmax;
-  return hm_part_box_meets (P, lo, hi);
+  return 0;
+}
+
+/* s in A_r: owned, or its box grown by half the largest cell meets one of
+   r's leaves; *far counts owned ones with a point in no leaf here */
+static int reached (HmPart * P, int k, uint32_t s, int * far)
+{
+  int own = owners (P, k)[s] == P->rank;
+  double lo[3], hi[3];
+  if (grown_box (P, k, s, lo, hi)) {   /* a point in no leaf here */
+    *far += own;
+    return own;
+  }
+  return own || hm_part_box_meets (P, lo, hi);
 }
 
 int hm_part_distribute (HmPart * P)
@@ -401,25 +432,121 @@ int hm_part_distribute (HmPart * P)
   return far || bad ? -1 : 0;
 }
 
-/* every level renumbered, owned first; the map made again */
+/* the orders without the tree's cache: a simplex by the smallest of its
+   points' keys (hm_simplex_keys ()), sorted, then owned first */
+static void orders_by_keys (HmPart * P, uint32_t ** order)
+{
+  Hmesh * M = P->M;
+  int m = M->dim;
+  uint32_t cap = 1;
+  for (int k = 0; k <= m; k++)
+    cap = hm_count (M, k) > cap ? hm_count (M, k) : cap;
+  uint64_t * pkey = grab (hm_end (M, 0), sizeof (uint64_t));
+  hm_foreach (M, 0, v) {
+    double x[3];
+    point_of (M, v, x);
+    pkey[v] = hm_morton_key (x, M->origin, M->size);
+  }
+  uint64_t * key = grab (cap, sizeof (uint64_t));
+  uint32_t * by = grab (cap, sizeof (uint32_t));
+  void * scratch = grab (hm_sort_scratch (cap), 1);
+  for (int k = 0; k <= m; k++) {
+    uint32_t nk = hm_simplex_keys (M, k, pkey, key, by);
+    hm_sort_keys (key, by, nk, 0, D * HM_MORTON_BITS, scratch);
+    const int32_t * o = owners (P, k);
+    uint32_t n = 0;
+    for (uint32_t a = 0; a < nk; a++)
+      if (o[by[a]] == P->rank)
+        order[k][n++] = by[a];
+    P->nowned[k] = n;
+    for (uint32_t a = 0; a < nk; a++)
+      if (o[by[a]] != P->rank)
+        order[k][n++] = by[a];
+  }
+  free (pkey), free (key), free (by), free (scratch);
+}
+
+/* the orders from the tree's cache, by a counting sort: a point's rank
+   is its place in the cache's order (along the curve to the finest
+   cells), a simplex goes to the bucket of its point of lowest rank. The
+   owners grow along the curve, so the owned points are the ranks [a, b),
+   and a simplex is owned if that point is: the buckets taken a ... b - 1,
+   then 0 ... a - 1, then b ... n - 1 give the owned simplices first, then
+   the ghosts below and above, each along the curve; the scatter in the
+   order of the ids keeps it in a bucket. -1 if the owned points are not
+   one run, or the cache misses points (a bug) */
+static int orders_by_ranks (HmPart * P, const HmTreeCache * C,
+                            uint32_t ** order)
+{
+  Hmesh * M = P->M;
+  int m = M->dim;
+  const int32_t * o0 = owners (P, 0);
+  uint32_t n0 = C->n, a0 = n0, b0 = 0, nown = 0;
+  for (uint32_t r = 0; r < n0; r++)
+    if (o0[C->order[r]] == P->rank)
+      a0 = r < a0 ? r : a0, b0 = r + 1, nown++;
+  if (!nown)
+    a0 = b0 = 0;
+  if (b0 - a0 != nown || n0 != hm_count (M, 0))
+    return -1;
+  /* a rank's bucket: the owned run first, then those below, then above */
+#define BUCKET(r) ((r) < a0 ? nown + (r) : (r) < b0 ? (r) - a0 : (r))
+  uint32_t * rank = grab (hm_end (M, 0), sizeof (uint32_t));
+  for (uint32_t r = 0; r < n0; r++) {
+    rank[C->order[r]] = r;
+    order[0][BUCKET (r)] = C->order[r];
+  }
+  P->nowned[0] = nown;
+  uint32_t cap = 1;
+  for (int k = 1; k <= m; k++)
+    cap = hm_count (M, k) > cap ? hm_count (M, k) : cap;
+  uint32_t * start = grab ((size_t) n0 + 1, sizeof (uint32_t));
+  uint32_t * bucket = grab (cap, sizeof (uint32_t));
+  for (int k = 1; k <= m; k++) {
+    memset (start, 0, ((size_t) n0 + 1) * sizeof (uint32_t));
+    uint32_t t = 0;
+    hm_foreach (M, k, s) {
+      uint32_t r = rank[hm_vertex (M, k, s, 0)];
+      for (int i = 1; i <= k; i++) {
+        uint32_t q = rank[hm_vertex (M, k, s, i)];
+        r = q < r ? q : r;
+      }
+      bucket[t] = BUCKET (r);
+      start[bucket[t++] + 1]++;
+    }
+    for (uint32_t p = 0; p < n0; p++)      /* each bucket's first place */
+      start[p + 1] += start[p];
+    P->nowned[k] = start[nown];
+    t = 0;
+    hm_foreach (M, k, s)
+      order[k][start[bucket[t++]]++] = s;
+  }
+#undef BUCKET
+  free (rank), free (start), free (bucket);
+  return 0;
+}
+
+/* every level renumbered along the curve and owned first (S6): from the
+   tree's cache by ranks, else by keys; the cache kept up to date
+   through the compaction; the map made again */
 static int compact_owned (HmPart * P)
 {
   Hmesh * M = P->M;
   int m = M->dim, bad = 0;
   uint32_t * order[HM_LEVELS] = { NULL };
-  for (int k = 0; k <= m; k++) {
+  for (int k = 0; k <= m; k++)
     order[k] = grab (hm_count (M, k), sizeof (uint32_t));
-    const int32_t * o = owners (P, k);
-    uint32_t n = 0;
-    hm_foreach (M, k, s)
-      if (o[s] == P->rank)
-        order[k][n++] = s;
-    P->nowned[k] = n;
-    hm_foreach (M, k, s)
-      if (o[s] != P->rank)
-        order[k][n++] = s;
+  /* sorted again here if the points changed, as the next step would */
+  const HmTreeCache * C = hm_tree_cache (M);
+  if (!C || orders_by_ranks (P, C, order)) {
+    if (C) {
+      fprintf (stderr, "hmesh-mpi: the owned points not one run of the "
+               "curve\n");
+      bad++;
+    }
+    orders_by_keys (P, order);
   }
-  if (hm_compact_order (M, order, NULL))
+  if (hm_tree_compact_order (M, order, NULL))
     bad++;
   for (int k = 0; k <= m; k++)
     free (order[k]);
@@ -438,10 +565,10 @@ typedef struct {
 static void put (Buf * b, const void * x, size_t n)
 {
   if (b->n + n > b->cap) {
-    size_t cap = b->cap ? 2 * b->cap : 4096;
-    while (cap < b->n + n)
-      cap *= 2;
-    unsigned char * q = realloc (b->p, cap);
+    /* a power of 2, 4096 at least: 0 if it overflows */
+    size_t cap = (size_t) bits_ceil_pow2_u64 ((uint64_t) (b->n + n));
+    cap = cap && cap < 4096 ? 4096 : cap;
+    unsigned char * q = cap ? realloc (b->p, cap) : NULL;
     if (!q) {
       fprintf (stderr, "hmesh-mpi: out of memory\n");
       abort ();
@@ -566,29 +693,6 @@ static void get_fields (const HmPart * P, int k, uint32_t s, Buf * b)
       for (int c = 0; c < M->field[f].ncomp; c++)
         get (b, (char *) M->field[f].data[c] + s * M->field[f].esize,
              M->field[f].esize);
-}
-
-/* the box of simplex s grown by half the largest cell at its points */
-static int grown_box (const HmPart * P, int k, uint32_t s, double * lo,
-                      double * hi)
-{
-  Hmesh * M = P->M;
-  double hmax = 0.;
-  for (int d = 0; d < D; d++)
-    lo[d] = HUGE_VAL, hi[d] = -HUGE_VAL;
-  for (int i = 0; i <= k; i++) {
-    double x[3];
-    point_of (M, hm_vertex (M, k, s, i), x);
-    double h = hm_tree_cell_size (M, x);
-    if (h <= 0.)
-      return -1;
-    hmax = fmax (hmax, h);
-    for (int d = 0; d < D; d++)
-      lo[d] = fmin (lo[d], x[d]), hi[d] = fmax (hi[d], x[d]);
-  }
-  for (int d = 0; d < D; d++)
-    lo[d] -= 0.5 * hmax, hi[d] += 0.5 * hmax;
-  return 0;
 }
 
 /* -------- entries: a simplex as its points' global ids -------- */
@@ -835,10 +939,7 @@ static int old_owner (const HmPart * P, const double * x)
 {
   if (!P->K)
     return P->rank;
-  TreePartition T;
-  T.npe = P->npe;
-  T.key_first = P->K;
-  return owner_of_key (&T, point_key (x));
+  return key_owner (P->K, P->npe, point_key (x));
 }
 
 /* buffers to any process: counts by MPI_Alltoall, then point to point
@@ -879,6 +980,90 @@ static void exchange_all (HmPart * P, Buf * send, Buf * recv, int tag)
 #endif
 }
 
+/* the ranks whose interval of the first keys K2 meets [a, b), in order,
+   into list; their number. A run of consecutive ranks (doc, proposition
+   "R2's pairs from the keys"), found from the owner of a */
+static int meeting (const uint64_t * K2, int npe, uint64_t a, uint64_t b,
+                    int * list)
+{
+  int n = 0;
+  if (a >= b)
+    return 0;
+  for (int r = key_owner (K2, npe, a); r < npe && K2[r] < b; r++) {
+    uint64_t lo = K2[r] > a ? K2[r] : a, hi = K2[r + 1] < b ? K2[r + 1] : b;
+    if (lo < hi)
+      list[n++] = r;
+  }
+  return n;
+}
+
+/* R2's exchange, from the first keys before (K) and after (K2): this
+   process receives only from the ranks whose old interval meets its new
+   one, and sends only to those whose new interval meets its old one
+   (doc, proposition "R2's pairs from the keys"); the sizes first, then
+   the bytes, point to point, as exchange (). send[r], recv[r] by rank.
+   The number of buffers for a rank outside these (a bug: not sent) */
+static int exchange_pairs (HmPart * P, const uint64_t * K,
+                           const uint64_t * K2, Buf * send, Buf * recv,
+                           int tag)
+{
+  int npe = P->npe, me = P->rank, bad = 0;
+  int * from = grab ((size_t) npe, sizeof (int));
+  int * to = grab ((size_t) npe, sizeof (int));
+  int nfrom = meeting (K, npe, K2[me], K2[me + 1], from);
+  int nto = meeting (K2, npe, K[me], K[me + 1], to);
+  for (int r = 0, i = 0; r < npe; r++) {
+    while (i < nto && to[i] < r)
+      i++;
+    if (r != me && send[r].n && !(i < nto && to[i] == r))
+      bad++;
+  }
+  for (int r = 0; r < npe; r++)
+    memset (&recv[r], 0, sizeof (Buf));
+  if (send[me].n) {
+    recv[me].p = grab (send[me].n, 1);
+    memcpy (recv[me].p, send[me].p, send[me].n);
+    recv[me].n = recv[me].cap = send[me].n;
+  }
+#ifdef _MPI
+  uint64_t * ns = grab ((size_t) nto + 1, sizeof (uint64_t));
+  uint64_t * nr = grab ((size_t) nfrom + 1, sizeof (uint64_t));
+  MPI_Request * rq = grab ((size_t) (nto + nfrom) + 1, sizeof (MPI_Request));
+  int nq = 0;
+  for (int i = 0; i < nfrom; i++)
+    if (from[i] != me)
+      MPI_Irecv (&nr[i], 8, MPI_BYTE, from[i], tag, MPI_COMM_WORLD,
+                 &rq[nq++]);
+  for (int i = 0; i < nto; i++)
+    if (to[i] != me) {
+      ns[i] = send[to[i]].n;
+      MPI_Isend (&ns[i], 8, MPI_BYTE, to[i], tag, MPI_COMM_WORLD,
+                 &rq[nq++]);
+    }
+  MPI_Waitall (nq, rq, MPI_STATUSES_IGNORE);
+  nq = 0;
+  for (int i = 0; i < nfrom; i++) {
+    int r = from[i];
+    if (r == me || !nr[i])
+      continue;
+    recv[r].n = recv[r].cap = nr[i];
+    recv[r].p = grab (nr[i], 1);
+    MPI_Irecv (recv[r].p, (int) nr[i], MPI_BYTE, r, tag + 1, MPI_COMM_WORLD,
+               &rq[nq++]);
+  }
+  for (int i = 0; i < nto; i++)
+    if (to[i] != me && ns[i])
+      MPI_Isend (send[to[i]].p, (int) ns[i], MPI_BYTE, to[i], tag + 1,
+                 MPI_COMM_WORLD, &rq[nq++]);
+  MPI_Waitall (nq, rq, MPI_STATUSES_IGNORE);
+  free (ns), free (nr), free (rq);
+#else
+  (void) tag;
+#endif
+  free (from), free (to);
+  return bad;
+}
+
 int hm_part_tree_changed (HmPart * P)
 {
   Hmesh * M = P->M;
@@ -912,7 +1097,13 @@ int hm_part_tree_changed (HmPart * P)
       }
     }
     free (was);
-    exchange_all (P, send, recv, 400);
+    /* along the tree's pairs, from the saved and the new first keys;
+       to all only if no partition was saved (none at the last refresh) */
+    const TreePartition * T = tree_get_partition ();
+    if (P->K && T)
+      bad += exchange_pairs (P, P->K, T->key_first, send, recv, 400);
+    else
+      exchange_all (P, send, recv, 400);
     bad += insert_entries (P, npe, recv, NULL);
     for (int r = 0; r < npe; r++) {
       free (send[r].p), free (recv[r].p);
@@ -987,13 +1178,8 @@ int hm_part_advect (HmPart * P, face_vector uf, scalar c, double dt,
     Index p = tc->leaves[TC->leaf_of[v]].p;
     double w = tree_get_size () / (double) (1L << p.level);
     double lo[3], hi[3];
-    long ijk[3] = { p.i, 0, 0 };
-#if D >= 2
-    ijk[1] = p.j;
-#endif
-#if D >= 3
-    ijk[2] = p.k;
-#endif
+    long ijk[3];
+    ijk_of (p, ijk);
     for (int d = 0; d < D; d++)
       lo[d] = tree_get_origin (d) + (double) ijk[d] * w, hi[d] = lo[d] + w;
     for (int i = 0; i < np; i++)

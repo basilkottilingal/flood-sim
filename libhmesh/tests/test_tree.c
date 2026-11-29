@@ -7,8 +7,11 @@
 ..   faces shared by two leaves to the upper one), the leaves' ranges, the
 ..   keys sorted, duplicates; again after the points moved, after the tree
 ..   was refined, after the domain moved under the points
-..   hm_compact_morton (): every level along the curve, fields moved, a
-..   leaf's points the ids of its range
+..   hm_compact_morton (): every level along the curve (a simplex by the
+..   smallest key of its points, made again here), fields moved, a leaf's
+..   points the ids of its range
+..   hm_tree_compact_order (): every level reversed, the cache kept up to
+..   date (not sorted again) and right by brute force
 ..   the time of the cache: sorted from nothing, again after small moves
 */
 
@@ -291,20 +294,52 @@ static void test_tree (void)
     bad += fabs (hm_val (M, fl, 0)[e] - hm_measure (M, 1, e)) >
       1e-6*hm_measure (M, 1, e);
   CHECK (bad == 0, "%u field values not moved along", bad);
-  uint64_t prev = 0;
-  hm_foreach (M, 1, e) {
-    double c[3];
-    hm_centroid (M, 1, e, c);
-    uint64_t k = hm_morton_key (c, M->origin, M->size);
-    bad += e && k < prev;
-    prev = k;
+  /* a simplex by the smallest key of its points, each made again here */
+  for (int k = 1; k <= M->dim; k++) {
+    uint64_t prev = 0;
+    bad = 0;
+    hm_foreach (M, k, s) {
+      uint64_t key = UINT64_MAX;
+      for (int i = 0; i <= k; i++) {
+        double x[3];
+        for (int d = 0; d < HM_DIMENSION; d++)
+          x[d] = hm_x (M, d)[hm_vertex (M, k, s, i)];
+        uint64_t q = hm_morton_key (x, M->origin, M->size);
+        key = q < key ? q : key;
+      }
+      bad += s && key < prev;
+      prev = key;
+    }
+    CHECK (bad == 0, "%u %d-simplices out of the curve's order", bad, k);
   }
-  CHECK (bad == 0, "%u edges out of the curve's order", bad);
+  bad = 0;
   for (uint32_t q = 0; C && q < C->nleaves; q++)
     hm_foreach_leaf_point (C, q, v)
       bad += v != a_v;
   CHECK (bad == 0, "a leaf's points not the ids of its range");
   check_cache (M, "compacted");
+
+  /* hm_tree_compact_order (): every level reversed, the cache kept up to
+     date (not sorted again), then checked by brute force */
+  {
+    uint32_t * rev[HM_LEVELS] = { NULL, NULL, NULL, NULL };
+    for (int k = 0; k <= M->dim; k++) {
+      uint32_t n = hm_count (M, k);
+      rev[k] = malloc ((n ? n : 1) * sizeof (uint32_t));
+      for (uint32_t t = 0; t < n; t++)
+        rev[k][t] = n - 1 - t;            /* dense after the compaction */
+    }
+    double x0 = hm_x (M, 0)[0];
+    CHECK (hm_tree_compact_order (M, rev, NULL) == 0,
+           "hm_tree_compact_order ()");
+    CHECK (hm_x (M, 0)[hm_count (M, 0) - 1] == x0, "not reversed");
+    C = M->ext;
+    CHECK (C->mesh_generation == M->generation && C->valid,
+           "the cache not kept up to date");
+    check_cache (M, "reversed, the cache kept");
+    for (int k = 0; k <= M->dim; k++)
+      free (rev[k]);
+  }
   free (oldx);
   for (int k = 0; k <= M->dim; k++)
     free (remap[k]);
