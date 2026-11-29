@@ -701,7 +701,7 @@ implicit in sorted keys, with at most one point a leaf, needs nothing more:
 the smallest cell about a point holding no other is set by the longest
 common prefix of its key with its neighbours' \cite{sundar, karras}.
 \fn{hm\_compact\_morton} renumbers every level along the curve (points by
-their keys, a simplex by its centroid's), so that a leaf's points are the
+their keys, a simplex by the smallest of its points' keys), so that a leaf's points are the
 ids \fn{start[q]} \ldots \fn{stop[q]} $- 1$ and are read in memory order.
 
 \subsection{The sort}
@@ -1108,6 +1108,20 @@ process may own a triangle and not one of its edges: a quantity on edges
 (a flux) is computed by the edge's owner. A simplex changes owner whenever
 one of its points does, so owners are made again after every move.
 
+The same rule orders the storage. A process owns a range of keys, and
+$\rho$ does not decrease along the curve, so the owner of the smallest key
+among a simplex's points is the smallest of their owners, $\varrho(s)$: the
+simplex goes with its lowest point, which lies in a leaf of its owner (a
+centroid's leaf may be another process's). Sorted by these keys, the
+simplices a process owns are one run; it stores them first, then the
+ghosts below the run and those above, each in the curve's order. No keys
+are sorted for it: the tree's cache has the points in the curve's order
+(to the finest cells), a point's rank is its place there, and a simplex
+goes to the bucket of its point of lowest rank. The owned points are the
+ranks $[a, b)$, so a counting sort over the buckets $a, \ldots, b-1$, then
+$0, \ldots, a-1$, then $b, \ldots, n-1$ gives the whole order, owned first,
+in two passes over a level and one over the points.
+
 \begin{figure}[H]
 \centering
 \begin{tikzpicture}[scale=1.25]
@@ -1501,28 +1515,37 @@ level down. Most of the ghosts stay from one step to the next, and S5
 refreshes them.
 
 \textbf{Messages.} S2, S4 and S5 go to peers only
-(proposition~\ref{prop:local}), point to point; their size is the band of
-simplices near the cut, not the mesh. Positions travel as exact copies of
+(proposition~\ref{prop:local}), point to point, the sizes first: each
+process sends each peer the number of bytes to come and receives the
+peer's, then the bytes (\fn{exchange}); no message goes to every process.
+Their size is the band of simplices near the cut, not the mesh. Positions travel as exact copies of
 the doubles, so that every process computes the same owners and the same
 boxes on both sides of the cut.
 
 \textbf{When the tree changes} (adaptation, repartition), the points stand
 still and the held sets follow the tree: section~\ref{sec:part-tree}.
 
-\textbf{A correction: the velocity near a finer leaf.} S1 reads the face
-velocity at a point and, at second order, at its midpoint, half a step
-away. The midpoint is in the point's leaf or a leaf touching it, but
-libb-amr's ghost exchange sends a \emph{finer} touching leaf as its
-parent, restricted, not as its children. While the interface is at the
-deepest level (as before (A4) was dropped) no leaf under it has a finer
-neighbour, and S1 is local. With leaves of any level under the mesh, a
-midpoint can land in a finer leaf of another process, whose cells are not
-here: found by the tests, not resolved. Three ways: read the midpoint's
-velocity in the ghost cells of the point's own leaf (two layers, on one
-process too: local, the same on any number of processes, prolonged or
-restricted values at a level jump); have libb-amr send a finer
-neighbour's children (a change of its exchange plan); or read the
-received parent (the result then depends on the number of processes).
+\textbf{The midpoint's velocity, in the point's own leaf.} At second order
+S1 reads the face velocity at a point and at its midpoint $x' = x +
+\tfrac12 \Delta t\, u'(x)$ (the midpoint rule: order 2.00 measured, against
+1.01 for $x + \Delta t\, u(x)$, and some 40 times less error at the same
+step). By the CFL limit $x'$ is a quarter of a cell from $x$ at most, in
+the point's leaf or one touching it. libb-amr's ghost exchange sends a
+\emph{finer} touching leaf of another process as its parent, restricted,
+not as its children; so once leaves of any level lie under the mesh
+((A4) dropped), a midpoint could land in a finer leaf whose cells are not
+here (the tests found it: a crash). Decided on 28 November 2026, and done
+on one process too: the midpoint's velocity is read in the point's own
+leaf, in its ghost cells when $x'$ is outside it. The interpolation reaches
+half a cell beyond the leaf: along the component's axis between faces $-1$
+and $m + 1$, across it between cell centres $-1$ and $m$, all within the
+two ghost layers. It is local, needs no search for the midpoint's leaf,
+and gives the same result on any number of processes. At a level jump the
+ghosts hold prolonged or restricted values, a little less accurate than
+the finer leaf's own cells; for a linear field it is exact either way.
+The alternatives were libb-amr sending a finer neighbour's children (a
+change of its exchange plan, more to send) and the received parent's
+cells (a result depending on the number of processes).
 
 \subsection{When the tree changes}
 \label{sec:part-tree}
@@ -1705,9 +1728,152 @@ leaves.
   insertion goes up the levels from $\tau$, faces before cofaces.
 \end{proof}
 
-R2 goes along the tree's own migration pairs, R3 and R4 between the new
-peers: no other message. A simplex sent twice (as a face in two closures)
-is found by \fn{hm\_find} and kept once.
+R3 and R4 go between the new peers. R2 goes along the tree's own
+migration pairs, and these follow from the two partitions alone.
+
+\begin{proposition}[R2's pairs from the keys]
+  \label{prop:r2-pairs}
+  Let $I_r = [K_r, K_{r+1})$ and $I'_r = [K'_r, K'_{r+1})$ be the key
+  intervals of $r$ before and after the repartition. If $o$ sends to $q$ in
+  R2, then $I_o \cap I'_q \ne \emptyset$. So $r$ receives in R2 only from
+  $S_r = \{o : I_o \cap I'_r \ne \emptyset\}$ and sends only to $D_r =
+  \{q : I_r \cap I'_q \ne \emptyset\}$. Moreover (a) $q \in D_o$ if and
+  only if $o \in S_q$; (b) $S_r$ and $D_r$ are runs of consecutive ranks,
+  each found by two binary searches, in $K$ and in $K'$ (empty if $I'_r$,
+  or $I_r$, is); (c) $\sum_r |D_r| \le 2P - 1$.
+\end{proposition}
+\begin{proof}
+  $o$ sends $s$ to $q$ when $o = \rho(u^*)$ and $q = \varrho'(s) =
+  \rho'(u^*)$ (definition~\ref{def:carrier}). A point is owned by its key,
+  $\rho(u^*) = \max\{r : K_r \le \kappa(x_{u^*})\}$, so $\kappa(x_{u^*})$
+  lies in $I_o$ and in $I'_q$.
+  (a) The condition is the same. (b) The intervals $I_0, I_1, \ldots$ cover
+  the keys in the order of the ranks, so those meeting $I'_r$ are
+  consecutive: from the owner of $K'_r$ under $K$ to the owner of
+  $K'_{r+1} - 1$. The same for $D_r$ with $K$ and $K'$ exchanged. (c) The
+  nonempty intersections $I_o \cap I'_q$ are the pieces into which the
+  breakpoints of both partitions cut the keys: at most $P + P - 1$.
+\end{proof}
+
+Every process holds $K$ (saved at the last refresh, \fn{save\_K}) and
+$K'$, so it knows $S_r$ and $D_r$ with no message. R2 is then an
+exchange like the step's (\fn{exchange\_pairs}): the sizes first, sent to
+$D_r$ and received from $S_r$, then the bytes, point to point. That is
+$O(P)$ messages over all processes, and none of them to everyone, where an
+\fn{MPI\_Alltoall} of the sizes makes $P^2$ (kept only for a mesh
+distributed before the tree was partitioned, with no $K$ saved). Bytes for
+a rank outside $D_r$ would be a bug: they are counted, not sent. No other message: a simplex sent twice (as
+a face in two closures) is found by \fn{hm\_find} and kept once.
+
+\subsection{The cost of a step}
+\label{sec:part-cost}
+
+Measured on the sphere of 177552 triangles (88778 points, 266328 edges),
+one process, at \texttt{-O2}, the means of four steps of
+\fn{hm\_part\_advect} on a loaded machine: a step costs about 245~ms.
+
+\textbf{When the tree's cache is made again.} \fn{hm\_tree\_cache} has two
+parts. The points' sort (every key made again, then the sort to the finest
+cells) is redone when the points change: \fn{hm\_vertex\_add},
+\fn{hm\_vertex\_move} or \fn{hm\_touch} (a move), \fn{hm\_remove} of a
+point (not of a simplex above), a renumbering by \fn{hm\_compact} or
+\fn{hm\_compact\_order}, the domain (\fn{hm\_set\_domain},
+\fn{tree\_shift\_resize}) or the sort's resolution (the tree's depth or
+block size). \fn{hm\_add} of a simplex above the points never makes it
+stale. The walk along the leaves (one merge pass, no sort) is redone when
+\fn{tree\_generation} changes: a refinement or coarsening, a pruning,
+\fn{tree\_mpi\_start}, and a repartition even with the same leaves (the
+local leaves change). A step sorts the points once: the cache is valid at
+S1 and S2 (from the last compaction), the move and the refresh make it
+stale, nothing reads it between, and \fn{compact\_owned} sorts it and keeps
+it through the renumbering (\fn{hm\_tree\_compact\_order}). Writing
+\fn{hm\_x} without \fn{hm\_touch} leaves it stale unseen.
+
+\textbf{The stages.}
+\begin{center}
+\begin{tabular}{lr}
+  \toprule
+  stage & ms a step \\
+  \midrule
+  S1, the velocity at the points (\fn{hm\_advect\_begin}) & 87.5 \\
+  S1, the move; S2, the lists and positions & 0.6 \\
+  S3, the owners & 4.0 \\
+  S4, the fields changing hands & 1.5 \\
+  S5--S6, the refresh and \fn{compact\_owned} & 25.2 \\
+  S6, $c$ from the mesh (\fn{hm\_advect\_end}) & 125.5 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The advection and the volume fractions are 87\% of a step; the partition's
+own work (S2 to S5) about 13\%, on one process (no peers: no box tests, no
+messages).
+
+\textbf{The order of the storage} (section~\ref{sec:part-owner}, owned
+first along the curve), \fn{compact\_owned}, a call:
+\begin{center}
+\begin{tabular}{lr}
+  \toprule
+  version & ms \\
+  \midrule
+  owned first in the order of the ids (no curve) & 11.7 \\
+  radix sorts by the smallest key of the points & 19.2 \\
+  the same, the points' keys from the cache (its sort moved in) & 23.3 \\
+  the counting sort by the lowest rank & 17.0 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The radix sorts take the general path every step: a move, however small,
+changes the low bits of the keys, and tens of thousands of simplices
+descend (insertion stops at 256). Sorted to the finest cells only, as the
+cache sorts the points, they would take two passes in place of six. The
+counting sort needs no keys at all: two passes over a level, one over the
+points. Now, of the 17~ms: the points' sort in the cache about 3.3, the
+counting sort 3.0, \fn{hm\_compact\_order} 6.6--9.8, the global-id map
+(\fn{hash\_build}) 1.0.
+
+\textbf{The compaction.} \fn{hm\_compact\_order} copies every array of
+every level into new ones, the references through the maps. Measured by
+part, a call where the points moved:
+\begin{center}
+\begin{tabular}{lrr}
+  \toprule
+  part & before (ms) & now (ms) \\
+  \midrule
+  the maps & 0.5 & 0.5 \\
+  halves (\fn{vert}, \fn{twin}, \fn{facet}) and uses & 3.2--5.4 & 2.8--3.2 \\
+  the coordinates & 0.65 & 0.7 \\
+  the fields (six: 4 and 8 bytes) & 2.2--2.7 & 2.4--2.7 \\
+  a call with nothing moved (after a tree change) & 7.1--7.7 & 0.8--1.0 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The permutation is a short shift: 99\% of the entries move a step, by 80 to
+380 places on average, so the reads through \fn{inv} are nearly in order,
+and the identity costs as much as a shuffle did. Page faults are few after
+the first calls (the freed blocks are reused). Three changes:
+\begin{itemize}
+  \item The halves and uses are rebuilt by functions inlined with $k$ a
+    constant: the divisions by $k + 1$ and $k + 2$ become multiplies. A
+    third to two fifths less.
+  \item A level whose ids stay where they are, with no holes, keeps its
+    arrays; its halves are rebuilt only if the points', its own or its
+    facets' ids moved, its uses only if its own or its cofaces' did. A call
+    after a tree change, with nothing moved, falls from about 7~ms to 1.
+  \item The fields and coordinates are copied by loops of 4 and 8 bytes
+    (a \fn{memcpy} of a size known only at run time was a call an entry).
+    No gain measured: about 6~MB read and written a call, the copies are
+    bound by the memory, not by the calls.
+\end{itemize}
+Not done: spare arrays kept from call to call, or a permutation in place
+(the faults are already few, and the same bytes move); compacting every few
+steps only (it would change \fn{hm\_part\_owned}: owned ids first, for
+about 3\% of a step); the global-id map updated through the remap in place
+of a new one (tombstones for the points removed, for 1~ms).
+
+\textbf{Next}, by the measures: S1 and S6, the interpolation of the face
+velocity to the points and the volume fractions from the mesh, 213 of the
+245~ms: their parts measured and a plan in the future plans
+(``Advection's cost'', section~\ref{sec:future}).
 
 \subsection{Remeshing in rounds}
 \label{sec:part-remesh}
@@ -2882,6 +3048,72 @@ ghosts.
   \item global ids renumbered at a restart, if counters ever come near
     $2^{44}$
 \end{itemize}
+
+\subsection*{Advection's cost: S1 and S6}
+\label{sec:future-advect}
+Measured on the sphere of section~\ref{sec:part-cost} (one process, a
+loaded machine, 385~ms a step that run; the shares are what count; 50
+leaves, 6480 cut cells, 44 elements handed to each, 16 of them wholly
+inside it, 95.8\% of the elements in one leaf):
+\begin{center}
+\begin{tabular}{lrr}
+  \toprule
+  part & ms a step & share \\
+  \midrule
+  \fn{grid\_bin}, before and after the move & 66 + 58 & 32\% \\
+  the cut cells' exact fractions (\fn{hm\_vof\_box}) & 102 & 27\% \\
+  the points' velocities (four interpolations a point) & 65 & 17\% \\
+  the edges against their cells & 22 & 6\% \\
+  the candidate cells (a hash insert a cell) & 13 & 3\% \\
+  the ghosts of $u_f$ and $u_f^{\,\mathrm{prev}}$ (libb-amr) & 6 & 1.5\% \\
+  the cells vacated, $c$ written & 4 & 1\% \\
+  \bottomrule
+\end{tabular}
+\end{center}
+Why: \fn{cover} locates all $2^D$ corners of each element's box (a Morton
+key and a binary search over the leaves each), twice a step, though nearly
+every element lies in one leaf; each element is clipped by all $2D$ faces
+of each cell, each face's Sutherland--Hodgman pass copying the whole
+buffer twice, though a third lie wholly inside the cell; each of a point's
+four interpolations finds the block again, its weights and each corner's
+offset, and $u_f$ and $u_f^{\,\mathrm{prev}}$ at one position share the
+stencil; each point's cell size is searched about twelve times, once for
+each end of each of its edges. And the test's mesh is fine against the
+grid (27 triangles a cut cell): with edges of the order of a cell, after
+remeshing, a cell would be handed some 4 to 6 elements, and the clipping
+scales with them.
+
+The plan, each change keeping the result bit for bit (the same leaf
+lists, the same pieces, the same sums in the same order); the estimates
+are to be measured:
+\begin{enumerate}
+  \renewcommand{\labelenumi}{\Alph{enumi}.}
+  \item \emph{Binning}: the leaf of the element's first point (the
+    cache's \fn{leaf\_of} when up to date, else one \fn{locate}); if the
+    padded box lies inside it, that leaf alone, by $2D$ comparisons;
+    \fn{cover} for the rest. About 124 to 20~ms.
+  \item \emph{Clipping}: a face skipped when every vertex is inside it
+    (its pass gives its input back), so an element inside the cell is not
+    clipped; only the vertices in use copied. About 102 to 50~ms.
+  \item \emph{Interpolation}: the block pointers once a point, the
+    stencil's base and weights once a position, $u_f$ and
+    $u_f^{\,\mathrm{prev}}$ read with the same weights, strides in place
+    of \fn{block\_at} at each corner. About 65 to 30~ms.
+  \item \emph{Edge check}: a cell size a point, from the cache's leaf when
+    up to date, else \fn{hm\_tree\_cell\_size}; an edge takes the smaller
+    of its two. About 22 to 2~ms.
+  \item \emph{Candidates}: a bit for each cell of the leaves holding
+    elements, in place of the hash map. About 13 to 3~ms.
+\end{enumerate}
+In that order, measured after each. Tests: $c$ and the displacements
+compared bit for bit before and after each change, the suites as they
+are (\fn{test\_vof}, \fn{test\_advect} exact, \fn{test\_part} against one
+process); bugs made on purpose: the leaf test off by the padding (A), a
+face skipped with a vertex on it the wrong way (B), $u_f^{\,\mathrm{prev}}$
+read at the wrong position (C), the larger cell taken (D), a cell's bit off
+by one (E). Left: the ghosts of $u_f$ (libb-amr's update over the whole
+tree, an API question); threads (each part is independent by leaf or by
+point: OpenMP over leaves, after the serial costs, with the GPU plan).
 
 \subsection*{Topology coalescence and splitting}
 \begin{itemize}

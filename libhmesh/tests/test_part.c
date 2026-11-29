@@ -9,6 +9,9 @@
 ..   half the largest cell at their points meets a leaf here, closed under
 ..   faces; compared as sets of global-id tuples, level by level
 ..   the owners stored, owned first; the global-to-local map
+..   each simplex's point of smallest Morton key in a leaf box of its
+..   owner; the owned ids, then the ghosts', in the curve's order to the
+..   finest cells; the owned points one run of the cache's order
 ..   each held simplex's cofaces in the whole mesh; the halves cut
 ..   every held point in a leaf here (the design's locality)
 ..   every simplex of the whole mesh owned once over the processes
@@ -21,12 +24,12 @@
 ..   the owned top simplices, as global-id tuples, and their count
 ..   the held set and owners, by the brute force above, on the mesh moved
 ..   c in every owned cell, to 1e-13 (one process: against hm_vof ())
-.. Stage 3, after the steps: families of leaves under the mesh merged (an
-.. adaptation, K kept), then a repartition with uneven weights (K
-.. changed), each followed by hm_part_tree_changed () and the brute force
-.. above on the whole mesh gathered from its owners. Not yet: steps on the
-.. tree so changed (a point's midpoint in a finer leaf of another process
-.. has no velocity here; see hmesh-mpi.h).
+.. Stage 3, halfway through the steps: families of leaves under the mesh
+.. merged (an adaptation, K kept), then a repartition with uneven weights
+.. (K changed), each followed by hm_part_tree_changed () and the brute
+.. force above on the whole mesh gathered from its owners; the steps after
+.. them, on the tree so changed (coarse leaves next to finer ones of other
+.. processes), compared with one process's as before.
 .. Build with cwrap -DEULERIAN_LAGRANGIAN -D_MPI (tests/mpi-fork), run on
 .. 1, 2, 3 ... processes (MPI_FORK_NP), one process first.
 */
@@ -461,6 +464,45 @@ static void check_held (const Whole * Wp, const Boxes * Bp, HmPart * P,
           bad_cut++;
         ncut += cut;
       }
+  /* the curve's order: a simplex's key the smallest of its points'; the
+     leaf box holding that point is the owner's (the min rule by keys),
+     and the owned ids, then the ghosts', rise with the keys to the
+     finest cells (the cache's resolution); the owned points one run of
+     the cache's order */
+  int bad_lowest = 0, bad_curve = 0, runs = 0;
+  const HmTreeCache * TC = hm_tree_cache (M);
+  int lo = TC ? D * (HM_MORTON_BITS - TC->cell_bits) : 0;
+  for (uint32_t a = 0; TC && a < TC->n; a++) {
+    int own = hm_part_owner (P, 0, TC->order[a]) == rank;
+    runs += own && (a == 0 ||
+                    hm_part_owner (P, 0, TC->order[a - 1]) != rank);
+  }
+  CHECK (TC && runs <= 1, "the owned points in %d runs of the curve", runs);
+  for (int k = 0; k <= m; k++) {
+    uint64_t prev = 0;
+    uint32_t nown = hm_part_owned (P, k);
+    hm_foreach (M, k, s) {
+      uint64_t key = UINT64_MAX;
+      double xl[3] = { 0, 0, 0 };
+      for (int i = 0; i <= k; i++) {
+        double x[3] = { 0, 0, 0 };
+        for (int d = 0; d < D; d++)
+          x[d] = M->x[d][hm_vertex (M, k, s, i)];
+        uint64_t q = hm_morton_key (x, M->origin, M->size) >> lo;
+        if (q < key)
+          key = q, memcpy (xl, x, sizeof (xl));
+      }
+      int a = holder (&B, xl);
+      if (a < 0 || B.rank[a] != hm_part_owner (P, k, s))
+        bad_lowest++;
+      if (s != 0 && s != nown && key < prev)
+        bad_curve++;
+      prev = key;
+    }
+  }
+  CHECK (!bad_lowest, "%d simplices' lowest points not in their owners' "
+         "leaves", bad_lowest);
+  CHECK (!bad_curve, "%d simplices out of the curve's order", bad_curve);
   CHECK (!bad_set, "%d levels' held sets differ", bad_set);
   CHECK (!bad_own, "%d owners differ", bad_own);
   CHECK (!bad_first, "%d simplices out of the owned-first order",
@@ -830,6 +872,38 @@ int main (void)
   qsort (before, nbefore, sizeof (uint64_t), cmp_u64);
   int ntree = 0;
   for (int t = 0; t < nsteps; t++) {
+    if (t == nsteps / 2) {
+      /* stage 3: an adaptation (K kept), then a repartition (K changed),
+         each checked by brute force on the whole mesh gathered */
+      for (int change = 0; change < 2; change++) {
+        if (change == 0)
+          coarsen_some (depth);
+        else {
+          const TreeCaches * tc = tree_caches ();
+          const TreePartition * T0 = tree_get_partition ();
+          uint64_t * k0 = malloc ((size_t) (npe + 1) * sizeof (uint64_t));
+          memcpy (k0, T0->key_first, (size_t) (npe + 1) * sizeof (uint64_t));
+          double * w = malloc ((size_t) (tc->nowned + 1) * sizeof (double));
+          for (int q = 0; q < tc->nowned; q++)
+            w[q] = rank == 0 ? 100. : 1.;   /* every cut moves */
+          tree_mpi_repartition (w);
+          free (w);
+          CHECK (npe == 1 || memcmp (k0, tree_get_partition ()->key_first,
+                                     (size_t) (npe + 1) * sizeof (uint64_t)),
+                 "the repartition changed K");
+          free (k0);
+        }
+        ntree += tree_caches ()->nleaves;
+        CHECK (hm_part_tree_changed (P) == 0, "tree change %d", change);
+        free (B.box), free (B.rank);
+        B = gather_boxes ();
+        Whole G = gather_whole (P, M);
+        check_held (&G, &B, P, M, change ? "after the repartition" :
+                    "after the adaptation");
+        whole_free (&G);
+      }
+      fill (uf);                      /* the faces of the new leaves */
+    }
     int r = hm_part_advect (P, uf, c, dt, uf, t ? dt : 0.);
     CHECK (r >= 0, "step %d: %d", t, r);
     if (r < 0)
@@ -879,41 +953,6 @@ int main (void)
       whole_free (&R.W);
       free (R.key), free (R.cells);
     }
-  }
-  /* stage 3, after the steps: the steps on a tree changed under the mesh
-     wait for a decision (a midpoint in a finer leaf of another process has
-     no velocity here: libb-amr sends a finer neighbour's parent only) */
-{
-    /* stage 3: an adaptation (K kept), then a repartition (K changed),
-       each checked by brute force on the whole mesh gathered */
-    for (int change = 0; change < 2; change++) {
-      if (change == 0)
-        coarsen_some (depth);
-      else {
-        const TreeCaches * tc = tree_caches ();
-        const TreePartition * T0 = tree_get_partition ();
-        uint64_t * k0 = malloc ((size_t) (npe + 1) * sizeof (uint64_t));
-        memcpy (k0, T0->key_first, (size_t) (npe + 1) * sizeof (uint64_t));
-        double * w = malloc ((size_t) (tc->nowned + 1) * sizeof (double));
-        for (int q = 0; q < tc->nowned; q++)
-          w[q] = rank == 0 ? 100. : 1.;   /* every cut moves */
-        tree_mpi_repartition (w);
-        free (w);
-        CHECK (npe == 1 || memcmp (k0, tree_get_partition ()->key_first,
-                                   (size_t) (npe + 1) * sizeof (uint64_t)),
-               "the repartition changed K");
-        free (k0);
-      }
-      ntree += tree_caches ()->nleaves;
-      CHECK (hm_part_tree_changed (P) == 0, "tree change %d", change);
-      free (B.box), free (B.rank);
-      B = gather_boxes ();
-      Whole G = gather_whole (P, M);
-      check_held (&G, &B, P, M, change ? "after the repartition" :
-                  "after the adaptation");
-      whole_free (&G);
-    }
-    fill (uf);                      /* the faces of the new leaves */
   }
   CHECK (ntree > 0, "the tree changed");
   long held = hm_count (M, m), whole = W.n[m];

@@ -136,6 +136,8 @@ top simplices alone.
 | `hm_part_owner`, `_owned`, `_gid`, `_local`, `_cofaces`, `_half_cut`, `_box_meets`, `_point_owner` | a held simplex's owner, owned first, global and local ids, cofaces in the whole mesh, cut halves |
 | `hm_advect_begin`, `_move`, `_end`, `_status`, `_free` | `manifold_advect ()` in three steps, for chosen points |
 | `hm_sort_keys (key, id, n, lo, hi, scratch)` | keys by bits `lo ... hi - 1`, ids along, stable; scratch of `hm_sort_scratch (n)` bytes, nothing allocated |
+| `hm_simplex_keys (M, k, pkey, key, id)` | every k-simplex in use with the smallest of its points' keys, the key that orders it along the curve |
+| `hm_tree_compact_order (M, order, remap)` | `hm_compact_order ()` with the tree's cache kept up to date (the new ids put in it) |
 
 The library and the program must agree on `D`: a program built with
 another dimension does not link (`hmesh_dimension_is_D`).
@@ -382,6 +384,9 @@ now longer than their cells, to remesh before the next step.
 - Adams-Bashforth from the two fields would read `u_prev` where the point is
   now, not where it was. For a steady flow that is `u` again, which is first
   order.
+- The midpoint's velocity is read in the point's own leaf, its ghost cells
+  if the midpoint is outside it (a quarter of a cell at most): local under
+  MPI, where a finer neighbour of another process is not held.
 
 **Points on the box** move along it. A point that would leave the box stops
 on it.
@@ -461,9 +466,13 @@ crossed the domain's boundary.
   the smallest cell about a point holding no other is set by the longest
   common prefix of its key with its neighbours'. Nothing more is stored.
 - **Memory order.** `hm_compact_morton (M, remap)` renumbers every level
-  along the curve (points by their whole keys, a k-simplex by its
-  centroid's), so that a leaf's points are the ids `start[q] ... stop[q] - 1`
-  and their fields are read in memory order.
+  along the curve (points by their whole keys, a k-simplex by the
+  smallest of its points' keys, `hm_simplex_keys ()`), so that a leaf's
+  points are the ids `start[q] ... stop[q] - 1` and their fields are read
+  in memory order. `hm_tree_compact_order (M, order, remap)` compacts in
+  any order and keeps the cache: if it was up to date, the new ids are
+  put in it (`order[]`, `leaf_of[]`; keys and ranges stay), and the next
+  `hm_tree_cache ()` sorts nothing.
 
 The cache's cost, 2^20 points in about as many cells (a uniform tree,
 blocks of 16), -O2, a loaded laptop, ns a point:
@@ -513,7 +522,17 @@ of its stages are done.
   points, meets one of its leaves. The box test walks the Morton tree
   against the partition's keys: exact, no lookup. Each simplex below the
   top keeps its coface count in the whole mesh, so halves cut by the
-  partition are known (`hm_part_half_cut ()`). Storage owned first.
+  partition are known (`hm_part_half_cut ()`). Storage owned first, each
+  level along the curve: a simplex goes with its lowest point. libb-amr
+  gives each process a range of keys, so that point is in a leaf of the
+  simplex's owner, and the owned simplices are one run along the curve.
+  Every step, a counting sort: a point's rank is its place in the tree's
+  cache (sorted to the finest cells), a simplex goes to the bucket of its
+  point of lowest rank, and the buckets are taken from the owned points'
+  run (ranks `[a, b)`), then below it, then above: owned ids, then the
+  ghosts below and above, in one scatter, no keys. Two passes over each
+  level and one over the points; by keys (`hm_simplex_keys ()`, a radix
+  sort) only if the cache cannot be made.
 - **A step (stage 2),** `hm_part_advect ()`: each process moves the points
   it owns (`hm_advect_begin ()` with a mask; the CFL refusal reduced over
   the processes), sends the new positions, exact, to the peers whose
@@ -522,13 +541,21 @@ of its stages are done.
   hold it, as global ids in its orientation, with fields and coface
   counts; receivers add level by level (faces first, edges not checked:
   the move stretches them) and drop what they neither own nor were sent.
-  Then c, written in the process's own leaves only.
+  Then c, written in the process's own leaves only. The midpoint's
+  velocity (second order) is read in the point's own leaf, its ghosts
+  if outside: a finer neighbour of another process is not here (libb-amr
+  sends its parent), and so it is done on one process too.
 - **The tree changed (stage 3),** `hm_part_tree_changed ()`: an adaptation
   keeps the partition's keys, so one refresh; a repartition changes them:
   owners from the new keys, each simplex sent with its closure by the old
-  owner of its carrier to its new owner (`MPI_Alltoall` of the sizes finds
-  the pairs), each maximal simplex to the peers its box reaches, then the
-  refresh.
+  owner of its carrier to its new owner, each maximal simplex to the peers
+  its box reaches, then the refresh. R2's pairs come from the old and new
+  first keys with no message: a process sends only to the ranks whose new
+  key interval meets its old one and receives only from those whose old
+  interval meets its new one (two runs of ranks, by binary search; at
+  most 2P - 1 pairs in all), sizes first, then the bytes
+  (`exchange_pairs ()`; doc, proposition "R2's pairs from the keys").
+  `MPI_Alltoall` only if no partition was kept at the last refresh.
 - **Messages** go point to point between peers (libb-amr's plan), sizes
   first, as byte buffers: one entry format for every simplex (level,
   global ids, a point's position, the coface count, the fields).
@@ -542,10 +569,11 @@ Tested (`tests/test_part.c`, 2D circle of 2168 edges and 3D sphere of
 | point owners | the leaf box holding each point, every process's boxes gathered | equal |
 | held sets, level by level | brute force: box tests on the gathered leaf boxes, then the closure; compared as global-id tuples | equal on 1-4 processes |
 | owners, owned first, coface counts, the id map, cut halves, every held point in a leaf here | the whole mesh | equal |
+| each simplex's point of smallest key in its owner's leaves; owned ids, then the ghosts', along the curve | the gathered leaf boxes; keys made again | yes, after distribute, each tree change, the steps |
 | every simplex owned once over the processes | | yes |
 | 24 steps (2D), 4 (3D), second order, a rotation (3D: a shear and a vertical part, to cross the first cut) | one process's run (a reference file): positions bit for bit, owned simplices, c | equal; c to 1e-13 |
 | held sets after the steps | brute force again | equal; 25 to 1060 points changed hands |
-| families merged under the mesh, then a repartition (the keys checked changed) | brute force on the whole mesh gathered from its owners | equal |
+| families merged under the mesh, then a repartition (the keys checked changed), halfway through the steps | brute force on the whole mesh gathered from its owners; the steps after them against one process's | equal; positions bit for bit |
 | ghosts held | | 1.01-1.03 a simplex (2D), 1.03-1.09 (3D) |
 
 Bugs made on purpose (one line each), each caught on 3 processes: the max
@@ -555,19 +583,47 @@ the map not made again, cut halves by `<=`; positions not applied, owners
 not recomputed, masks not closed under faces, no grown box, no sweep,
 ghosts in another orientation, coface counts not recomputed, no
 compaction, ghost points moved too; no carriers, no stars, no refresh after
-an adaptation, the old owners from the new keys.
+an adaptation, the old owners from the new keys; a simplex keyed by the
+largest of its points' keys, or by one point's, the owned run not sorted
+(curve order, 11 or 12 of 300 checks), `reached ()` by `&&` (held sets),
+`put ()` sized without the new bytes (ASan), `ijk_of ()` with j from i
+(positions), `hm_tree_compact_order ()` with the ids not put in the cache
+or `leaf_of[]` not made again (`test_tree.c`, 2 and 1 checks; ASan here);
+in the counting sort, the bucket of the highest rank (24 of 312 checks),
+the run's first rank taken as below it (ASan), the ghosts below not
+shifted (held sets, 31 of 138), the owned count one bucket on (20 of
+312). Not checked: the order within a bucket (simplices sharing their
+lowest point), which nothing relies on. R2's pairs (`exchange_pairs ()`)
+wrong on purpose (only the first rank of a run, the first skipped, the
+senders found as the receivers, the old interval empty): each caught on 3
+and 4 processes as a message out of turn (`tests/mpi-fork` checks every
+tag and size; a real MPI would wait). The test's repartition sends from
+rank 1 to rank 3 and from rank 0 to ranks 1 to 3, but never outside the
+new peers (a small mesh: every process is a peer of the others), so the
+pairs' reach beyond the peers is proved (doc), not tested. The keys' sort in `hm_compact_morton ()` left out is caught
+by `test_tree.c`.
+
+The order per step, 3D, one process (88778 points, 177552 triangles;
+-O2, means of 4 steps, a loaded machine): `compact_owned ()` was 11.7 ms
+(owned first in the order of the ids), 19.2 ms with radix sorts by keys,
+23.3 ms with the cache's keys (its sort of the points moved in), and is
+17.0 ms with the counting sort; a step 250, 264, 270 and 259 ms. Of
+the 17 ms: the cache's sort of the points 3.3, the counting sort 3.0,
+`hm_compact_order ()` 6.6-9.8 (it was 7.2-9.3: halves and uses rebuilt
+with k a constant, a third less; a level that stays the same kept, so a
+call with nothing moved falls from 7 ms to 1; 4 and 8 byte copies for the
+fields, no gain: memory bound), the gid map 1.0. A step by stage: S1's
+velocities 87.5 ms, S6's volume fractions 125.5, the refresh with the
+compaction 25.2, the rest 6. The notes, and what was not done, in the doc
+("The cost of a step").
 
 Not tested: a refresh with edges stretched past their cells (a smooth flow
-under the CFL limit cannot stretch them so far in one step).
+under the CFL limit cannot stretch them so far in one step); nor the
+count of owned simplices with a point in no leaf here, `hm_part_distribute
+()` returning -1 (a count dropped on purpose passes).
 
 **Waiting for decisions:**
 
-- **Steps on a tree changed under the mesh.** A point's midpoint (second
-  order) can land in a finer leaf of another process, whose cells this
-  process does not have: libb-amr's ghost exchange sends a finer
-  neighbour's parent, restricted, not its children. Before the tree
-  changes the interface is at the deepest level and this cannot happen.
-  The test changes the tree after its steps for now.
 - **Remeshing in rounds** needs edge split and collapse, which libhmesh has
   not got on one process yet.
 - **c from scratch** on several processes (the distributed flood fill) is
@@ -671,6 +727,14 @@ QUICK=1 sh tests/run.sh    # without the -O2 runs
   each stage, counts and Euler characteristic as before, fields on every
   level still the measures of their simplices, then the same after
   compaction.
+- **Compaction with fields of 1, 2, 3, 4, 8, 12 and 16 bytes** on every
+  level, each byte a hash of the simplex's points' positions: every level
+  shuffled, the identity, the top level alone, the points alone;
+  invariants, Euler characteristic, every byte. Bugs made on purpose:
+  8-byte entries copied as 4 (about 615 checks), halves kept when only
+  the points moved (the points-alone case only), uses kept when their
+  cofaces moved (top alone and points alone), level 2 relinked as level 1
+  (ASan).
 - **Refusals.** And `hm_check ()` finding eight kinds of corruption.
 - **In the tree** (`test_tree.c`, linked with libb-amr). A tree refined
   over half its domain, the domain moved and resized: points outside, NaN,
@@ -679,7 +743,10 @@ QUICK=1 sh tests/run.sh    # without the -O2 runs
   shared by two leaves to the upper one), the ranges, the keys, the
   duplicate found; again after the points moved, were written through
   `hm_x ()`, were removed and added, after the tree was refined, after the
-  domain moved from under a point and back; `hm_compact_morton ()`. A
+  domain moved from under a point and back; `hm_compact_morton ()`, every
+  level k >= 1 along the curve by the smallest key of its points, the keys
+  made again from the positions; `hm_tree_compact_order ()` reversing every
+  level, the cache marked up to date and checked by brute force. A
   cache made wrong on purpose (one leaf off) is caught.
 - **The sort** (`test_sort.c`). Against `qsort` by the field then by the
   position (the one stable order), the keys and ids `hm_sort_keys ()`
@@ -718,6 +785,18 @@ else in memory.
 
 ## Next
 
+- **Advection's cost (S1 and S6, 87% of a step).** Measured by part (3D,
+  one process): `grid_bin ()` twice 32% (all 8 corners of each element's
+  box located, though 96% of the elements lie in one leaf), the cut cells'
+  exact fractions 27% (each element clipped by every face, though a third
+  lie inside the cell; 44 elements a cut cell: the test's mesh is fine
+  against the grid), the points' velocities 17%, the edges against their
+  cells 6%, the candidate cells 3%. The plan, each bit for bit: A, one
+  leaf by the first point's when the box fits in it; B, clip only the
+  faces an element crosses; C, one stencil a position for `uf` and
+  `uf_prev`, the block pointers once; D, a cell size a point, not two
+  searches an edge; E, a bit a cell for the candidates. Estimates and
+  tests in the doc (future plans, "Advection's cost").
 - **Threads.** The cache on every core (OpenMP: the keys, the radix's
   counts and scatter by blocks, the walk by leaves): one thread is
   latency bound (54 ns a point in 2D), the memory gives about 20 GB/s
@@ -730,9 +809,8 @@ else in memory.
   identification of the two.
 - **Clipping as points move.** Today the whole mesh is clipped again. Only
   the simplices near the box need to be.
-- **The partitioned mesh.** Steps on a tree changed under the mesh (see
-  "Waiting for decisions"), the distributed flood fill for c, remeshing in
-  rounds.
+- **The partitioned mesh.** The distributed flood fill for c, remeshing
+  in rounds (see "Waiting for decisions").
 - **A cell the interface left** (`manifold_advect ()`, hmesh-vof.c): the
   state of a face shared with a cut cell can come out wrong, a cell set to
   0 where `hm_vof ()` gives 1 (one cell in `test_part.c`'s oblique 3D
