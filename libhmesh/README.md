@@ -238,7 +238,8 @@ hm_tree_from_function (M, ball);   /* then hm_vof (M, c), ... */
   its cell (`-DEULERIAN_LAGRANGIAN`).
 - **Where the phase reaches the box**, the interface ends on its faces, as
   after `hm_clip ()`.
-- **Limits.** Features smaller than `h` can be missed. f is evaluated
+- **Limits.** Features smaller than `h` can be missed, with no warning
+  yet (see "Next", "The interface from a function under MPI"). f is evaluated
   `(n + 1)^D` times, one layer of nodes at a time.
 
 Tested (`tests/test_implicit.c`, 2D and 3D):
@@ -255,6 +256,13 @@ Tested (`tests/test_implicit.c`, 2D and 3D):
 
 Two bugs made on purpose are caught: no orientation fix, and points not
 shared between neighbouring simplices.
+
+**Under MPI.** No MPI in it. The one way tested (`test_part.c`, 1-4
+processes): the tree replicated, every process makes the same whole mesh
+(`hm_tree_from_function`), then the tree is partitioned and
+`hm_part_new`, `hm_part_distribute` keep each process's part (global ids
+from point ids: right only because the meshes are the same). Not yet:
+see "Next", "The interface from a function under MPI".
 
 ## Edges shorter than the cells (-DEULERIAN_LAGRANGIAN)
 
@@ -993,6 +1001,65 @@ else in memory.
   identification of the two.
 - **Clipping as points move.** Today the whole mesh is clipped again. Only
   the simplices near the box need to be.
+- **The interface from a function under MPI** (`hmesh-implicit.c`,
+  `hm_tree_from_function`). Three faults, not yet fixed:
+  - called on a tree already distributed, it may make different meshes
+    on different processes: its lattice `n = 2 m 2^depth` takes
+    `tree_get_depth ()`, the deepest level of the nodes this process
+    holds, which differs between processes; `hm_part_new` (global ids
+    from point ids) then names different points by one id, silently.
+    Fix: the depth reduced to its maximum over the processes
+    (`MPI_Allreduce`), or `tree_get_depth_max ()`;
+  - it does not scale: every process evaluates f on the whole domain at
+    half the finest cell, `(n + 1)^D` nodes (in 3D at depth 10 with
+    blocks of 16: `n = 32768`, some 3.5e13 evaluations), and holds the
+    whole mesh until it is distributed;
+  - no warning when the surface has features at or below the grid's
+    resolution, `O(1) h_min`: a drop, a bubble or a film thinner than
+    the lattice's `h = h_min / 2` falls between nodes and is missed, or
+    is made with too few points to resolve, and nothing says so. To do:
+    while marching, count the cells whose corners all have one sign but
+    whose smallest `|f|` is below `sqrt (D) h` (for an f that grows at
+    most like the distance, `|grad f| <= 1`, a zero may lie inside such
+    a cell); count, too, the pieces of the interface whose extent (the
+    box of their points) is below a few `h_min`, and the lattice edges
+    whose ends have one sign while a finer sampling along them finds the
+    sign change (an even number of crossings, all missed). Report the
+    counts and the first places, and warn (or refuse, as an option)
+    where they are not zero. For an f that is no distance, the threshold
+    needs its Lipschitz constant, given or estimated from the nodes.
+
+  A parallel version: each process marches only the lattice cells in its
+  own leaves and a band of one cell; a point's global id from its lattice
+  edge's key (the node index times 8, and the edge's direction), not a
+  counter, so both sides of a cut name and place a shared point alike
+  with no message (the same root from the same ends); owners by the min
+  rule; blocks far from f = 0 skipped (|f| at a few coarse nodes above
+  the block's diagonal, for a distance-like f). The lattice stays uniform
+  (the finest spacing) where it is marched: one following the leaves'
+  levels would crack at level jumps.
+- **The interface from a function, remeshed to the grid's band** (with
+  `-DEULERIAN_LAGRANGIAN`). The marched mesh keeps the upper end of the
+  band (E) of doc/hmesh.tex already: an edge lies in one lattice simplex
+  of `h = h_min / 2`, so it is at most `0.71 h_min` (2D), `0.87 h_min`
+  (3D), within `4L/3 = 0.93 h_min` (`L = 0.7 h_min`). Not the lower end,
+  `4L/5 = 0.56 h_min`: where f = 0 passes near a lattice node its edges
+  and triangles are tiny or slivers, far below it. So
+  `hm_tree_from_function` should end with `hm_remesh (M, 0.7 h_min,
+  iterations, volume, counts)` (doc/remesh.tex), mostly collapses and
+  flips: every edge in `[4L/5, 4L/3]` where a collapse is allowed, the
+  shapes and valences evened. Two choices to make:
+  - the projection: onto f = 0 itself rather than a reference mesh, as f
+    is at hand: a few Newton steps `x <- x - f grad f / |grad f|^2`
+    (grad f by differences if not given), so the points end on the true
+    surface, not on the lattice's chords;
+  - the volume: kept as the marched mesh's (`volume` set, exact to
+    rounding), or left to the projection onto f = 0 (nearer the true
+    volume, the chords' error gone, not kept exactly).
+
+  Under MPI it is the same whole-mesh path as above until the parallel
+  version exists; after `hm_part_distribute` the distributed remeshing
+  of doc/remesh.tex ("Collapses on many processes") would take over.
 - **The partitioned mesh.** The distributed flood fill for c, remeshing
   in rounds (see "Waiting for decisions").
 - **A cell the interface left** (`manifold_advect ()`, hmesh-vof.c): the

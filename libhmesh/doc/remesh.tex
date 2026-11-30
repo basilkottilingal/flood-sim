@@ -34,6 +34,7 @@
 \newtheorem{proposition}{Proposition}
 \newtheorem{lemma}{Lemma}
 \newtheorem{remark}{Remark}
+\newtheorem{corollary}{Corollary}
 
 % Okabe-Ito colours, safe for colour blindness (as in hmesh.tex)
 \definecolor{c0}{HTML}{0072B2}
@@ -537,6 +538,297 @@ changes nothing.
   10^{-3}$ off it (no correction: $1.1 \cdot 10^{-2}$; each point alone:
   $1.1 \cdot 10^{-2}$), the volume to $10^{-14}$ (no correction: $0.5\%$).
 \end{remark}
+
+% ======================================================================
+\section{The operations, mathematically}
+\label{sec:math}
+
+This section states each operation as a map on the points and the
+simplices, with what it does to the enclosed volume, and proves the
+corrections of section~\ref{sec:volume} exact. Throughout $m = D - 1$: a
+closed, coherently oriented surface $\Sigma$ in $\mathbb{R}^3$ (or a closed
+curve in $\mathbb{R}^2$, the same with areas). $X = (x_v)$ are its points,
+$[u, w, z] = u \cdot (w \times z)$ the triple product.
+
+\subsection{The volume and its gradient}
+
+\begin{definition}[volume]
+  \label{def:vol}
+  $V(X) = \frac16 \sum_{t = (t_0, t_1, t_2)} [x_{t_0}, x_{t_1}, x_{t_2}]$,
+  over the triangles in their orientation; for a curve, $A(X) = \frac12
+  \sum_{(i, j)} (x_i \, y_j - x_j \, y_i)$ over the edges $i \to j$.
+\end{definition}
+
+\begin{lemma}[affine in each point]
+  \label{lem:affine}
+  For a point $v$ whose star is closed, and any $\delta$,
+  \[
+    V(X + \delta\, e_v) = V(X) + g_v \cdot \delta, \qquad
+    g_v = \frac16 \sum_{(v, a, b)} (x_a - x_v) \times (x_b - x_v)
+        = \frac13 \sum_{t \ni v} \mathbf{A}_t,
+  \]
+  the sum over the triangles at $v$, each written $(v, a, b)$ in its
+  orientation, $\mathbf{A}_t$ its area vector. Exactly, not to first
+  order. For a curve, $g_v = \frac12 (y_n - y_p,\; x_p - x_n)$, $p \to v
+  \to n$.
+\end{lemma}
+\begin{proof}
+  $v$ appears once in each of its triangles, and $[\,\cdot, \cdot,
+  \cdot\,]$ is linear in each argument: rotated so that $v$ comes first,
+  $[x_v + \delta, x_a, x_b] = [x_v, x_a, x_b] + \delta \cdot (x_a \times
+  x_b)$, so $g_v = \frac16 \sum x_a \times x_b$. Then $(x_a - x_v) \times
+  (x_b - x_v) = x_a \times x_b - x_a \times x_v - x_v \times x_b$, and
+  around a closed star each neighbour is once an $a$ and once a $b$, so
+  $\sum (x_v \times x_b + x_a \times x_v) = x_v \times \sum (x_b - x_a) =
+  0$: the two forms agree, and the second, from $x_v$, does not depend on
+  the origin. $(x_a - x_v) \times (x_b - x_v) = 2 \mathbf{A}_t$. The
+  curve: the two edges $p \to v$, $v \to n$ hold $x_v$ once each.
+\end{proof}
+
+So $g_v$ is the area-weighted normal at $v$, a third of its length the
+star's projected area: moving $v$ in the plane $g_v^\perp$ keeps the
+volume exactly, along $g_v$ it changes it at the rate $|g_v|$.
+
+\begin{corollary}[giving back]
+  \label{cor:giveback}
+  Any change $\Delta$ of the volume is undone exactly by one point with a
+  closed star: $x_v \leftarrow x_v - \frac{\Delta}{|g_v|^2}\, g_v$, a move
+  of $|\Delta| / |g_v|$ along its normal.
+\end{corollary}
+
+Two points moved at once do not add: if $u$ and $v$ share a triangle
+$(u, v, w)$, $V$ gains $\frac16 [\delta_u, \delta_v, x_w]$-type terms
+(bilinear in $\delta_u$, $\delta_v$). So corrections are made one point
+at a time, each $g$ computed as the mesh then is: each exact, their sum
+exact.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.25]
+  \coordinate (v) at (0,0);
+  \foreach \ang/\r [count=\i] in {0/1.2, 65/1.0, 130/1.25, 190/1.05,
+                                  250/1.2, 310/1.0}
+    \coordinate (u\i) at (\ang:\r);
+  \foreach \i/\j in {1/2, 2/3, 3/4, 4/5, 5/6, 6/1} {
+    \fill[c0!12] (v) -- (u\i) -- (u\j) -- cycle;
+    \draw[edge] (v) -- (u\i) -- (u\j);
+  }
+  \node[pt, label={[font=\small]below right:$v$}] at (v) {};
+  \draw[arr, c4, line width=1.1pt] (v) -- (0.15,1.6) node[above,
+    font=\small] {$g_v = \frac13 \sum \mathbf{A}_t$};
+  \draw[arr, c3] (-0.127,0.62) -- +(0,0.55) node[left,
+    font=\scriptsize] {$\mathbf{A}_t$};
+  \draw[dashed, c4] (-1.6,-0.12) -- (1.6,0.12);
+  \node[font=\scriptsize, c4] at (2.0,0.12) {$g_v^\perp$: $V$ kept};
+\end{tikzpicture}
+\caption{A point's volume gradient: a third of the sum of its triangles'
+  area vectors. Moved in the plane $g_v^\perp$ (dashed), it keeps the
+  enclosed volume exactly.}
+\label{fig:grad}
+\end{figure}
+
+\subsection{Split}
+
+$\mathcal{S}_e$, $e = \{a, b\}$: a point $p = m + y$, $m = \frac12 (x_a +
+x_b)$; each $(a, b, c) \in \St(e)$ replaced by $(a, p, c)$, $(p, b, c)$.
+
+\begin{proposition}[the split]
+  \label{prop:split}
+  (a) For an edge of two triangles $(a, b, c)$, $(b, a, d)$:
+  \[
+    \Delta V = \tfrac16\, y \cdot \big((x_b - x_a) \times (x_c - x_d)\big),
+  \]
+  zero at the midpoint and for any $y$ along $e$. (At a junction, $k \ge
+  3$ triangles on $e$, there is no one enclosed volume: three phases
+  meet.) (b) $|p - x_c| \le \max (|x_a - x_c|, |x_b -
+  x_c|)$ at the midpoint. (c) $\Delta (V, E, F) = (1, 1 + k, k)$, $\Delta
+  \chi = 0$.
+\end{proposition}
+\begin{proof}
+  (a) By linearity in the second slot, $[x_a, m + y, x_c] + [m + y, x_b,
+  x_c] = [x_a, x_b, x_c] + y \cdot (x_c \times x_a) + y \cdot (x_b \times
+  x_c)$, since $[x_a, m, x_c] + [m, x_b, x_c] = \frac12 [x_a, x_b, x_c] +
+  \frac12 [x_a, x_b, x_c]$. So a triangle adds $y \cdot ((x_b - x_a)
+  \times x_c)$; the second, $(b, a, d)$, adds $y \cdot ((x_a - x_b)
+  \times x_d)$, and the sum is the formula. (b) The median: $|p - x_c|^2
+  = \frac14 (2 |x_a - x_c|^2 + 2 |x_b - x_c|^2 - |x_a - x_b|^2) \le \max
+  (\ldots)^2$. (c) One point; $e$ becomes two edges and each triangle
+  brings one more; each triangle becomes two.
+\end{proof}
+
+So a split at the midpoint is neutral, and a split moved off it (a point
+on a smooth surface) gives back $\Delta V$ by corollary~\ref{cor:giveback}
+like any other change. By (b), splitting the longest edge first makes no
+longer edge (Rivara), so the splits end.
+
+\subsection{Collapse}
+
+$\mathcal{C}_e$, $e = \{a, b\}$: $b$ removed, $a$ moved to $x$, the
+triangles of $\St(b)$ not on $e$ remade on $a$, the two on $e$ removed.
+
+\begin{proposition}[the collapse that keeps the volume]
+  \label{prop:collapse}
+  $\Delta V(x)$ is affine in $x$: with $x = m + y$,
+  \[
+    \Delta V(m + y) = \Delta V(m) + N \cdot y, \qquad N = \frac16
+    \sum_{(\cdot, u, w)} (x_u - m) \times (x_w - m)
+    = \frac13 \sum \mathbf{A}_{t'}(m),
+  \]
+  over the new triangles $(x, u, w)$, $\mathbf{A}_{t'}(m)$ their area
+  vectors with $x = m$; and $\Delta V(m) = \frac16 \big( \sum_{R'(e)} -
+  \sum_{R(e)} \big)$ of the triple products, taken from $m$. If $N \ne
+  0$, the point of the plane $\{\Delta V = 0\}$ nearest $m$ is
+  \[
+    x^\star = m - \frac{\Delta V(m)}{|N|^2}\, N,
+  \]
+  a move along the new fan's mean normal by $|\Delta V(m)| / |N|$
+  (Lindstrom and Turk's volume constraint). $\Delta (V, E, F) = (-1, -3,
+  -2)$ inside a manifold, $\Delta \chi = 0$ when the link condition holds
+  \cite{dey}.
+\end{proposition}
+\begin{proof}
+  The region's boundary is the same before and after, so $\Delta V$ is
+  origin-free (proposition~\ref{prop:dV}); take the origin at $m$. The
+  removed triangles do not involve $x$; each new one $(x, u, w)$ holds
+  $x$ once, so $\Delta V$ is affine in $x$ with gradient $\frac16 \sum
+  (x_u - m) \times (x_w - m)$ (lemma~\ref{lem:affine} without the
+  closed-star step: here the fan's boundary moves with nothing). The
+  nearest point of a plane $\{N \cdot y = c\}$ to $0$ is $c N / |N|^2$.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.6]
+  \coordinate (p) at (0,0); \coordinate (a) at (1,0.55);
+  \coordinate (b) at (2,0.6); \coordinate (n) at (3,0);
+  \coordinate (m) at (1.5,0.575); \coordinate (x) at (1.5,0.7667);
+  \coordinate (i1) at (1.0843,0.5542); \coordinate (i2) at (1.8416,0.5921);
+  \fill[c4!30] (p) -- (a) -- (i1) -- cycle;
+  \fill[c4!30] (i2) -- (b) -- (n) -- cycle;
+  \fill[c2!40] (i1) -- (x) -- (i2) -- cycle;
+  \draw[edge, black!70] (p) -- (a) -- (b) -- (n);
+  \draw[new edge] (p) -- (x) -- (n);
+  \draw[dashed, black!45] (p) -- (m) -- (n);
+  \foreach \q/\l/\pos in {p/p/below, a/a/below, b/b/below right, n/n/below}
+    \node[pt, label={[font=\small]\pos:$\l$}] at (\q) {};
+  \node[pt, black!45, label={[font=\scriptsize, black!60]below:$m$}] at (m)
+    {};
+  \node[newpt, label={[font=\small, c4]above:$x^\star$}] at (x) {};
+  \node[font=\scriptsize, align=left, anchor=west] at (3.2,0.45) {through
+    $m$ (dashed): the area under\\ $p\,a\,b\,n$ lost;\quad through
+    $x^\star$: the\\ two wedges lost under $a$ and $b$\\ (red) equal the
+    triangle gained\\ above them (green)};
+\end{tikzpicture}
+\caption{A collapse on a curve. Through the midpoint $m$ the new curve
+  (dashed) cuts under $a$ and $b$: area is lost. $\Delta A$ is affine in
+  the point, so the point moved along $N$ by $|\Delta A(m)| / |N|$ to
+  $x^\star$ makes the area lost (red) and gained (green) equal exactly.}
+\label{fig:cpoint}
+\end{figure}
+
+\subsection{Flip}
+
+$\mathcal{F}_e$: $(p, q, c)$, $(q, p, d)$ replaced by $(p, d, c)$,
+$(q, c, d)$.
+
+\begin{proposition}[the flip]
+  \label{prop:flip}
+  (a) $\Delta V = \frac16 [x_q - x_p, x_c - x_p, x_d - x_p]$, the signed
+  volume of the tetrahedron $p q c d$, and $|\Delta V| = \frac13
+  A_{pqc}\, h_d \sin \theta$, with $h_d$ the distance of $d$ from the
+  line $p q$ and $\theta$ the angle between the two triangles' normals:
+  zero for a planar quad, small for $\theta \le 20^\circ$. Given back by
+  $c$ (then $d$) along its gradient after the flip, exactly
+  (corollary~\ref{cor:giveback}).
+  (b) With $\epsilon_v = \mathrm{val}(v) - \mathrm{val}^*(v)$, the energy
+  $E = \sum_v \epsilon_v^2$ changes by
+  \[
+    \Delta E = -2 (\epsilon_p + \epsilon_q) + 2 (\epsilon_c + \epsilon_d)
+    + 4,
+  \]
+  so a flip is made if $\epsilon_p + \epsilon_q - \epsilon_c - \epsilon_d
+  > 2$; then $\Delta E \le -2$, and a sweep makes at most $E_0 / 2$
+  flips: it ends. (c) No count changes; $\Delta \chi = 0$.
+\end{proposition}
+\begin{proof}
+  (a) From $x_p$ as origin, three of the four triple products have a zero
+  argument; the fourth, $[x_q, x_c, x_d]$, is the new $(q, c, d)$. A
+  tetrahedron's volume is a third of its base, $A_{pqc}$, times its
+  height, $d$'s distance from the plane $p q c$, which is $h_d \sin
+  \theta$. (b)
+  $p$, $q$ lose an edge and $c$, $d$ gain one: $(\epsilon - 1)^2 -
+  \epsilon^2 = -2 \epsilon + 1$, $(\epsilon + 1)^2 - \epsilon^2 = 2
+  \epsilon + 1$; summed, the formula. It is even, so negative means at
+  most $-2$; $E \ge 0$.
+\end{proof}
+
+\subsection{Smoothing}
+
+$\mathcal{M}$: $x_v \leftarrow x_v + \lambda (I - \hat n \hat n^{\mathsf
+T})(\bar x_v - x_v)$, $\bar x_v$ the area-weighted centroid of $v$'s
+triangles, $\hat n = g_v / |g_v|$, $0 < \lambda \le 1$.
+
+\begin{proposition}[smoothing keeps the volume]
+  \label{prop:smooth}
+  (a) One move changes $V$ by $g_v \cdot \lambda (I - \hat n \hat
+  n^{\mathsf T})(\bar x_v - x_v) = 0$, exactly. (b) The moves of a pass,
+  made one after another with $\hat n$ taken as the mesh then is, change
+  $V$ by nothing. (c) A move of length $s$ in the tangent plane of a
+  surface of curvature $\kappa$ leaves it by about $\frac12 \kappa s^2$;
+  with $s \le \lambda \ell$, a pass by $O(\kappa \ell^2)$: the drift that
+  projection removes.
+\end{proposition}
+\begin{proof}
+  (a) Lemma~\ref{lem:affine}, $g_v \perp (I - \hat n \hat
+  n^{\mathsf T})$. (b) Each move is (a) on the mesh as it is when made.
+  (c) The tangent plane stays within $\frac12 \kappa s^2$ of the surface
+  at distance $s$.
+\end{proof}
+
+The targets $\bar x_v$ are computed from the old positions (Jacobi), so
+they do not depend on the order; each move is then made with $v$'s
+current $g_v$, so the volume is exact whatever the order, and the
+positions depend on it only through the component taken out along the
+current $g_v$.
+
+\subsection{Projection, and its volume shared}
+
+$\mathcal{P}$: $x_v \leftarrow q_v = \arg\min_{y \in \Sigma_{\mathrm{ref}}}
+|y - x_v|$, made one point at a time, each changing $V$ by $\Delta_v = g_v
+\cdot (q_v - x_v)$ exactly.
+
+\begin{proposition}[the projection's volume]
+  \label{prop:proj}
+  (a) Given back by $v$ itself, $x_v$ ends at $q_v - \frac{g_v \cdot (q_v
+  - x_v)}{|g_v|^2} g_v$, the projection less its normal part: no normal
+  motion at all. (b) Shared: with $\bar N(v) = \{v\} \cup \{u \sim v : u
+  \text{ has a gradient}\}$, each $u$ gives back $G_u = \sum_{v : u \in
+  \bar N(v)} \Delta_v / |\bar N(v)|$; then $\sum_u G_u = \sum_v \Delta_v$
+  and $V$ is kept exactly. (c) $u$ ends at $|G_u| / |g_u|$ from the
+  reference: the deficit averaged over a ring. If $\Delta_v = \bar\Delta +
+  \eta_v$, the noise $\eta$ is averaged down by the ring's size, the mean
+  $\bar\Delta$ (a uniform bias) remains as an offset.
+\end{proposition}
+\begin{proof}
+  (a) The two moves sum to $q_v - x_v$ less its component along $g_v$.
+  (b) $\sum_u G_u = \sum_v \Delta_v \sum_{u \in \bar N(v)} 1 / |\bar
+  N(v)| = \sum_v \Delta_v$, each give-back exact (corollary
+  \ref{cor:giveback}, made one at a time). (c) Corollary
+  \ref{cor:giveback}: the move is $G_u / |g_u|$ along $\hat n_u$.
+\end{proof}
+
+Exact volume and points exactly on the reference cannot both hold: the
+reference's piecewise-linear surface through new points encloses another
+volume. (c) chooses: exact volume, points within a local average of the
+reference ($7.4 \cdot 10^{-3}$ on the tests' ellipsoid, against $1.1
+\cdot 10^{-2}$ with no correction and with each point giving back its own).
+
+\subsection{The volume fraction}
+
+$c$ is the exact volume fraction of the cells (Front2VOF), so $\sum_K
+c_K |K| = V$: every step above keeps the water's mass to rounding, and
+$c$ changes only in the cells the touched triangles meet, where it is
+made again exactly.
 
 % ======================================================================
 \section{On one thread}
@@ -1065,6 +1357,419 @@ ParMmg \cite{parmmg}; they fit the phases above. A summary, with what threads ad
 \end{itemize}
 
 % ======================================================================
+\section{Collapses on many processes: phases by owners}
+\label{sec:phases}
+
+Section~\ref{sec:mpi} decides every operation in rounds: each round
+announces the candidates near the cut (A), sends the winners' updates (B)
+and ends with an \fn{MPI\_Allreduce}. With $O(\log n)$ rounds that is
+$O(\log n)$ global synchronisations, and an operation next to the cut
+waits a round for its neighbour's state. For collapses alone (a target,
+not a bound) the work can instead be split by \emph{how many processes a
+collapse touches}: most touch one and need no message at all; those along
+a cut touch two and are done pair by pair in a fixed number of steps
+between neighbours; the few at a junction of three are put off.
+
+\subsection{Who a collapse touches}
+
+$\rho(v)$ is the owner of a point (of its leaf, from the keys $K$, with no
+message) and $\varrho(s) = \min_{v \in s} \rho(v)$ that of a simplex
+(\fn{hmesh.tex}, the min rule). For an edge $e = \{a, b\}$ the collapse
+removes $R(e) = \St(a) \cup \St(b)$ and adds triangles on the point
+$x(e)$ (the midpoint, or \fn{hm\_collapse\_point}); its \emph{closed
+region} $C(e)$ is $R(e)$ with all its faces: the triangles, edges and
+points it reads or writes, the cycles it splices included
+(section~\ref{sec:conflicts}).
+
+\begin{definition}[the processes a collapse touches]
+  \label{def:touch}
+  $P(e) = \{\rho(v) : v \text{ a point of } C(e)\} \cup \{\rho(x(e))\}$,
+  and $k(e) = |P(e)|$. The edge is \emph{inside} a process if $k(e) = 1$,
+  in a \emph{band} if $k(e) = 2$, at a \emph{junction} if $k(e) \ge 3$.
+\end{definition}
+
+$x(e)$ is counted because the midpoint of two points of $r$ may lie in a
+leaf of $s$ (the leaves of $r$ need not be convex): the point that stays
+would then change owner. $P(e)$ is a function of positions and $K$ only,
+so any process that holds $C(e)$ computes it alike.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.62]
+  % a lattice of points (i + j/2, 0.866 j), owned by place
+  \foreach \j in {0,...,5}
+    \foreach \i in {0,...,9} {
+      \pgfmathsetmacro{\x}{\i + 0.5*\j}
+      \pgfmathsetmacro{\y}{0.866*\j}
+      \coordinate (p\i-\j) at (\x, \y);
+    }
+  % the three regions
+  \begin{scope}[on background layer]
+    \foreach \cx/\cy/\col in {2/1.732/c0, 3/1.732/c0,
+                              3.5/0.866/c1, 4.5/0.866/c1,
+                              4/1.732/c3, 5/1.732/c3} {
+      \fill[\col!22] (\cx, \cy) +(0:1) -- +(60:1) -- +(120:1) -- +(180:1)
+        -- +(240:1) -- +(300:1) -- cycle;
+    }
+  \end{scope}
+  \foreach \j in {0,...,4}
+    \foreach \i in {0,...,8} {
+      \pgfmathtruncatemacro{\ii}{\i + 1}
+      \pgfmathtruncatemacro{\jj}{\j + 1}
+      \draw[black!35, line width=0.3pt] (p\i-\j) -- (p\ii-\j) -- (p\i-\jj)
+        -- cycle;
+      \draw[black!35, line width=0.3pt] (p\ii-\j) -- (p\ii-\jj)
+        -- (p\i-\jj);
+    }
+  \foreach \j in {0,...,5}
+    \foreach \i in {0,...,9} {
+      \pgfmathsetmacro{\x}{\i + 0.5*\j}
+      \pgfmathsetmacro{\y}{0.866*\j}
+      \pgfmathtruncatemacro{\o}{\x < 4.4 ? 0 : (\y < 2.2 ? 1 : 2)}
+      \ifnum\o=0 \node[circle, fill=c0, inner sep=1.2pt] at (\x, \y) {};\fi
+      \ifnum\o=1 \node[circle, fill=c1, inner sep=1.2pt] at (\x, \y) {};\fi
+      \ifnum\o=2 \node[circle, fill=c2, inner sep=1.2pt] at (\x, \y) {};\fi
+    }
+  \draw[line width=1.6pt, black] (2, 1.732) -- (3, 1.732);
+  \draw[line width=1.6pt, black] (3.5, 0.866) -- (4.5, 0.866);
+  \draw[line width=1.6pt, black] (4, 1.732) -- (5, 1.732);
+  \draw[->, line width=0.5pt] (-0.4, 2.6) node[anchor=east, font=\small]
+    {$k = 1$: inside} -- (2.4, 1.85);
+  \draw[->, line width=0.5pt] (4.0, -0.8) node[anchor=north, font=\small]
+    {$k = 2$: a band} -- (4.0, 0.75);
+  \draw[->, line width=0.5pt] (12.0, 1.0) node[anchor=west, font=\small]
+    {$k = 3$: a junction} -- (4.6, 1.65);
+  \draw[dashed, line width=0.7pt] (4.4, -0.3) -- (4.4, 4.7);
+  \draw[dashed, line width=0.7pt] (4.4, 2.2) -- (11.3, 2.2);
+  \node[font=\scriptsize, c0] at (0.6, 4.75) {process 0};
+  \node[font=\scriptsize, c1] at (10.0, -0.5) {process 1};
+  \node[font=\scriptsize, c2] at (10.6, 4.75) {process 2};
+\end{tikzpicture}
+\caption{A surface's points coloured by their owners (the dashed lines
+  are the cuts). Three edges (black) and their regions $R(e) = \St(a)
+  \cup \St(b)$, two hexagons each: one whose points are all process 0's
+  ($k = 1$), one across the cut between 0 and 1 ($k = 2$), one where 0, 1
+  and 2 meet ($k = 3$).}
+\label{fig:touch}
+\end{figure}
+
+\begin{lemma}[inside collapses are independent]
+  \label{lem:inside}
+  If $P(e) = \{r\}$ and $P(e') = \{s\}$ with $r \ne s$, then $C(e)$ and
+  $C(e')$ have no point in common, so no simplex and no cycle. Moreover a
+  collapse with $P(e) = \{r\}$ removes and adds only simplices all of
+  whose points are $r$'s; so it changes no $C(e')$, hence no $P(e')$, of
+  an edge inside another process.
+\end{lemma}
+\begin{proof}
+  A point has one owner; every point of $C(e)$ is $r$'s and every point
+  of $C(e')$ is $s$'s. The collapse removes $R(e) \subseteq C(e)$ and adds
+  triangles on $x(e)$ and on points of $C(e)$, all $r$'s. A simplex of
+  $C(e')$ has only $s$'s points, so it is neither removed nor added, and
+  its faces and points keep their owners.
+\end{proof}
+
+So every process may collapse its inside edges by the serial algorithm
+(section~\ref{sec:serial}), to the end, with no message: the result does
+not depend on how the processes interleave. The cycles it splices (at
+points and edges, section~\ref{sec:conflicts}) are all in $C(e)$, all its
+own.
+
+\subsection{What a process must hold}
+
+The held set of \fn{hmesh.tex} reaches $\varepsilon$, half a cell, beyond
+the leaves: enough for a step, not for a collapse at the cut.
+
+\begin{lemma}[the halo]
+  \label{lem:halo}
+  Let every edge be shorter than $\ell$ ($\tfrac43 L < h_{\min}$ after the
+  splits, (E)), and $|x(e) - \tfrac12 (x_a + x_b)| \le \tfrac12 \ell$. If
+  $\varrho(e) = r$, every point of $C(e)$, and $x(e)$, lie within $2\ell$
+  of a leaf of $r$. So if $r$ holds every simplex whose box grown by
+  $2\ell$ meets one of its leaves, $\mathcal{A}^{2\ell}_r$, it holds
+  $C(e)$ whole, for every edge it owns.
+\end{lemma}
+\begin{proof}
+  By the min rule one end, say $a$, is $r$'s: $x_a$ is in a leaf of $r$.
+  A point of $C(e)$ is $a$, $b$, or a point of a triangle at $a$ or at
+  $b$: at most one edge from $a$, or one edge from $b$ which is one edge
+  from $a$; so within $2\ell$ of $x_a$. $x(e)$ is within $\tfrac12 \ell +
+  \tfrac12 \ell$ of $x_a$.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.1]
+  \fill[c0!10] (-2.2,-1.3) rectangle (0,1.5);
+  \fill[c1!10] (0,-1.3) rectangle (4.2,1.5);
+  \fill[c0!20] (0,-1.3) rectangle (2.4,1.5);
+  \draw[dashed] (0,-1.3) -- (0,1.5);
+  \node[font=\scriptsize, c0] at (-1.1,1.25) {leaves of $r$};
+  \node[font=\scriptsize, c1] at (3.4,1.25) {leaves of $s$};
+  \node[font=\scriptsize] at (1.2,1.25) {the halo, $2\ell$ beyond};
+  \coordinate (a) at (-0.35,0); \coordinate (b) at (0.75,0.15);
+  \coordinate (c) at (1.55,0.75); \coordinate (d) at (1.6,-0.45);
+  \coordinate (u) at (-0.2,0.9);
+  \fill[c1!35] (b) -- (c) -- (d) -- cycle;
+  \draw[edge] (a) -- (u) -- (b); \draw[edge] (b) -- (c) -- (d) -- (b);
+  \draw[thick edge] (a) -- node[below, font=\scriptsize] {$e$} (b);
+  \node[pt, label=left:$a$] at (a) {}; \node[pt, label=above:$b$] at (b) {};
+  \node[pt, label=right:$c$] at (c) {}; \node[pt, label=right:$d$] at (d) {};
+  \node[pt] at (u) {};
+  \draw[<->, line width=0.5pt] (0,-0.75) -- node[below, font=\scriptsize]
+    {$\le 2\ell$} (1.6,-0.75);
+\end{tikzpicture}
+\caption{The edge $e$ is $r$'s ($a$ in its leaf). A triangle at $b$
+  (shaded) may lie wholly in $s$'s leaves, up to $2\ell$ from $r$'s: the
+  half-cell margin of the step's held set does not reach it.}
+\label{fig:halo}
+\end{figure}
+
+\subsection{Bands: pairs, scheduled by an edge colouring}
+
+\begin{definition}[the process graph and its colouring]
+  \label{def:pgraph}
+  $G$ has the processes as vertices and an edge $\{r, s\}$ wherever some
+  edge $e$ has $P(e) = \{r, s\}$. A \emph{proper edge colouring} $\chi :
+  E(G) \to \{1, \ldots, C\}$ gives pairs that share a process different
+  colours. The \emph{master} of a pair is its lower rank.
+\end{definition}
+
+$G$ is a subgraph of the peers' graph (two processes in one band own
+points within $2\ell$ of each other, so leaves that touch or nearly
+touch), so its largest degree $\Delta$ is at most the largest number of
+peers. Greedy colouring, the pairs taken in the order of $(\min, \max)$,
+uses at most $2\Delta - 1$ colours; Vizing's theorem guarantees a
+colouring with $\Delta + 1$, and the Misra-Gries algorithm finds one in
+$O(|E| \cdot |V|)$ \cite{misragries}. $G$ is small ($P$ vertices, about
+$\Delta P / 2$ edges): every process gathers it (one
+\fn{MPI\_Allgatherv} of its pairs) and colours it the same way.
+
+\begin{lemma}[pairs of one colour are independent]
+  \label{lem:pairs}
+  If $\chi(\{r, s\}) = \chi(\{t, u\})$, the pairs are disjoint, and any
+  $e$, $e'$ with $P(e) \subseteq \{r, s\}$, $P(e') \subseteq \{t, u\}$
+  have closed regions with no point in common.
+\end{lemma}
+\begin{proof}
+  A proper colouring gives disjoint pairs; every point has one owner.
+\end{proof}
+
+\begin{lemma}[every read is fresh]
+  \label{lem:fresh}
+  Let the master of $\pi = \{r, s\}$ collapse, in its colour, only edges
+  with $P(e) \subseteq \pi$ (computed again before each), on the band
+  $B(\pi)$: the simplices of their closed regions, its own and those
+  just received from its partner. Let every colour end with the master
+  returning its changes to the partner. Then every simplex the master
+  reads is current.
+\end{lemma}
+\begin{proof}
+  A simplex of $B(\pi)$ has only $r$'s and $s$'s points. Before this
+  colour it was last changed in phase I by its own process (lemma
+  \ref{lem:inside}), or in an earlier colour by the master of a pair that
+  contained $r$ or $s$ (any other pair's regions have none of their
+  points, lemma~\ref{lem:pairs}); that master returned it. So $r$ and $s$
+  hold its current state, and the partner sends that. A third process $t$
+  holds stale copies of some (as ghosts) until the end; but $t$ reads a
+  simplex with a point of $r$ only in a band containing $r$, whose master
+  is then sent $r$'s current state.
+\end{proof}
+
+A collapse adds no point ($x$ keeps $a$'s id and global id): the master
+needs no global ids from a counter, and returns only removals (as tuples
+of global ids), additions (the same), and the new position of $a$.
+
+\subsection{Junctions}
+
+\begin{lemma}[junctions are few]
+  \label{lem:junction}
+  $k(e) \ge 3$ only if $C(e)$, of diameter below $4\ell$, meets three
+  processes' leaves: so within $4\ell$ of the set $J$ of points where
+  three processes' leaves meet. In $\mathbb{R}^3$, $J$ is a union of
+  curves (the edges of the partition's cells), and a surface meets a
+  curve, generically, in isolated points. So the junction edges number
+  $O(|J \cap \Sigma|)$, each crossing bringing $O(1)$ edges of length
+  about $\ell$ within $4\ell$ of it: against $O(N/P)$ inside edges and
+  $O(\sqrt{N/P})$ band edges a process ($N$ edges in all).
+\end{lemma}
+
+Collapses there are \emph{put off}: the lower end of (E) is a target, so
+a short edge left is no fault. The points move and the partition changes
+(adaptation, repartition), so a deferred edge is rarely at a junction for
+long; the count left is a statistic to watch. (Splits, whose bound
+\emph{must} hold, would need a phase of their own: triples coloured so
+that a process is in one triple a colour, a strong colouring of the
+3-uniform hypergraph of junctions, each triple's band gathered at its
+lowest rank. It is $O(|J \cap \Sigma|)$ data.)
+
+\subsection{The algorithm}
+
+\begin{algorithm}[H]
+  \caption{\textsc{Collapse in phases}, on process $me$}
+  \label{alg:phases}
+  \begin{algorithmic}[1]
+    \Require every edge shorter than $\ell$ (the splits made); the held
+      sets of \fn{hmesh.tex}
+    \Statex \textbf{0} \emph{halo}
+    \State extend the held set to $\mathcal{A}^{2\ell}_{me}$
+      \Comment{one exchange with the peers (lemma~\ref{lem:halo})}
+    \Statex \textbf{I} \emph{inside}
+    \State the serial collapse loop on the edges $e$ with $\varrho(e) =
+      me$ and $P(e) = \{me\}$, $P(e)$ computed again at each pop
+      \Comment{no message (lemma~\ref{lem:inside})}
+    \State send the changes to the peers that hold them
+      \Comment{one exchange}
+    \Statex \textbf{II} \emph{bands}
+    \State $G$: my pairs $\{me, s\}$ (some band edge with $P(e) = \{me,
+      s\}$); \fn{MPI\_Allgatherv}; colour $G$ greedily
+    \For{$c = 1, \ldots, C$}
+      \If{$me$ is in a pair $\pi$ of colour $c$}
+        \If{$me = \min \pi$}
+          \State receive $B(\pi)$ from the partner; the serial loop on the
+            edges with $P(e) \subseteq \pi$; return the changes
+        \Else
+          \State send $B(\pi)$; receive the changes; apply them
+        \EndIf
+      \EndIf
+    \EndFor
+    \Statex \textbf{III} \emph{junctions}: put off (counted)
+    \Statex \textbf{IV} \emph{after}
+    \State the refresh S5, the sweep, \fn{compact\_owned}
+      \Comment{ghosts current, held sets back to $\mathcal{A}_{me}$}
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[the phases]
+  \label{prop:phases}
+  (a) Every collapse is made by one process holding its closed region
+  current, and no other process changes that region meanwhile: the mesh
+  stays a valid manifold, each collapse's tests (the link condition, the
+  turns, the lengths) holding when it is made. (b) The result depends on
+  the mesh, the positions, the global ids and the partition $K$ only:
+  not on timing, if each serial loop orders its edges by length, then by
+  their sorted global ids (not local ids, which differ between
+  processes). (c) It depends on $K$: an edge is collapsed in phase I, or
+  in a colour, or put off, according to the cut.
+\end{proposition}
+\begin{proof}
+  (a) Lemmas~\ref{lem:inside}, \ref{lem:halo}, \ref{lem:pairs} and
+  \ref{lem:fresh}. (b) Phase I: each process's loop is a function of its
+  own region, which no one else changes. Phase II: the colouring is
+  computed alike everywhere; within a colour, pairs are independent; each
+  master's loop is a function of its band. (c) Phases I and II make
+  different choices than one process would: a collapse made in phase I
+  may take away an edge that, on one process, would have come first.
+\end{proof}
+
+(c) is the price against the rounds of section~\ref{sec:mpi}, whose
+result is the same on any number of processes. A test can still compare
+1 and $P$ processes for validity, the counts, the volume (kept to
+rounding by \fn{hm\_collapse\_point}, which is local) and the length band,
+not bit for bit.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  \foreach \n/\x/\y in {0/0/0, 1/2/0.3, 2/1/1.5, 3/3.2/1.4, 4/0.2/2.8,
+                       5/2.3/2.9}
+    \coordinate (q\n) at (\x, \y);
+  % the greedy colouring, pairs in the order of (min, max)
+  \foreach \a/\b/\col/\lab in {0/1/c0/1, 0/2/c1/2, 1/2/c2/3, 1/3/c1/2,
+                               2/3/c0/1, 2/4/c3/4, 2/5/c4/5, 3/5/c2/3,
+                               4/5/c0/1}
+    \draw[line width=1.6pt, \col] (q\a) -- node[font=\scriptsize,
+      fill=white, inner sep=1pt] {\lab} (q\b);
+  \foreach \n in {0,...,5}
+    \node[circle, draw, fill=white, inner sep=1.5pt, font=\scriptsize] at
+      (q\n) {\n};
+  \begin{scope}[xshift=4.6cm, yshift=0.4cm]
+    \node[font=\small, align=left, anchor=west] at (0,2.2) {pairs in the
+      order $(\min, \max)$, each the least colour free at both ends};
+    \node[font=\small, align=left, anchor=west] at (0,1.5) {colour 1:
+      $\{0,1\}, \{2,3\}, \{4,5\}$;\quad 2: $\{0,2\}, \{1,3\}$};
+    \node[font=\small, align=left, anchor=west] at (0,0.9) {3: $\{1,2\},
+      \{3,5\}$;\quad 4: $\{2,4\}$;\quad 5: $\{2,5\}$};
+    \node[font=\small, align=left, anchor=west] at (0,0.2) {$\Delta = 5$
+      (process 2): 5 colours; greedy $\le 2\Delta - 1 = 9$, Vizing
+      $\Delta + 1 = 6$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The process graph of the bands, its pairs coloured: the pairs
+  of one colour share no process, so they work at once.}
+\label{fig:pgraph}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.9cm, y=0.55cm]
+  \foreach \r in {0,...,3} \node[font=\scriptsize, anchor=east] at (0,-\r)
+    {$r_\r$};
+  \foreach \r in {0,...,3} {
+    \fill[black!15] (0.1,-\r-0.35) rectangle (0.9,-\r+0.35);
+    \fill[c0!35] (1.0,-\r-0.35) rectangle (6.0,-\r+0.35);
+    \fill[black!15] (6.1,-\r-0.35) rectangle (6.7,-\r+0.35);
+    \fill[black!15] (11.1,-\r-0.35) rectangle (12.2,-\r+0.35);
+  }
+  % colours: pairs {0,1},{2,3} then {0,2},{1,3} then {1,2}
+  \foreach \r/\a/\b in {0/6.8/7.9, 1/6.8/7.9, 2/6.8/7.9, 3/6.8/7.9,
+                        0/8.0/9.1, 2/8.0/9.1, 1/8.0/9.1, 3/8.0/9.1,
+                        1/9.2/10.3, 2/9.2/10.3}
+    \fill[c1!45] (\a,-\r-0.35) rectangle (\b,-\r+0.35);
+  \node[font=\scriptsize] at (0.5,1) {0};
+  \node[font=\scriptsize] at (3.5,1) {I: inside, no message};
+  \node[font=\scriptsize] at (6.4,1) {sync};
+  \node[font=\scriptsize] at (8.55,1) {II: colours 1, 2, 3};
+  \node[font=\scriptsize] at (11.65,1) {IV};
+\end{tikzpicture}
+\caption{The phases in time: the halo (0), the inside collapses on every
+  process at once (I, most of the work), one exchange, the colours of
+  bands (II: a pair's two processes busy, the master working, the others
+  idle in that colour), the refresh (IV). No global barrier but the
+  gathering of $G$.}
+\label{fig:phases}
+\end{figure}
+
+\subsection{Costs}
+
+With a message's latency $\alpha$ and a word's time $\beta$, and $P$
+processes:
+\begin{center}
+\begin{tabular}{p{0.17\linewidth}p{0.37\linewidth}p{0.37\linewidth}}
+  \toprule
+  & rounds (section~\ref{sec:mpi}) & phases \\
+  \midrule
+  synchronisations & $R$ rounds, each 2 exchanges and an
+    \fn{Allreduce} ($\alpha \log P$) & halo, 1, $C \le 2\Delta - 1$
+    pairs, refresh; one \fn{Allgatherv} \\
+  latency & $R (2 + \log P)\,\alpha$ & $(3 + 2C)\,\alpha + \alpha \log
+    P$ \\
+  data & the candidates near the cut, each round & the bands, twice \\
+  work in parallel & all candidates, a round at a time & inside: all; bands:
+    the masters of a colour \\
+  result & the same on any $P$ & depends on the cut \\
+  \bottomrule
+\end{tabular}
+\end{center}
+With $R \approx 5$ to $10$ and $\log_2 P \approx 10$ ($P = 1024$) the
+rounds' latency is some 60 to 120\,$\alpha$; the phases', with $\Delta
+\approx 6$ to $13$ (3D partitions), some 25 to 55\,$\alpha$, and phase I,
+nearly all the work, has none. The bands are small: a process's patch of
+surface of $N/P$ edges has a border of some $\sqrt{N/P}$ edges, so the
+masters' serial work is a fraction $O(1/\sqrt{N/P})$ of the whole.
+
+\subsection{Another way: cuts that move}
+
+If two partitions $K$ and $K'$ have cuts at least $4\ell$ apart on the
+surface, every edge is inside a process in one of them
+(lemma~\ref{lem:halo}): remeshing then needs phase I only, alternately
+under $K$ and $K'$ (a step each), and is the same on any $P$ given $K$ and
+$K'$. The price is a migration between them each step (libb-amr's
+repartition moves blocks, which is not cheap), and a space-filling curve
+gives no control over where its cuts fall; so this is a possibility to
+measure, not the plan.
+
+% ======================================================================
 \section{Tests}
 \label{sec:tests}
 
@@ -1122,6 +1827,12 @@ processes do not).
     octave) and the hash.
   \item \label{dec:smooth} Smoothing and projection every step, or only
     when the shapes fall below a measure (\fn{hm\_quality}).
+  \item \label{dec:phases} Collapses on many processes: the rounds of
+    section~\ref{sec:mpi} (the same result on any number of processes,
+    $O(\log n)$ rounds of exchanges and an \fn{Allreduce}) or the phases
+    of section~\ref{sec:phases} (a fixed number of exchanges between
+    neighbours, most collapses with no message, the result depending on
+    the cut).
   \item \label{dec:features} Boundaries, junctions and features: which
     points are fixed, and how a boundary edge is split (along the box face,
     as \fn{hm\_clip} tags it).
@@ -1163,6 +1874,8 @@ processes do not).
 \bibitem{parmmg} L.~Cirrottola, A.~Froehly, Parallel unstructured mesh
   adaptation using iterative remeshing and repartitioning, Inria Research
   Report RR-9307, 2019.
+\bibitem{misragries} J.~Misra, D.~Gries, A constructive proof of
+  Vizing's theorem, Inform.\ Process.\ Lett.\ 41 (3), 131--133, 1992.
 \end{thebibliography}
 
 \end{document}
