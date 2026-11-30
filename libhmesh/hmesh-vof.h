@@ -130,6 +130,11 @@
   ..
   .. (Adams-Bashforth from the two fields would read u_prev where the point
   .. is now, not where it was: for a steady flow that is u, and first order.)
+  .. The midpoint's velocity is read in the point's own leaf, in its ghost
+  .. cells when x' is outside it (a quarter of a cell at most: the CFL
+  .. limit): local under MPI, where a finer neighbour of another process is
+  .. not held (libb-amr sends its parent), and the same on any number of
+  .. processes.
   ..
   .. A point on a face of the box moves along it (its normal component 0); a
   .. point that would leave the box stops on it.

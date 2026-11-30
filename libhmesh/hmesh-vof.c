@@ -1020,9 +1020,11 @@ static Real * cell_value (scalar s, uint32_t q, uint32_t cc, int m,
 
 /*
 .. Component a of a face vector at the point s (in cells of leaf q, from its
-.. lower corner): linear along a between the faces i and i + 1 (face m in
-.. the ghost layer), and along each other axis between the cell centres j
-.. and j + 1 (j from -1, a ghost, to m - 1). Exact for a linear field.
+.. lower corner): linear along a between the faces i and i + 1 (i from -1 to
+.. m, faces -1 and m + 1 in the ghost layers), and along each other axis
+.. between the cell centres j and j + 1 (j from -1, a ghost, to m - 1).
+.. Exact for a linear field. So s may be up to half a cell outside the
+.. leaf: a point's midpoint is read in the point's own leaf's ghosts.
 */
 static double face_interp (scalar f, uint32_t q, const double * s, int a,
                            int m, BlockShape sh)
@@ -1032,9 +1034,9 @@ static double face_interp (scalar f, uint32_t q, const double * s, int a,
   double w[3] = { 0, 0, 0 };
   for (int d = 0; d < D; d++) {
     double t = d == a ? s[d] : s[d] - 0.5;
-    int lo = d == a ? 0 : -1;
+    int hi = d == a ? m : m - 1;
     int i = (int) floor (t);
-    i = i < lo ? lo : i > m - 1 ? m - 1 : i;
+    i = i < -1 ? -1 : i > hi ? hi : i;
     i0[d] = i;
     w[d] = t - i;
   }
@@ -1235,18 +1237,14 @@ HmAdvect * hm_advect_begin (Hmesh * M, face_vector uf, double dt,
       x[d] = M->x[d][v];
     velocity_at (G, cu, cp, second, c1, c0, q, x, sh, u);
     if (second) {
-      /* the midpoint, and its leaf: this one, or found */
+      /* the midpoint, a quarter of a cell from the point at most (the CFL
+         limit): read in the point's own leaf, its ghosts if outside. Local
+         under MPI, where a finer neighbour of another process is not here
+         (libb-amr sends its parent); prolonged or restricted values at a
+         level jump */
       double xm[3] = { 0, 0, 0 };
       step (G, x, 0.5 * dt, u, xm);
-      uint32_t qm = q;
-      for (int d = 0; d < D; d++)
-        if (xm[d] < G->lo[q][d] || xm[d] >= G->lo[q][d] + G->H[q])
-          qm = HM_NONE;
-      if (qm == HM_NONE && (qm = hm_tree_locate (M, xm)) == HM_NONE) {
-        refused = -2;
-        break;
-      }
-      velocity_at (G, cu, cp, second, c1, c0, qm, xm, sh, u);
+      velocity_at (G, cu, cp, second, c1, c0, q, xm, sh, u);
     }
     double xn[3] = { 0, 0, 0 }, l = 0;
     step (G, x, dt, u, xn);
