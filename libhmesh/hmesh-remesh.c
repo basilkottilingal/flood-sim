@@ -751,7 +751,35 @@ static double norm3 (const double * n)
   return sqrt (n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
 }
 
-uint32_t hm_flip (Hmesh * M, uint32_t e)
+/* every point's valence and kind (point_kind ()), by one pass over the
+   edges: what a sweep of flips reads, kept up to date by it */
+static void valences_kinds (const Hmesh * M, uint32_t * val,
+                            unsigned char * kind)
+{
+  uint32_t end = hm_end (M, 0);
+  memset (val, 0, (size_t) end * sizeof (uint32_t));
+  memset (kind, 0, end);
+  hm_foreach (M, 1, e) {
+    uint32_t n = 0, h0 = M->dim >= 2 ? hm_use (M, 1, e) : HM_NONE;
+    if (h0 != HM_NONE) {
+      uint32_t h = h0;
+      do {
+        n++;
+        h = hm_half_twin (M, 2, h);
+      } while (h != h0);
+    }
+    unsigned char k = n >= 3 ? 2 : n <= 1 ? 1 : 0;
+    for (int i = 0; i < 2; i++) {
+      uint32_t v = hm_vertex (M, 1, e, i);
+      val[v]++;
+      kind[v] = k > kind[v] ? k : kind[v];
+    }
+  }
+}
+
+/* hm_flip (), the valences and kinds read from val and kind if given */
+static uint32_t flip_core (Hmesh * M, uint32_t e, const uint32_t * val,
+                           const unsigned char * kind)
 {
   if (M->dim != 2 || !hm_alive (M, 1, e))
     return HM_NONE;
@@ -770,7 +798,9 @@ uint32_t hm_flip (Hmesh * M, uint32_t e)
   /* p and q lose an edge: three left inside, two on a boundary */
   for (int s = 0; s < 2 && ok; s++) {
     uint32_t v = s ? q : p;
-    ok = valence (M, v) - 1 >= (point_kind (M, v) ? 2u : 3u);
+    uint32_t nv = val ? val[v] : valence (M, v);
+    int kv = kind ? kind[v] : point_kind (M, v);
+    ok = nv - 1 >= (kv ? 2u : 3u);
   }
   if (ok) {
     double xp[3], xq[3], xc[3], xd[3], n1[3], n2[3], m1[3], m2[3], ns[3];
@@ -808,7 +838,14 @@ uint32_t hm_flip (Hmesh * M, uint32_t e)
   return f;
 }
 
-static uint32_t flip_keep_volume (Hmesh * M, uint32_t e);
+uint32_t hm_flip (Hmesh * M, uint32_t e)
+{
+  return flip_core (M, e, NULL, NULL);
+}
+
+static uint32_t flip_keep_volume (Hmesh * M, uint32_t e,
+                                  const uint32_t * val,
+                                  const unsigned char * kind);
 
 static long flip_sweeps (Hmesh * M, int sweeps, int volume)
 {
@@ -816,9 +853,16 @@ static long flip_sweeps (Hmesh * M, int sweeps, int volume)
     return 0;
   long made = 0;
   Ids T = { NULL, 0, 0 };
+  /* the valences and kinds once a sweep, then kept up to date: a flip
+     moves an edge from p and q to c and d; the kinds do not change (an
+     inside edge goes, an inside edge comes) */
+  uint32_t end0 = hm_end (M, 0);
+  uint32_t * val = grow (NULL, end0, sizeof (uint32_t));
+  unsigned char * kind = grow (NULL, end0, 1);
   for (int sweep = 0; sweep < sweeps; sweep++) {
     long n = 0;
     uint32_t end = hm_end (M, 1);
+    valences_kinds (M, val, kind);
     for (uint32_t e = 0; e < end; e++) {
       if (!hm_alive (M, 1, e))
         continue;
@@ -833,22 +877,24 @@ static long flip_sweeps (Hmesh * M, int sweeps, int volume)
       long before = 0, after = 0;
       int skip = 0;
       for (int i = 0; i < 4 && !skip; i++) {
-        int kind = point_kind (M, v[i]);
-        skip = kind == 2;
-        long target = kind ? 4 : 6, val = (long) valence (M, v[i]);
+        skip = kind[v[i]] == 2;
+        long target = kind[v[i]] ? 4 : 6, nv = (long) val[v[i]];
         long change = i < 2 ? -1 : 1;
-        before += (val - target) * (val - target);
-        after += (val + change - target) * (val + change - target);
+        before += (nv - target) * (nv - target);
+        after += (nv + change - target) * (nv + change - target);
       }
       if (!skip && after < before &&
-          (volume ? flip_keep_volume (M, e) : hm_flip (M, e)) != HM_NONE)
+          (volume ? flip_keep_volume (M, e, val, kind) :
+           flip_core (M, e, val, kind)) != HM_NONE) {
+        val[v[0]]--, val[v[1]]--, val[v[2]]++, val[v[3]]++;
         n++;
+      }
     }
     made += n;
     if (!n)
       break;
   }
-  free (T.v);
+  free (T.v), free (val), free (kind);
   return made;
 }
 
@@ -1037,10 +1083,12 @@ int hm_collapse_point (const Hmesh * M, uint32_t e, double * x)
 /* a flip whose volume change (the tetrahedron p q c d) is given back by
    c, else d; undone if neither can (the same triangles and fields, the
    ids perhaps exchanged) */
-static uint32_t flip_keep_volume (Hmesh * M, uint32_t e)
+static uint32_t flip_keep_volume (Hmesh * M, uint32_t e,
+                                  const uint32_t * val,
+                                  const unsigned char * kind)
 {
   if (!encloses (M) || M->dim != 2)
-    return hm_flip (M, e);
+    return flip_core (M, e, val, kind);
   Ids T = { NULL, 0, 0 };
   triangles_on (M, e, &T);
   uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1), t1[3],
@@ -1055,7 +1103,7 @@ static uint32_t flip_keep_volume (Hmesh * M, uint32_t e)
     fields_get (M, 2, T.v[0], f1), fields_get (M, 2, T.v[1], f2);
   }
   free (T.v);
-  uint32_t g = ok ? hm_flip (M, e) : HM_NONE;
+  uint32_t g = ok ? flip_core (M, e, val, kind) : HM_NONE;
   if (g == HM_NONE) {
     free (fe), free (f1), free (f2);
     return HM_NONE;
@@ -1224,6 +1272,12 @@ struct HmRef {
   uint32_t   npair;
   uint64_t * key;                 /* (cell, element), by cell */
   uint32_t * elem;
+  double   * box;                 /* each element's box: 3 min, 3 max */
+  /* each cell's run in key and elem: open addressing, key 0 empty (no
+     cell has key 0: every index is offset by REF_HALF) */
+  uint32_t   hcap;
+  uint64_t * hkey;
+  uint32_t * hfirst, * hlast;
 };
 
 #define REF_BITS 21               /* bits a cell index an axis */
@@ -1286,6 +1340,7 @@ HmRef * hm_ref_new (const Hmesh * S)
   uint32_t np = 0;
   for (int d = 0; d < 3; d++)
     R->cmin[d] = REF_HALF, R->cmax[d] = -REF_HALF;
+  R->box = grow (NULL, (size_t) R->n * 6, sizeof (double));
   for (uint32_t e = 0; e < R->n; e++) {
     const double * q = R->p + (size_t) e * (size_t) a * 3;
     long c0[3], c1[3];
@@ -1293,6 +1348,8 @@ HmRef * hm_ref_new (const Hmesh * S)
       double mn = q[d], mx = q[d];
       for (int j = 1; j < a; j++)
         mn = fmin (mn, q[3 * j + d]), mx = fmax (mx, q[3 * j + d]);
+      R->box[6 * (size_t) e + (size_t) d] = mn;
+      R->box[6 * (size_t) e + 3 + (size_t) d] = mx;
       c0[d] = ref_cell (R, mn, d), c1[d] = ref_cell (R, mx, d);
       R->cmin[d] = c0[d] < R->cmin[d] ? c0[d] : R->cmin[d];
       R->cmax[d] = c1[d] > R->cmax[d] ? c1[d] : R->cmax[d];
@@ -1313,6 +1370,31 @@ HmRef * hm_ref_new (const Hmesh * S)
   for (uint32_t k = 0; k < np; k++)
     R->key[k] = pair[k][0], R->elem[k] = (uint32_t) pair[k][1];
   free (pair);
+  /* the runs of equal keys into the table */
+  uint32_t runs = 0;
+  for (uint32_t k = 0; k < np; k++)
+    runs += k == 0 || R->key[k] != R->key[k - 1];
+  R->hcap = 4;
+  while (R->hcap < 2 * runs)
+    R->hcap *= 2;
+  R->hkey = calloc (R->hcap, sizeof (uint64_t));
+  R->hfirst = grow (NULL, R->hcap, sizeof (uint32_t));
+  R->hlast = grow (NULL, R->hcap, sizeof (uint32_t));
+  if (!R->hkey) {
+    fprintf (stderr, "hmesh-remesh: out of memory\n");
+    abort ();
+  }
+  for (uint32_t k = 0; k < np; ) {
+    uint32_t l = k;
+    while (l < np && R->key[l] == R->key[k])
+      l++;
+    uint32_t h = (uint32_t) ((R->key[k] * 0x9E3779B97F4A7C15ull) >> 32) &
+      (R->hcap - 1);
+    while (R->hkey[h])
+      h = (h + 1) & (R->hcap - 1);
+    R->hkey[h] = R->key[k], R->hfirst[h] = k, R->hlast[h] = l;
+    k = l;
+  }
   return R;
 }
 
@@ -1320,7 +1402,8 @@ void hm_ref_free (HmRef * R)
 {
   if (!R)
     return;
-  free (R->p), free (R->key), free (R->elem);
+  free (R->p), free (R->key), free (R->elem), free (R->box);
+  free (R->hkey), free (R->hfirst), free (R->hlast);
   free (R);
 }
 
@@ -1395,23 +1478,18 @@ static void closest_on_triangle (const double * p, const double * a,
     q[d] = a[d] + v * ab[d] + w * ac[d];
 }
 
-/* the elements of cell c: [*first, *last) in key and elem */
+/* the elements of cell c: [*first, *last) in key and elem (empty if
+   none) */
 static void ref_range (const HmRef * R, const long * c, uint32_t * first,
                        uint32_t * last)
 {
   uint64_t k = ref_key (c);
-  uint32_t lo = 0, hi = R->npair;
-  while (lo < hi) {
-    uint32_t mid = lo + (hi - lo) / 2;
-    if (R->key[mid] < k)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  *first = lo;
-  while (lo < R->npair && R->key[lo] == k)
-    lo++;
-  *last = lo;
+  uint32_t h = (uint32_t) ((k * 0x9E3779B97F4A7C15ull) >> 32) &
+    (R->hcap - 1);
+  while (R->hkey[h] && R->hkey[h] != k)
+    h = (h + 1) & (R->hcap - 1);
+  *first = R->hkey[h] ? R->hfirst[h] : 0;
+  *last = R->hkey[h] ? R->hlast[h] : 0;
 }
 
 int hm_ref_closest (const HmRef * R, const double * x, double * q)
@@ -1424,25 +1502,37 @@ int hm_ref_closest (const HmRef * R, const double * x, double * q)
   long c[3];
   for (int d = 0; d < 3; d++)
     c[d] = ref_cell (R, p[d], d);
-  double best = HUGE_VAL, bq[3] = { 0, 0, 0 };
-  /* the ring that covers every cell of the reference */
-  long rmax = 1;
+  double best2 = HUGE_VAL, bq[3] = { 0, 0, 0 };
+  /* the shell that covers every cell of the reference */
+  long rmax = 0;
   for (int d = 0; d < D; d++) {
     long a = labs (c[d] - R->cmin[d]), b = labs (c[d] - R->cmax[d]);
     rmax = a > rmax ? a : b > rmax ? b : rmax;
   }
-  /* rings of cells about p's, until the best is nearer than the ring
-     (an element farther than r cells has every cell outside the cube),
-     or the ring covers them all */
-  for (long r = 1; ; r++) {
-    long k[3];
-    long ry = D >= 2 ? r : 0, rz = D == 3 ? r : 0;  /* the axes there */
+  /* p's cell, then shells of cells about it, until the nearest found is
+     nearer than the outside of the cells seen (every element not seen
+     lies there), or they cover the reference. An element whose box is
+     no nearer than the best is passed over */
+  for (long r = 0; ; r++) {
+    long k[3], ry = D >= 2 ? r : 0, rz = D == 3 ? r : 0;
     for (k[0] = c[0] - r; k[0] <= c[0] + r; k[0]++)
       for (k[1] = c[1] - ry; k[1] <= c[1] + ry; k[1]++)
         for (k[2] = c[2] - rz; k[2] <= c[2] + rz; k[2]++) {
+          if (labs (k[0] - c[0]) < r && labs (k[1] - c[1]) < ry + (D < 2) &&
+              labs (k[2] - c[2]) < rz + (D < 3))
+            continue;                  /* inside: seen already */
           uint32_t f, l;
           ref_range (R, k, &f, &l);
           for (uint32_t i = f; i < l; i++) {
+            const double * b = R->box + 6 * (size_t) R->elem[i];
+            double bd = 0;
+            for (int d = 0; d < 3; d++) {
+              double o = p[d] < b[d] ? b[d] - p[d] :
+                p[d] > b[3 + d] ? p[d] - b[3 + d] : 0;
+              bd += o * o;
+            }
+            if (bd >= best2)
+              continue;
             const double * e = R->p + (size_t) R->elem[i] *
               (size_t) (R->m + 1) * 3;
             double t[3];
@@ -1450,12 +1540,20 @@ int hm_ref_closest (const HmRef * R, const double * x, double * q)
               closest_on_segment (p, e, e + 3, t);
             else
               closest_on_triangle (p, e, e + 3, e + 6, t);
-            double dd = dist (p, t);
-            if (dd < best)
-              best = dd, memcpy (bq, t, sizeof (bq));
+            double dd = 0;
+            for (int d = 0; d < 3; d++)
+              dd += (t[d] - p[d]) * (t[d] - p[d]);
+            if (dd < best2)
+              best2 = dd, memcpy (bq, t, sizeof (bq));
           }
         }
-    if (best <= (double) r * R->h || r >= rmax)
+    double out = HUGE_VAL;             /* from p to outside the cells seen */
+    for (int d = 0; d < D; d++) {
+      double lo = R->lo[d] + (double) (c[d] - r) * R->h;
+      double hi = R->lo[d] + (double) (c[d] + r + 1) * R->h;
+      out = fmin (out, fmin (p[d] - lo, hi - p[d]));
+    }
+    if ((out > 0 && best2 <= out * out) || r >= rmax)
       break;
   }
   for (int d = 0; d < D; d++)

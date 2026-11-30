@@ -736,11 +736,11 @@ Tested (`tests/test_remesh.c`, 1D to 3D, double and float, and with
 | collapse refused: a boundary edge, an edge at the boundary, a turn, `lmax`, a tetrahedron (every edge), a triangular bipyramid's equator, a tube of rings of three, a loop of three, a curve's end, new edges not fitting their cells | bit for bit | unchanged |
 | the loops: an icosahedron split to `lmax` 0.3 (390 splits), onto the sphere, split again, collapsed below 0.18 (62) | every edge within `lmax`; volume kept by the splits to 1e-13; Euler 2; no triangle turned in | yes |
 | flip: a pair, then back; refused on a boundary edge, a concave quad, a fold, a tetrahedron, a squashed tetrahedron, onto an edge of another triangle | counts, Euler, orientation, the edge `c d` and its field, the area (2D); refusals bit for bit | yes |
-| `hm_flip_valence`: a grid with diagonals turned; the sphere | the energy counted by the test from the tuples | grid: below the perturbed energy; sphere 1050 to 102 (160 flips) |
+| `hm_flip_valence`: a grid with diagonals turned; the sphere | the energy counted by the test from the tuples; converged: every inside edge whose flip would lower it tried by `hm_flip` (and undone) | grid: below the perturbed energy, none left; sphere 1050 to 102 (160 flips) |
 | smoothing: a grid's inside points pushed, a kept point; a point whose full move would turn two triangles; a straight curve, an arc; the sphere | the smallest angle (22 to 38-39 degrees), the area (2D) and the border and kept point bit for bit; nothing moved; spacing within 1% (curve), 5% (arc) and within `L^2 / 6` of the circle; the sphere's smallest angle 13.7 to 34.2, within `L^2 / 3` of it, volume within 1% | yes |
 | smoothing with cells just above the longest edge (`-DEULERIAN_LAGRANGIAN`) | no edge past its cell | yes |
 | the closest point: a triangle (tilted in 3D), a segment, a flat triangle, 200-300 points about each | the nearest of a fine sampling (120-400 a side) | never farther, never nearer by more than the sampling |
-| the closest point on a sphere's mesh (2208 triangles), points near and three radii out | the nearest vertex of all; the answer on some triangle (its plane, its barycentric coordinates) | yes |
+| the closest point on a sphere's mesh (2208 triangles), points near and three radii out | the nearest vertex of all; the answer on some triangle (its plane, its barycentric coordinates); the distance of the nearest triangle of all, by the test's own way (the plane's foot, else the nearest side) | yes, to 1e-12 |
 | projection: a mesh onto itself; smoothing's drift (7.4e-3) back; a kept point | distance to the reference | nothing moved; below 1e-14; kept bit for bit |
 | `hm_remesh`: an ellipsoid (the sphere stretched 1.6), `L` 0.15, 3 iterations | edges within `4L/3`, Euler 2, orientation, the volume, the distance to the surface before, the smallest angle, edges above `0.6 L` | 1113 splits, 555 collapses, 633 flips; volume 0.5% off; 1.1e-2 off the surface; smallest angle 18.5 to 24.9; 99.3% |
 | `hm_remesh`: a planar grid (2D), a circle of uneven points | the area and border exactly; edges in the band, on the polygon before | yes |
@@ -777,7 +777,12 @@ sign or not at all, smoothing without its move taken again, the
 projection's change given back by each point alone (the points then end
 1.1e-2 off the surface: caught by a bound of 0.05 of an edge, which the
 shares keep at 7.4e-3), the projection's changes not given back, the
-box's faces projected. Two checks are redundant inside a
+box's faces projected; in the faster sweep, the valences not kept up to
+date after a flip, boundary points taken as inside (the converged test:
+3 flips left); in the faster search, the current shell skipped, the
+outside of the cells taken a cell too far, a box test that skips too
+much, the hash looked up without probing, elements binned by a wrong
+box (the last two hang in 3D: `tests/run.sh` has no timeout). Two checks are redundant inside a
 manifold: a third common neighbour is refused both one by one and by
 the count, and `c` of valence 3 implies a third common neighbour (so the
 link condition refuses it too); kept as guards. So are a flip's two:
@@ -788,20 +793,24 @@ Cost (`-O2`, 3D, a loaded machine): the icosahedron split to `lmax`
 0.03, 58237 splits at 917 ns each, then 25147 collapses at 6.0 us; to
 0.01, 326920 splits at 1357 ns, 50389 collapses at 14.6 us. A collapse
 reads both stars whole (its tests), so it costs some ten splits. Then
-`hm_flip_valence`: 4938 flips in 178 ms on 33102 points, 153249 in 4.0 s
-on 276543 (each edge's four points' kinds and valences counted again for
-it: to be kept for a sweep); smoothing 693 to 1024 ns a point a pass.
-A reference of 58249 points' triangles in 41 ms; a projection 6.9 to
-10.4 us a point (27 cells searched, their elements each: the point's own
-cell first would spare most); `hm_remesh` of an ellipsoid, 3 iterations:
-0.57 s from 4976 to 13777 points (`L` 0.04), 7.2 s from 58249 to 99068
-(`L` 0.015). With the volume kept: 0.84 s against 0.60 s (`L` 0.04),
-the volume to 1.0e-14 against 3.1e-4.
+`hm_flip_valence`: 4938 flips in 17.5 ms on 33102 points, 153249 in
+0.44 s on 276543 (was 143 ms and 3.1 s: each point's valence and kind
+counted once a sweep by one pass over the edges, then kept up to date by
+the flips, not counted again for every edge); smoothing 1.1 to 1.8 us a
+point a pass. A reference of 58249 points' triangles in 41 ms; a
+projection 0.45 us a point (was 6.5 us: the point's own cell first, then
+shells of cells, stopping once the nearest is nearer than the outside of
+the cells seen; a cell's elements found by a hash table, not a binary
+search; an element whose box is no nearer than the best passed over).
+`hm_remesh` of an ellipsoid, 3 iterations from 4976 points (`L` 0.04):
+0.16 s (was 0.59 s), with the volume kept 0.39 s (was 0.83 s); the
+volume to 1.0e-14 against 3.1e-4. The results are bit for bit the
+same as before these speed-ups (a hash of every simplex and coordinate
+after the sweeps and after `hm_remesh`, the volume kept or not).
 
 Not yet: points on a boundary, junction or feature collapsed onto them
 (and the volume where a surface meets the box: its points there kept,
-not given back), the speed of the flip sweep and of the projection, the
-rounds for threads, a GPU and MPI (a flip's give-back reaches `c`'s and
+not given back), the rounds for threads, a GPU and MPI (a flip's give-back reaches `c`'s and
 `d`'s stars: its region for conflicts grows to them).
 
 ## Mesh quality (hmesh-quality.h)

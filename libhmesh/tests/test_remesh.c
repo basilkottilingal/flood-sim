@@ -674,10 +674,27 @@ static void test_flip_valence (void)
   double c0 = content (M);
   long E1 = valence_energy (M);
   CHECK (E1 > E0, "flip grid: the energy %ld not above %ld", E1, E0);
-  long made = hm_flip_valence (M, 10);
+  long made = hm_flip_valence (M, 50);
   long E2 = valence_energy (M);
   CHECK (made > 0 && E2 < E1, "flip_valence: %ld flips, energy %ld from %ld",
          made, E2, E1);
+  /* converged: no inside edge left whose flip would lower the energy, as
+     the test counts it, and that hm_flip () would make (tried, then
+     undone) */
+  int left = 0;
+  uint32_t end1 = hm_end (M, 1);
+  for (uint32_t e = 0; e < end1; e++) {
+    if (!hm_alive (M, 1, e))
+      continue;
+    long Eb = valence_energy (M);
+    uint32_t g = hm_flip (M, e);
+    if (g == HM_NONE)
+      continue;
+    long Ea = valence_energy (M);
+    left += Ea < Eb;
+    CHECK (hm_flip (M, g) != HM_NONE, "flip_valence: not undone");
+  }
+  CHECK (!left, "flip_valence: %d flips left that lower the energy", left);
   sound (M, chi, "flip_valence");
   if (D == 2)
     CHECK (fabs (content (M) - c0) < 1e-12, "flip_valence: area");
@@ -1194,20 +1211,68 @@ static Hmesh * sphere (double lmax)
   return M;
 }
 
+/* the distance from p to the segment a b, and to the triangle a b c by
+   another way than Ericson's: the plane if the foot is inside, else the
+   nearest side */
+static double seg_dist (const double * p, const double * a, const double * b)
+{
+  double ab = 0, ap = 0, q[3];
+  for (int d = 0; d < 3; d++)
+    ab += (b[d] - a[d])*(b[d] - a[d]), ap += (p[d] - a[d])*(b[d] - a[d]);
+  double t = ab > 0 ? fmin (1, fmax (0, ap / ab)) : 0;
+  for (int d = 0; d < 3; d++)
+    q[d] = a[d] + t * (b[d] - a[d]);
+  return d3 (p, q);
+}
+
+static double tri_dist (const double * p, const double * a, const double * b,
+                        const double * c)
+{
+  double u[3], w[3], r[3], n[3];
+  for (int d = 0; d < 3; d++)
+    u[d] = b[d] - a[d], w[d] = c[d] - a[d], r[d] = p[d] - a[d];
+  n[0] = u[1]*w[2] - u[2]*w[1], n[1] = u[2]*w[0] - u[0]*w[2];
+  n[2] = u[0]*w[1] - u[1]*w[0];
+  double nn = n[0]*n[0] + n[1]*n[1] + n[2]*n[2];
+  double side = fmin (seg_dist (p, a, b), fmin (seg_dist (p, b, c),
+                                                seg_dist (p, c, a)));
+  if (!(nn > 0))
+    return side;
+  double h = (r[0]*n[0] + r[1]*n[1] + r[2]*n[2]) / nn, f[3];
+  for (int d = 0; d < 3; d++)
+    f[d] = r[d] - h * n[d];                  /* the foot, from a */
+  double uu = u[0]*u[0] + u[1]*u[1] + u[2]*u[2],
+    ww = w[0]*w[0] + w[1]*w[1] + w[2]*w[2], uw = u[0]*w[0] + u[1]*w[1] +
+    u[2]*w[2], fu = f[0]*u[0] + f[1]*u[1] + f[2]*u[2],
+    fw = f[0]*w[0] + f[1]*w[1] + f[2]*w[2], den = uu * ww - uw * uw;
+  double s1 = (fu * ww - fw * uw) / den, s2 = (fw * uu - fu * uw) / den;
+  if (s1 >= 0 && s2 >= 0 && s1 + s2 <= 1)
+    return fabs (h) * sqrt (nn);
+  return side;
+}
+
 /* the ring search on a sphere: each answer on a triangle of it, never
-   farther than the nearest vertex of all; projecting twice moves nothing */
+   farther than the nearest vertex of all, at the distance of the nearest
+   triangle of all; projecting twice moves nothing */
 static void test_closest_sphere (void)
 {
   Hmesh * M = sphere (0.3);
   HmRef * R = hm_ref_new (M);
-  int bad = 0, off = 0;
+  int bad = 0, off = 0, wrong = 0;
   for (int i = 0; i < 400; i++) {
     double rad = i % 4 == 3 ? 3 : 0.8 + 0.4 * urand ();
     double z = 2 * urand () - 1, ph = 2 * M_PI * urand ();
     double p[3] = { rad * sqrt (1 - z*z) * cos (ph),
                     rad * sqrt (1 - z*z) * sin (ph), rad * z }, q[3];
     hm_ref_closest (R, p, q);
-    double dq = d3 (p, q), dv = HUGE_VAL;
+    double dq = d3 (p, q), dv = HUGE_VAL, dt = HUGE_VAL;
+    hm_foreach (M, 2, t) {
+      double a[3], b[3], c[3];
+      xyz (M, hm_vertex (M, 2, t, 0), a), xyz (M, hm_vertex (M, 2, t, 1), b);
+      xyz (M, hm_vertex (M, 2, t, 2), c);
+      dt = fmin (dt, tri_dist (p, a, b, c));
+    }
+    wrong += fabs (dq - dt) > 1e-12;
     hm_foreach (M, 0, v) {
       double x[3];
       xyz (M, v, x);
@@ -1237,8 +1302,9 @@ static void test_closest_sphere (void)
     }
     off += !on;
   }
-  CHECK (!bad && !off, "closest on the sphere: %d farther than a vertex, "
-         "%d on no triangle", bad, off);
+  CHECK (!bad && !off && !wrong, "closest on the sphere: %d farther than "
+         "a vertex, %d on no triangle, %d not at the nearest triangle's "
+         "distance", bad, off, wrong);
   /* projecting the sphere onto itself: nothing moves */
   CHECK (hm_project (M, R, NULL) == 0, "projecting onto itself moved");
   hm_ref_free (R);
