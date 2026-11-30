@@ -12,6 +12,10 @@
 #   test_advect.c  the manifold moved and c updated (manifold_advect ())
 #   test_sort.c    the sort of Morton keys (hm_sort_keys ())
 #   test_quality.c shape measures and their statistics (hm_quality ())
+#   test_remesh.c  edge split and collapse, and their loops
+#                  (hmesh-remesh.h): counts, Euler characteristic,
+#                  orientation, content, fields, the link condition, a
+#                  refusal leaving the mesh bit for bit
 #   test_part.c    the partitioned mesh (hmesh-mpi.h): held sets, owners,
 #                  cofaces against brute force; then steps
 #                  (hm_part_advect ()) against one process's: positions
@@ -65,6 +69,9 @@ for d in ${DIMS:-1 2 3}; do
   run "quality, double, sanitizers" $d tests/test_quality.c "$src $lib/hmesh-quality.c" $warn $san
   run "quality, float, sanitizers" $d tests/test_quality.c "$src $lib/hmesh-quality.c" $warn $san -DBAMR_SINGLE
   run "quality, EULERIAN_LAGRANGIAN" $d tests/test_quality.c "$src $lib/hmesh-quality.c" $warn $san -DEULERIAN_LAGRANGIAN
+  run "remesh, double, sanitizers" $d tests/test_remesh.c "$csrc $lib/hmesh-remesh.c" $warn $san
+  run "remesh, float, sanitizers" $d tests/test_remesh.c "$csrc $lib/hmesh-remesh.c" $warn $san -DBAMR_SINGLE
+  run "remesh, EULERIAN_LAGRANGIAN" $d tests/test_remesh.c "$csrc $lib/hmesh-remesh.c" $warn $san -DEULERIAN_LAGRANGIAN
   run "clip, double, sanitizers" $d tests/test_clip.c "$csrc" $warn $san
   run "clip, float, sanitizers" $d tests/test_clip.c "$csrc" $warn $san -DBAMR_SINGLE
   # in the tree: libb-amr's sources with its own warnings (-Wall -Wextra)

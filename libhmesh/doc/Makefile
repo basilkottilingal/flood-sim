@@ -1,13 +1,15 @@
 # hmesh.pdf: libhmesh as it is, with the plans to come
-DOC = hmesh
+# remesh.pdf: remeshing a surface, serial, threads, GPU and MPI (a design)
+DOCS = hmesh remesh
 
-all: $(DOC).pdf
+all: $(DOCS:=.pdf)
 
-$(DOC).pdf: $(DOC).tex
-	pdflatex -interaction=nonstopmode -halt-on-error $(DOC).tex > /dev/null
-	pdflatex -interaction=nonstopmode -halt-on-error $(DOC).tex > /dev/null
+%.pdf: %.tex
+	pdflatex -interaction=nonstopmode -halt-on-error $< > /dev/null
+	pdflatex -interaction=nonstopmode -halt-on-error $< > /dev/null
 
 clean:
-	rm -f $(DOC).pdf $(DOC).aux $(DOC).log $(DOC).out $(DOC).toc
+	rm -f $(DOCS:=.pdf) $(DOCS:=.aux) $(DOCS:=.log) $(DOCS:=.out) \
+	  $(DOCS:=.toc)
 
 .PHONY: all clean

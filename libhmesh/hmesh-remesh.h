@@ -1,0 +1,209 @@
+#ifndef _HMESH_REMESH_H_
+#define _HMESH_REMESH_H_
+
+  /*
+  .. Remeshing, one thread: an edge split, an edge collapse, the loops
+  .. that make every edge long or short enough, the flip toward even
+  .. valences, tangential smoothing, the projection onto a reference
+  .. surface, and the remeshing loop of them all. For curves (m = 1) and
+  .. surfaces (m = 2), in any D >= m. The design, and what threads, a GPU
+  .. and MPI add, in doc/remesh.tex.
+  ..
+  .. Split. hm_split (M, e, x): a new point p at x (the midpoint if x is
+  .. NULL); the edge e = (a, b) becomes (a, p) and (p, b); each triangle
+  .. (a, b, c) on e becomes (a, p, c) and (p, b, c), in its orientation. A
+  .. boundary edge (one triangle) and a junction (three or more) are split
+  .. alike, every triangle on e at once. At the midpoint the surface is
+  .. unchanged: no area, no volume moves. Refused (HM_NONE, nothing
+  .. changed) if e is not in use, if x is outside the box, if a new
+  .. triangle would turn (its normal more than HM_REMESH_TURN from its
+  .. parent's), or, with -DEULERIAN_LAGRANGIAN, if a new edge does not fit
+  .. its cells. Returns p.
+  ..
+  .. Collapse. hm_collapse (M, e, x, lmax): the edge e = (a, b) shrunk to
+  .. one point at x (the midpoint if x is NULL). b goes; a stays, with its
+  .. id, moved to x; every simplex at b is made again on a; the triangles on
+  .. e vanish. Returns a, or HM_NONE (nothing changed) unless all of:
+  ..   a surface: e has two triangles and every edge at a and at b has two
+  ..              (a and b inside the surface, no boundary, no junction);
+  ..              the link condition, the only points next to both a and
+  ..              b are the two opposite e (c and d); c and d keep three
+  ..              edges or more, a keeps three or more
+  ..   a curve:   a and b have two edges each; their other neighbours are
+  ..              different and not already joined to a
+  ..   both:      no triangle turns (normals as for a split), no new or
+  ..              moved edge at a longer than lmax (lmax <= 0: no bound),
+  ..              each fits its cells (-DEULERIAN_LAGRANGIAN), x in the
+  ..              box
+  .. The link condition keeps the surface a manifold of the same topology
+  .. (Dey, Edelsbrunner, Guha, Nekhayev); the tetrahedron's surface, where
+  .. it would not, is refused (c of valence 3).
+  ..
+  .. Fields. A new point's HmReal fields (hm_scalar_new, hm_vector_new) are
+  .. interpolated along e (the point's parameter on it, projected and
+  .. clamped); its other fields are the nearer end's. A triangle's children
+  .. and an edge's two halves copy their parent's fields; an edge made at p
+  .. (p, c) has zeros. A collapse keeps a's fields interpolated the same
+  .. way, and an edge (b, u) made again as (a, u) keeps its fields, unless
+  .. (a, u) was there (then its own).
+  ..
+  .. The loops, in a fixed order (by length, then edge id): the result
+  .. depends on the mesh alone.
+  ..   hm_split_long (M, lmax)      every edge longer than lmax split at
+  ..                                its midpoint, the longest first: no
+  ..                                split makes an edge longer than its
+  ..                                triangle's longest, so they end with
+  ..                                every edge within lmax (those refused
+  ..                                left). The number of splits
+  ..   hm_collapse_short (M, lmin, lmax)
+  ..                                every edge shorter than lmin collapsed
+  ..                                to its midpoint, the shortest first,
+  ..                                where hm_collapse () allows it (no edge
+  ..                                above lmax made). The number of
+  ..                                collapses
+  .. A refused edge is not tried again by the same call.
+  ..
+  .. Flip (surfaces). hm_flip (M, e): the two triangles (p, q, c) and
+  .. (q, p, d) on e become (p, d, c) and (q, c, d), in their orientation;
+  .. e goes, (c, d) comes, with e's fields (the triangles keep theirs, the
+  .. first's to the first). Returns the new edge, or HM_NONE (nothing
+  .. changed) unless: e has two coherent triangles; c and d differ and are
+  .. not joined; p and q keep three edges inside the surface, two on its
+  .. boundary; the quad is nearly flat (its two normals within
+  .. HM_FLIP_PLANAR, 20 degrees: a flip across a crease changes the shape);
+  .. neither new triangle turns from the quad's normal (so the quad is
+  .. convex); (c, d) fits its cells.
+  ..
+  ..   hm_flip_valence (M, sweeps)  sweeps over the edges in the order of
+  ..                                their ids, each flipped where it
+  ..                                lowers the sum of (valence - target)^2
+  ..                                of its four points, target 6 inside, 4
+  ..                                on the boundary, never at a junction;
+  ..                                until a sweep flips nothing, or sweeps
+  ..                                of them. The number of flips
+  ..
+  .. Smoothing. hm_smooth (M, lambda, keep): one Jacobi pass (every new
+  .. position from the old ones), each point moved by lambda toward the
+  .. area-weighted centroid of its triangles, in its tangent plane (the
+  .. area-weighted normal taken out): x + lambda (I - n n^T)(g - x); a
+  .. curve's point toward its neighbours' midpoint, along their chord. Not
+  .. moved: points on a boundary or a junction, a curve's ends, points with
+  .. keep[v] (keep may be NULL), and a point whose move would turn one of
+  .. its triangles (the others where they were). The moves are then made
+  .. in the order of the ids, each through hm_vertex_move () (refused off
+  .. the box, or with an edge not fitting its cells: that point stays).
+  .. Tangential moves change the enclosed volume at second order only.
+  .. The number of points moved; hm_project () puts them back on the
+  .. surface.
+  ..
+  .. Projection. A reference surface, the segments or triangles of a mesh
+  .. as they were (their own copy: the mesh may change after), binned in
+  .. a uniform grid of cells as large as its largest element, sorted by
+  .. cell. The closest point of the reference to x: the cells about x's,
+  .. ring by ring, until the nearest found is nearer than the ring (no
+  .. farther element is left unseen); on each element exactly, a triangle
+  .. by its Voronoi regions (Ericson), a flat one by its sides.
+  ..
+  ..   hm_ref_new (S)             the reference: S's top simplices (m = 1
+  ..                              or 2); NULL otherwise
+  ..   hm_ref_free (R)
+  ..   hm_ref_closest (R, x, q)   q the closest point to x (D doubles); -1
+  ..                              if R is empty
+  ..   hm_project (M, R, keep)    every point of M not kept, and not on a
+  ..                              face of the box (hm_domain_faces ()),
+  ..                              moved to its closest point of R, through
+  ..                              hm_vertex_move () (refused off the box or
+  ..                              past a cell: it stays). The points moved
+  ..
+  .. The volume. A surface in 3D, or a curve in 2D (m = D - 1), encloses a
+  .. volume (an area): V = 1/6 sum det [x0, x1, x2] over the triangles
+  .. (1/2 sum (x_i y_j - x_j y_i) over the edges i -> j). Each point is in
+  .. each of its triangles once, so V is linear in one point: moving v by
+  .. delta changes V by g_v . delta exactly, g_v = 1/6 sum (a - v) x (b - v)
+  .. over its triangles (v, a, b) (1/2 (y_n - y_p, x_p - x_n) on a curve).
+  ..
+  ..   hm_volume_gradient (M, v, g)  g_v, for a point inside the surface
+  ..                              (its star closed) or of the curve (one
+  ..                              edge in, one out); -1 otherwise, or if m
+  ..                              is not D - 1
+  ..   hm_collapse_point (M, e, x)   the point to collapse e to that keeps
+  ..                              the volume: the change is linear in it,
+  ..                              so the midpoint moved along the change's
+  ..                              gradient (Lindstrom and Turk); give it to
+  ..                              hm_collapse (). -1 where there is no
+  ..                              volume, or a or b is not inside
+  ..
+  .. hm_smooth () moves a point that has a gradient in the plane of its
+  .. gradient at the moment the move is made (its neighbours moved before
+  .. it): each move, so the pass, keeps the volume exactly.
+  ..
+  .. The loop (Botsch and Kobbelt). hm_remesh (M, L, iterations, volume,
+  .. counts):
+  .. a reference of M as it is, then iterations of
+  ..   hm_split_long (M, 4L/3), hm_collapse_short (M, 4L/5, 4L/3),
+  ..   hm_flip_valence (M, 10), hm_smooth (M, 0.5, NULL),
+  ..   hm_project (M, R, NULL)
+  .. and the splits once more (smoothing and projection may stretch an
+  .. edge): on return every edge is within 4L/3 unless a split was
+  .. refused. Returns the edges left above 4L/3 (0), or -1 (m not 1 or 2,
+  .. or L <= 0); counts (may be NULL) the operations made. Points on a
+  .. boundary or a junction keep their place through the smoothing, not
+  .. the projection (those on the box's faces through both).
+  ..
+  .. With volume (where m = D - 1), every step keeps the volume, each
+  .. within its own neighbourhood, exactly: splits at midpoints (the
+  .. surface unchanged); collapses at hm_collapse_point (); each flip's
+  .. change (the tetrahedron p q c d) given back by c, else d, along its
+  .. gradient, the flip undone if neither can (the same triangles and
+  .. fields, their ids perhaps exchanged); smoothing as above; the
+  .. projection's changes, each shared equally by the point and its
+  .. neighbours that have a gradient, given back by each along its
+  .. gradient. Exact volume and points exactly on the reference cannot
+  .. both hold: the points end within the local average of the projection
+  .. of the reference. counts->unbalanced is the volume a refused give
+  .. back left (0 unless a move was refused).
+  ..
+  .. Ids: new simplices take freed ids first (as hm_add ()); compact after
+  .. a remeshing (hm_compact (), or the partition's own order). Plain C on
+  .. hmesh.h, built as the library is.
+  */
+
+  #include "hmesh.h"
+
+  /* the largest angle between a new triangle's normal and its parent's,
+     as its cosine (60 degrees) */
+  #ifndef HM_REMESH_TURN
+    #define HM_REMESH_TURN 0.5
+  #endif
+  /* the largest angle between the two normals of a quad to flip, as its
+     cosine (20 degrees) */
+  #ifndef HM_FLIP_PLANAR
+    #define HM_FLIP_PLANAR 0.9396926207859084
+  #endif
+
+  uint32_t hm_split (Hmesh * M, uint32_t e, const double * x);
+  uint32_t hm_collapse (Hmesh * M, uint32_t e, const double * x,
+                        double lmax);
+  long     hm_split_long (Hmesh * M, double lmax);
+  long     hm_collapse_short (Hmesh * M, double lmin, double lmax);
+  uint32_t hm_flip (Hmesh * M, uint32_t e);
+  long     hm_flip_valence (Hmesh * M, int sweeps);
+  long     hm_smooth (Hmesh * M, double lambda, const unsigned char * keep);
+
+  typedef struct HmRef HmRef;
+  HmRef *  hm_ref_new (const Hmesh * S);
+  void     hm_ref_free (HmRef * R);
+  int      hm_ref_closest (const HmRef * R, const double * x, double * q);
+  long     hm_project (Hmesh * M, const HmRef * R,
+                       const unsigned char * keep);
+
+  typedef struct {
+    long   split, collapse, flip, smooth, project;
+    double unbalanced;                 /* volume not given back */
+  } HmRemeshCounts;
+  long     hm_remesh (Hmesh * M, double L, int iterations, int volume,
+                      HmRemeshCounts * counts);
+  int      hm_volume_gradient (const Hmesh * M, uint32_t v, double * g);
+  int      hm_collapse_point (const Hmesh * M, uint32_t e, double * x);
+
+#endif

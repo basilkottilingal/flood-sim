@@ -130,6 +130,14 @@ top simplices alone.
 | `hm_morton_key (x, origin, size)`, `hm_morton_cell (ijk, level)` | a point's Morton key, a node's first key |
 | `hm_shape (M, k, s, &q)` | a k-simplex's measure, edges, edge ratio, aspect ratio, radius ratio, smallest and largest angle (`hmesh-quality.h`) |
 | `hm_quality (M, &Q)`, `hm_quality_print (fp, &Q)` | min, mean, max and their ids of every measure over the mesh, and a table of them |
+| `hm_split (M, e, x)` | the edge `e` split at `x` (the midpoint if `NULL`), every triangle on it; the new point, or `HM_NONE` (nothing changed) (`hmesh-remesh.h`) |
+| `hm_collapse (M, e, x, lmax)` | `e = (a, b)` to one point at `x`: `b` goes, `a` stays with its id; `HM_NONE` (nothing changed) unless inside the surface, the link condition, no turn, no edge above `lmax`, edges fitting their cells |
+| `hm_split_long (M, lmax)`, `hm_collapse_short (M, lmin, lmax)` | every edge above `lmax` split, the longest first; every edge below `lmin` collapsed where allowed, the shortest first; the number made |
+| `hm_flip (M, e)`, `hm_flip_valence (M, sweeps)` | an inside edge of a flat convex quad flipped; sweeps flipping toward valence 6 (4 on a boundary) |
+| `hm_smooth (M, lambda, keep)` | one Jacobi pass of tangential smoothing; the points moved |
+| `hm_ref_new (S)`, `hm_ref_free (R)`, `hm_ref_closest (R, x, q)`, `hm_project (M, R, keep)` | a reference surface (a copy of `S`'s top simplices, binned), the closest point on it, every point of `M` moved there |
+| `hm_remesh (M, L, iterations, volume, counts)` | split, collapse, flip, smooth, project, `iterations` times, then split: every edge within `4L/3`; the edges left above; with `volume`, every step keeping the enclosed volume |
+| `hm_volume_gradient (M, v, g)`, `hm_collapse_point (M, e, x)` | the volume's change for a move of `v`, exactly `g . delta`; the collapse point that keeps the volume |
 | `hm_part_new (M)`, `hm_part_distribute (P)` | the partitioned mesh: global ids, owners, each process's held set (`hmesh-mpi.h`, `-DEULERIAN_LAGRANGIAN`, `-D_MPI`) |
 | `hm_part_advect (P, uf, c, dt, uf_prev, dt_prev)` | a step on the partitioned mesh: owned points moved, positions exchanged, owners, migration, refresh, c |
 | `hm_part_tree_changed (P)` | after an adaptation (a refresh) or a repartition (carriers, stars, refresh) |
@@ -629,6 +637,173 @@ count of owned simplices with a point in no leaf here, `hm_part_distribute
 - **c from scratch** on several processes (the distributed flood fill) is
   not done.
 
+## Remeshing (hmesh-remesh.h)
+
+Edge split and collapse, one thread, for curves and surfaces in any D,
+the loops that make every edge long or short enough, the flip toward
+even valences, tangential smoothing, the projection onto a reference
+surface, and the remeshing loop of them all, `hm_remesh ()`. The design, and
+what threads, a GPU and MPI add: `doc/remesh.tex`.
+
+- **Split** `hm_split (M, e, x)`: a point `p` at `x` (the midpoint if
+  `NULL`); `e = (a, b)` becomes `(a, p)` and `(p, b)`; each triangle
+  `(a, b, c)` on `e` becomes `(a, p, c)` and `(p, b, c)` in its
+  orientation: a boundary edge (one triangle) and a junction (three or
+  more) alike. At the midpoint the surface is unchanged (no area or
+  volume moves, `c` unchanged). Refused, nothing changed, if `x` is off
+  the box, a child would turn (normal more than `HM_REMESH_TURN`, 60
+  degrees, from its parent's), or a new edge does not fit its cells.
+- **Collapse** `hm_collapse (M, e, x, lmax)`: `b` goes, `a` stays with its
+  id, moved to `x`; the simplices at `b` are made again on `a`, the
+  triangles on `e` vanish. Allowed only inside the surface (two triangles
+  on every edge at `a` and `b`; a curve, two edges at each), with the
+  link condition (the only common neighbours of `a` and `b` the two
+  opposite `e`), `c` and `d` keeping three edges, `a` three, no triangle
+  turning, no edge at `a` above `lmax`, every edge fitting its cells.
+- **How.** Every test first, then: the fields of what goes read (a freed
+  id may come back at once), removals top down, `hm_add ()` for what is
+  made (faces found or made), the fields of everything made written (a
+  reused id holds stale bytes). No search for the split's faces beyond
+  `hm_add ()`'s own.
+- **Fields.** A new point's `HmReal` fields interpolated along `e`, the
+  others the nearer end's; a triangle's children and an edge's halves
+  copy it; an edge made at `p` zeros; on a collapse, `a`'s fields
+  interpolated, an edge `(b, u)` made again as `(a, u)` keeps its own.
+- **Loops**, in a fixed order (by length, then edge id): the result is a
+  function of the mesh. `hm_split_long` ends with every edge within
+  `lmax` (no split makes an edge longer than its triangle's longest);
+  `hm_collapse_short` makes no edge above `lmax`. A refused edge is not
+  tried again by the same call.
+- **Flip** `hm_flip (M, e)` (surfaces): `(p, q, c)`, `(q, p, d)` become
+  `(p, d, c)`, `(q, c, d)`; `e` goes, `(c, d)` comes with `e`'s fields.
+  Refused unless the two triangles are coherent, `c` and `d` differ and
+  are not joined, `p` and `q` keep three edges (two on a boundary), the
+  quad is nearly flat (`HM_FLIP_PLANAR`, 20 degrees) and convex (no new
+  triangle turns), `(c, d)` fits its cells. `hm_flip_valence (M, sweeps)`
+  sweeps the edges in id order, flipping where the sum of `(valence -
+  target)^2` of the four points falls (target 6 inside, 4 on a
+  boundary), never at a junction.
+- **Smoothing** `hm_smooth (M, lambda, keep)`: one Jacobi pass, each
+  point moved by `lambda` toward the area-weighted centroid of its
+  triangles in its tangent plane, `x + lambda (I - n n^T)(g - x)`; a
+  curve's point along its neighbours' chord. Boundary, junction and kept
+  points stay, so does a point whose move would turn a triangle; the
+  moves go through `hm_vertex_move ()` (box, cells). Alone, it drifts off
+  a curved surface (ten passes leave a sphere of edges `L` by about
+  `L^2 / 4`): the projection puts the points back.
+- **Projection.** `hm_ref_new (S)` copies `S`'s segments or triangles (the
+  mesh may change after) and bins them in a uniform grid of cells as large
+  as the largest element, sorted by cell. `hm_ref_closest (R, x, q)`
+  searches the cells about `x`'s ring by ring until the nearest found is
+  nearer than the ring, or the rings cover the reference: exact. On each
+  triangle, its Voronoi regions (Ericson). `hm_project (M, R, keep)` moves
+  every point not kept to its closest point, through `hm_vertex_move ()`.
+- **The loop** `hm_remesh (M, L, iterations, counts)` (Botsch and
+  Kobbelt): a reference of the mesh as it is, then each iteration splits
+  above `4L/3`, collapses below `4L/5` (no edge above `4L/3` made), flips
+  toward valence 6, smooths once, projects; then the splits once more, so
+  that on return every edge is within `4L/3` (the edges left above are
+  returned: 0 unless a split was refused). `counts` gets the operations.
+  `hm_project` keeps the points on the box's faces where they are (a
+  clipped surface stays on the box).
+- **The volume** (`m = D - 1`: a surface in 3D, a curve in 2D). The
+  enclosed volume (area) is linear in each point: moving `v` by `delta`
+  changes it by `g_v . delta` exactly (`hm_volume_gradient`). So every
+  step can keep it exactly, each within its own neighbourhood: splits at
+  midpoints (nothing changes); collapses at `hm_collapse_point` (the
+  midpoint moved along the change's gradient, Lindstrom and Turk); each
+  flip's change (the tetrahedron) given back by `c`, else `d`, along its
+  gradient, the flip undone if neither can; smoothing moves each point in
+  the plane of its gradient as it is when the move is made (always, for
+  `m = D - 1`); the projection's changes shared equally by each point and
+  its neighbours, each giving its share back along its gradient.
+  `hm_remesh (M, L, iterations, 1, counts)` does all of it;
+  `counts.unbalanced` is what a refused give-back left (0). A point giving
+  back its own projection change would undo the projection's normal part
+  entirely: exact volume and points exactly on the reference cannot both
+  hold, so the points end within a local average of it.
+
+Tested (`tests/test_remesh.c`, 1D to 3D, double and float, and with
+`-DEULERIAN_LAGRANGIAN`, ASan and UBSan, no warning):
+
+| case | against | result |
+|---|---|---|
+| split: a pair of triangles, a boundary edge, a junction of three, a curve | counts and the Euler characteristic by the formulas, `hm_check ()`, the orientation coherent (each directed edge once, from the tuples), the area or volume, the midpoint, the curve's direction | equal; area to 1e-15 |
+| split fields | a linear point field at the midpoint, a triangle's area carried to its children (twice theirs), an edge's tag to its halves, zeros on the new edges | yes |
+| split refused: off the box, a child turned | every level and coordinate, bit for bit | unchanged |
+| collapse: a grid's inside edge, an octahedron, a curve, a loop of four | counts, Euler, `hm_check`, orientation, the midpoint, the planar area kept (2D) | yes |
+| collapse fields | the point's linear field, each `(b, u)`'s tag on `(a, u)` | yes |
+| collapse refused: a boundary edge, an edge at the boundary, a turn, `lmax`, a tetrahedron (every edge), a triangular bipyramid's equator, a tube of rings of three, a loop of three, a curve's end, new edges not fitting their cells | bit for bit | unchanged |
+| the loops: an icosahedron split to `lmax` 0.3 (390 splits), onto the sphere, split again, collapsed below 0.18 (62) | every edge within `lmax`; volume kept by the splits to 1e-13; Euler 2; no triangle turned in | yes |
+| flip: a pair, then back; refused on a boundary edge, a concave quad, a fold, a tetrahedron, a squashed tetrahedron, onto an edge of another triangle | counts, Euler, orientation, the edge `c d` and its field, the area (2D); refusals bit for bit | yes |
+| `hm_flip_valence`: a grid with diagonals turned; the sphere | the energy counted by the test from the tuples | grid: below the perturbed energy; sphere 1050 to 102 (160 flips) |
+| smoothing: a grid's inside points pushed, a kept point; a point whose full move would turn two triangles; a straight curve, an arc; the sphere | the smallest angle (22 to 38-39 degrees), the area (2D) and the border and kept point bit for bit; nothing moved; spacing within 1% (curve), 5% (arc) and within `L^2 / 6` of the circle; the sphere's smallest angle 13.7 to 34.2, within `L^2 / 3` of it, volume within 1% | yes |
+| smoothing with cells just above the longest edge (`-DEULERIAN_LAGRANGIAN`) | no edge past its cell | yes |
+| the closest point: a triangle (tilted in 3D), a segment, a flat triangle, 200-300 points about each | the nearest of a fine sampling (120-400 a side) | never farther, never nearer by more than the sampling |
+| the closest point on a sphere's mesh (2208 triangles), points near and three radii out | the nearest vertex of all; the answer on some triangle (its plane, its barycentric coordinates) | yes |
+| projection: a mesh onto itself; smoothing's drift (7.4e-3) back; a kept point | distance to the reference | nothing moved; below 1e-14; kept bit for bit |
+| `hm_remesh`: an ellipsoid (the sphere stretched 1.6), `L` 0.15, 3 iterations | edges within `4L/3`, Euler 2, orientation, the volume, the distance to the surface before, the smallest angle, edges above `0.6 L` | 1113 splits, 555 collapses, 633 flips; volume 0.5% off; 1.1e-2 off the surface; smallest angle 18.5 to 24.9; 99.3% |
+| `hm_remesh`: a planar grid (2D), a circle of uneven points | the area and border exactly; edges in the band, on the polygon before | yes |
+| projection: a grid in the box onto a lifted (3D) or shrunk (2D) copy | the points on the faces bit for bit, the others moved | yes |
+| the volume's gradient: moves of one point of a sphere (a circle) | the change of the volume (area) measured by the test | `g . delta` to 1e-14 (1e-15) |
+| collapses at `hm_collapse_point`: 12 on a sphere, 6 on a circle; at the midpoint | the volume (area) | kept to 1e-14 (1e-15); changed at midpoints |
+| smoothing, ten passes on a sphere | the volume | kept to 1e-14 (was 0.46% off) |
+| `hm_remesh` with the volume kept: the ellipsoid, a circle | volume, `unbalanced`, edges, distance to the surface, angles | 8.4e-15 off (was 0.5%), 0, within `4L/3`, 7.4e-3 off the surface (was 1.1e-2), 23.7 degrees |
+| no volume: a planar surface in 2D, a boundary edge and point | `-1` | yes |
+
+Bugs made on purpose (one line each), every one caught: a child in the
+wrong orientation (6 to 8 checks), the halves' fields zeroed, the new
+point's fields copied from `a`, no turn test on a split, the link
+condition removed (the tube), the valence tests removed (the
+tetrahedron), no turn test on a collapse, no inside test, the remade
+edges' fields zeroed, no `lmax`, no new edges pushed in the split loop
+(3D), a loop of three collapsed, no cell-fit test (the move refused:
+aborts), `a`'s fields copied; a flipped triangle in the wrong
+orientation, no fold test (3D), no convexity test, no "`c d` joined"
+test (the triangle elsewhere), the energy's sign, the new edge's fields
+zeroed, the normal kept in smoothing (3D), the border smoothed, `keep`
+ignored, no turn test in smoothing, a curve's point moved to its
+neighbours' midpoint (the arc); in the closest point, a wrong side region
+or vertex region (57 to 104 of 300 points), the rings stopped at the
+first (3D), no rings along z (3D, which hung before the rings were
+bounded by the reference's cells); `keep` ignored in projection; no last
+splits, no projection, the bounds swapped, no smoothing in the loop. Not
+caught: the flat triangle's fallback removed (for three points on a line
+Ericson's regions already give the nearest side; the fallback stays as a
+guard); the volume's gradient of the wrong sign or factor (3D), the
+collapse point's offset of the wrong sign, the triangles on `e` taken in
+the collapse point's gradient, a flip's change given back of the wrong
+sign or not at all, smoothing without its move taken again, the
+projection's change given back by each point alone (the points then end
+1.1e-2 off the surface: caught by a bound of 0.05 of an edge, which the
+shares keep at 7.4e-3), the projection's changes not given back, the
+box's faces projected. Two checks are redundant inside a
+manifold: a third common neighbour is refused both one by one and by
+the count, and `c` of valence 3 implies a third common neighbour (so the
+link condition refuses it too); kept as guards. So are a flip's two:
+inside a manifold, `c` and `d` can be joined only when `p` or `q` is an
+inside point of valence 3, which the valence test refuses too.
+
+Cost (`-O2`, 3D, a loaded machine): the icosahedron split to `lmax`
+0.03, 58237 splits at 917 ns each, then 25147 collapses at 6.0 us; to
+0.01, 326920 splits at 1357 ns, 50389 collapses at 14.6 us. A collapse
+reads both stars whole (its tests), so it costs some ten splits. Then
+`hm_flip_valence`: 4938 flips in 178 ms on 33102 points, 153249 in 4.0 s
+on 276543 (each edge's four points' kinds and valences counted again for
+it: to be kept for a sweep); smoothing 693 to 1024 ns a point a pass.
+A reference of 58249 points' triangles in 41 ms; a projection 6.9 to
+10.4 us a point (27 cells searched, their elements each: the point's own
+cell first would spare most); `hm_remesh` of an ellipsoid, 3 iterations:
+0.57 s from 4976 to 13777 points (`L` 0.04), 7.2 s from 58249 to 99068
+(`L` 0.015). With the volume kept: 0.84 s against 0.60 s (`L` 0.04),
+the volume to 1.0e-14 against 3.1e-4.
+
+Not yet: points on a boundary, junction or feature collapsed onto them
+(and the volume where a surface meets the box: its points there kept,
+not given back), the speed of the flip sweep and of the projection, the
+rounds for threads, a GPU and MPI (a flip's give-back reaches `c`'s and
+`d`'s stars: its region for conflicts grows to them).
+
 ## Mesh quality (hmesh-quality.h)
 
 Shape measures of each simplex, and their statistics over the mesh: to
@@ -817,9 +992,10 @@ else in memory.
   flow, reported by the test).
 - **Order.** The halves' vertices, twins and facets could be interleaved
   into one record, if cycle walks are where the time goes.
-- **Topological operations.** Edge flip, split and collapse, built on
-  `hm_add ()` and `hm_remove ()` (ids stay stable through them), chosen by
-  `hm_shape ()`.
+- **Topological operations.** Split, collapse, flip, smoothing,
+  projection, the loop and the volume kept locally are done, one thread
+  ("Remeshing"); next the rounds of `doc/remesh.tex` for threads, a GPU
+  and MPI.
 - **Quality under MPI.** The statistics of the owned simplices, reduced
   over the processes (min, max, sums and counts; argmin and argmax as
   global ids).

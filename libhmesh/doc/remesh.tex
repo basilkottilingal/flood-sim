@@ -1,0 +1,1168 @@
+% remesh.tex: remeshing a triangulated surface in libhmesh: serial,
+% threads, GPU, MPI. A design, not implemented. Build with make (two
+% pdflatex passes); the PDF is not kept in git.
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, calc, positioning, fit, backgrounds}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\algrenewcommand\algorithmicrequire{\textbf{In:}}
+\algrenewcommand\algorithmicensure{\textbf{Out:}}
+\algrenewcommand\algorithmiccomment[1]{\hfill{\footnotesize\color{black!60}\(\triangleright\) #1}}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlist{nosep, leftmargin=1.4em}
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\setlength{\emergencystretch}{2em}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\newtheorem{remark}{Remark}
+
+% Okabe-Ito colours, safe for colour blindness (as in hmesh.tex)
+\definecolor{c0}{HTML}{0072B2}
+\definecolor{c1}{HTML}{E69F00}
+\definecolor{c2}{HTML}{009E73}
+\definecolor{c3}{HTML}{CC79A7}
+\definecolor{c4}{HTML}{D55E00}
+
+\newcommand{\fn}[1]{\texttt{#1}}
+\newcommand{\St}{\operatorname{St}}
+\newcommand{\Lk}{\operatorname{Lk}}
+\newcommand{\cl}{\operatorname{cl}}
+\newcommand{\val}{\operatorname{val}}
+
+\tikzset{
+  pt/.style={circle, fill=black, inner sep=1.3pt},
+  newpt/.style={circle, fill=c4, inner sep=1.6pt},
+  edge/.style={line width=0.6pt},
+  thick edge/.style={line width=1.4pt, c0},
+  new edge/.style={line width=1.1pt, c4},
+  region/.style={fill=c0!14},
+  region2/.style={fill=c1!22},
+  spliced/.style={line width=2.2pt, c3, opacity=0.75},
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt,
+    font=\small},
+  arr/.style={-{Stealth[length=5pt]}, line width=0.7pt},
+}
+
+\title{Remeshing a surface in libhmesh\\[2pt]
+  \large serial, threads, GPU and MPI}
+\author{libhmesh notes}
+\date{29 November 2026}
+
+\begin{document}
+\maketitle
+
+\noindent
+The interface between water and air is a triangulated surface carried by
+the flow (\fn{manifold\_advect}, \fn{hm\_part\_advect}). The flow
+stretches some triangles and crushes others, so the mesh must be repaired
+as it moves: long edges split, short ones collapsed, poor shapes fixed by
+flips and smoothing. This note designs that repair for libhmesh's data
+model on one thread, on many threads, on a GPU and on many processes. It
+is a design. \emph{Implemented} (30 November 2026), one thread: split, collapse,
+flip and smoothing of sections~\ref{sec:ops} and~\ref{sec:serial}, with
+their loops (\fn{hmesh-remesh.[ch]}: \fn{hm\_split}, \fn{hm\_collapse},
+\fn{hm\_split\_long}, \fn{hm\_collapse\_short}, \fn{hm\_flip},
+\fn{hm\_flip\_valence}, \fn{hm\_smooth}; tested in
+\fn{tests/test\_remesh.c}); D1 the midpoint unless a point is given; D2
+$a$ keeps its id; D3 valences; also the projection onto a reference
+(\fn{hm\_ref\_new}, \fn{hm\_ref\_closest}, \fn{hm\_project}) and the
+loop of algorithm~\ref{alg:loop} (\fn{hm\_remesh}); D4 the volume kept
+locally (\fn{hm\_volume\_gradient}, \fn{hm\_collapse\_point}, and
+\fn{hm\_remesh} with \fn{volume}: section~\ref{sec:volume},
+remark~\ref{rem:proj}). Not implemented: the rounds. It follows the criteria already
+fixed in \fn{hmesh.tex} ((E): target $L = 0.7\,h_{\min}$; split above
+$\tfrac43 L$, collapse below $\tfrac45 L$; remeshing in rounds under MPI)
+and adds what threads and the GPU need. Section~\ref{sec:decisions} lists
+the decisions left open.
+
+\tableofcontents
+
+% ======================================================================
+\section{The setting}
+\label{sec:setting}
+
+\subsection{The mesh, as libhmesh stores it}
+
+A surface ($m = 2$) in $\mathbb{R}^3$ is three levels: points (level 0),
+edges (1), triangles (2), each simplex stored once. A $k$-simplex $s$ has
+$k + 1$ \emph{halves}, $h = (k+1)s + i$, the facet opposite its vertex
+$i$; a half records its vertex, the id of its facet with a sign (the
+boundary operator), and \emph{twin}, the next half on the same facet.
+The halves on one facet form a cycle: two halves (an involution) inside
+the manifold, one on a boundary, three or more at a junction. A facet
+keeps one half on it, \fn{use}. Ids come from a stack of freed ids and an
+alive bitmap; they are stable until \fn{hm\_compact}.
+
+The point that matters for everything below: the cycles exist at
+\emph{every} level. The halves of the triangles on an edge form the edge's
+cycle; the halves of the edges at a point form the point's cycle (figure
+\ref{fig:cycles}). Adding or removing a simplex splices one cycle for each
+of its facets, and splicing a singly linked cycle writes the \fn{twin} of
+the half before it, which belongs to another simplex.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.35]
+  \coordinate (a) at (0,0); \coordinate (b) at (2,0);
+  \coordinate (c) at (1,1.45); \coordinate (d) at (1,-1.45);
+  \fill[region] (a) -- (b) -- (c) -- cycle;
+  \fill[region2] (a) -- (d) -- (b) -- cycle;
+  \draw[edge] (a) -- (b) -- (c) -- cycle; \draw[edge] (a) -- (d) -- (b);
+  \foreach \p/\n/\pos in {a/a/left, b/b/right, c/c/above, d/d/below}
+    \node[pt, label=\pos:$\n$] at (\p) {};
+  \node at (1,0.5) {$t$}; \node at (1,-0.5) {$t'$};
+  \draw[arr, c3, bend left=50] (1.15,0.14) to node[right, font=\scriptsize]
+    {twin} (1.15,-0.14);
+  \draw[arr, c3, bend left=50] (0.85,-0.14) to (0.85,0.14);
+  \node[font=\small, align=center] at (1,-2.35) {(a) the cycle of edge
+    $ab$:\\ the halves of $t$ and $t'$};
+  \begin{scope}[xshift=4.6cm]
+    \coordinate (o) at (0,0);
+    \foreach \ang/\n in {10/1, 75/2, 140/3, 205/4, 270/5, 330/6}
+      \draw[edge] (o) -- (\ang:1.35) node[pt] {};
+    \node[pt, label=below left:$a$] at (o) {};
+    \draw[arr, c3] (25:0.55) arc[start angle=25, end angle=60, radius=0.55];
+    \draw[arr, c3] (90:0.55) arc[start angle=90, end angle=125, radius=0.55];
+    \draw[arr, c3] (155:0.55) arc[start angle=155, end angle=190, radius=0.55];
+    \draw[arr, c3] (220:0.55) arc[start angle=220, end angle=255, radius=0.55];
+    \draw[arr, c3] (285:0.55) arc[start angle=285, end angle=315, radius=0.55];
+    \draw[arr, c3] (345:0.55) arc[start angle=345, end angle=355, radius=0.55];
+    \node[font=\small, align=center] at (0,-2.35) {(b) the cycle of point
+      $a$:\\ the halves of the six edges at $a$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Twin cycles at two levels. Adding an edge at $a$, or removing
+  one, splices the cycle of $a$; adding a triangle on $ab$ splices the
+  cycle of $ab$. Both write a half that belongs to a neighbour.}
+\label{fig:cycles}
+\end{figure}
+
+\subsection{Why the mesh must be repaired, and to what}
+
+\begin{description}[leftmargin=3.2em, labelwidth=2.8em, style=sameline]
+  \item[(A1)] The Eulerian-Lagrangian coupling needs every edge shorter than
+    the finest cell, $|x_a - x_b| < h_{\min}$ (\fn{hmesh.tex}, the held sets
+    and the volume fractions rely on it).
+  \item[(E)] So the target length is $L = 0.7\,h_{\min}$: edges above
+    $\tfrac43 L \approx 0.93\,h_{\min}$ are split, a \emph{bound} kept
+    after every remeshing; edges below $\tfrac45 L \approx 0.56\,h_{\min}$
+    are collapsed where allowed, a \emph{target} only. These thresholds
+    are Botsch and Kobbelt's \cite{botsch}; the collapse refuses to make
+    an edge above $\tfrac43 L$, so a split and a collapse cannot undo
+    each other forever.
+  \item[(Q)] Shapes: valences near 6 (4 on a boundary) and no slivers, by
+    flips and tangential smoothing \cite{botsch, hoppe}.
+  \item[(V)] The volume fraction $c$ is computed from the mesh (Front2VOF,
+    exact). An operation that moves the surface changes the volume it
+    encloses, and so the mass of water. Each operation's change is known
+    exactly (section~\ref{sec:volume}).
+\end{description}
+
+\begin{algorithm}[H]
+  \caption{\textsc{Remesh}$(L)$, the loop \cite{botsch}}
+  \label{alg:loop}
+  \begin{algorithmic}[1]
+    \For{a few iterations (1 to 3 a step: the mesh moves little in one)}
+      \State \textsc{Split} every edge longer than $\tfrac43 L$
+        \Comment{to the end: a bound}
+      \State \textsc{Collapse} edges shorter than $\tfrac45 L$ where allowed
+        \Comment{capped: a target}
+      \State \textsc{Flip} edges that bring valences nearer 6
+      \State \textsc{Smooth}: points moved tangentially to their
+        neighbours' centroid
+      \State \textsc{Project} the points back onto the surface before the
+        loop
+    \EndFor
+    \State $c$ made again in the cells the changed triangles meet
+  \end{algorithmic}
+\end{algorithm}
+
+% ======================================================================
+\section{The four operations}
+\label{sec:ops}
+
+For each operation: what it does, its \emph{region} $R(o)$ (the
+triangles it removes), its new triangles $R'(o)$, what it reads, what it
+writes, when it is allowed, and what it does to the volume, the Euler
+characteristic $\chi = V - E + F$ and the fields. All four keep the
+boundary of their region: $\partial R'(o) = \partial R(o)$, the same
+closed loop of edges. That one fact gives the volume change
+(section~\ref{sec:volume}) and makes operations with disjoint regions
+commute.
+
+\subsection{Split}
+\label{sec:split}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.25]
+  \coordinate (a) at (0,0); \coordinate (b) at (2.4,0);
+  \coordinate (c) at (1.1,1.5); \coordinate (d) at (1.3,-1.5);
+  \fill[region] (a) -- (b) -- (c) -- cycle;
+  \fill[region] (a) -- (d) -- (b) -- cycle;
+  \draw[edge] (a) -- (c) -- (b) -- (d) -- cycle;
+  \draw[thick edge] (a) -- node[above, font=\scriptsize, pos=0.35] {$e$} (b);
+  \foreach \p/\n/\pos in {a/a/left, b/b/right, c/c/above, d/d/below}
+    \node[pt, label=\pos:$\n$] at (\p) {};
+  \draw[spliced] (a) -- (c); \draw[spliced] (c) -- (b);
+  \draw[spliced] (b) -- (d); \draw[spliced] (d) -- (a);
+  \node[font=\small] at (1.2,-2.05) {before: $R(o) = \St(e)$};
+  \draw[arr] (2.9,0) -- (3.6,0);
+  \begin{scope}[xshift=4.2cm]
+    \coordinate (a) at (0,0); \coordinate (b) at (2.4,0);
+    \coordinate (c) at (1.1,1.5); \coordinate (d) at (1.3,-1.5);
+    \coordinate (p) at (1.2,0);
+    \fill[region2] (a) -- (b) -- (c) -- cycle;
+    \fill[region2] (a) -- (d) -- (b) -- cycle;
+    \draw[edge] (a) -- (c) -- (b) -- (d) -- cycle;
+    \draw[new edge] (a) -- (p); \draw[new edge] (p) -- (b);
+    \draw[new edge] (p) -- (c); \draw[new edge] (p) -- (d);
+    \foreach \p/\n/\pos in {a/a/left, b/b/right, c/c/above, d/d/below}
+      \node[pt, label=\pos:$\n$] at (\p) {};
+    \node[newpt, label={[c4]above right:$p$}] at (p) {};
+    \node[font=\small] at (1.2,-2.05) {after: four triangles,
+      four new edges};
+  \end{scope}
+\end{tikzpicture}
+\caption{The split of $e = ab$ in a manifold: the two triangles of
+  $\St(e)$ become four. The edges in pink keep their ids, but their
+  cycles are spliced; the cycles of the points $a$, $b$, $c$, $d$ are
+  spliced too ($e$ leaves them, $ap$, $pb$, $pc$, $pd$ join).}
+\label{fig:split}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Does:} adds $p$; replaces each $(a, b, c) \in \St(e)$ by
+    $(a, p, c)$ and $(p, b, c)$, in the same orientation; removes $e$. At
+    a junction, $\St(e)$ has $k \ge 3$ triangles, all split at once; on a
+    boundary, one.
+  \item \emph{Reads:} the triangles of $\St(e)$, the positions of their
+    points. Nothing beyond the star: the faces it needs are the outer
+    edges of the star (known from the triangles' halves) and the new
+    edges at $p$, so no \fn{hm\_find} is needed.
+  \item \emph{Writes:} the new point, $|\St(e)| + 2$ new edges, $2|\St(e)|$
+    new triangles; removes $e$ and $\St(e)$; splices the cycles of the
+    outer edges (a half out, a half in) and of the points $a$, $b$ and the
+    opposite points (an edge out or in).
+  \item \emph{Allowed:} always, for a manifold, a boundary or a junction.
+  \item \emph{Position:} the midpoint keeps the surface exactly as it was
+    (the four triangles tile the two): no volume change, $c$ unchanged.
+    A point projected onto a smooth surface (fitted normals, a Loop or
+    butterfly stencil) is closer to the true interface but changes the
+    volume (section~\ref{sec:volume}). Default: the midpoint
+    (decision~\ref{dec:splitpos}).
+  \item \emph{Counts:} $\Delta V = 1$, $\Delta E = 1 + |\St(e)|$ ($e$
+    replaced by two, one new edge a triangle), $\Delta F = |\St(e)|$; so
+    $\Delta \chi = 0$.
+  \item \emph{Lengths:} the halves are $\tfrac12|e|$; a new edge $pc$ is a
+    median, no longer than the longer of $ac$, $bc$. So splitting the
+    longest edge first never makes a longer edge, and splits end with
+    every edge within $\tfrac43 L$ (Rivara's longest-edge bisection
+    \cite{rivara}, which also bounds the smallest angle from below).
+  \item \emph{Fields:} a point field at $p$ the mean of $a$'s and $b$'s;
+    a density on triangles copied to both children, an integrated quantity
+    halved; the global id of $p$ from the deciding process's counter.
+\end{itemize}
+
+\subsection{Collapse}
+\label{sec:collapse}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.2]
+  \coordinate (a) at (0,0); \coordinate (b) at (1.3,0);
+  \coordinate (u1) at (-0.9,0.9); \coordinate (u2) at (-1.2,-0.4);
+  \coordinate (u3) at (-0.5,-1.1); \coordinate (c) at (0.65,1.2);
+  \coordinate (d) at (0.65,-1.2); \coordinate (w1) at (2.1,0.9);
+  \coordinate (w2) at (2.4,-0.3); \coordinate (w3) at (1.8,-1.1);
+  \fill[region] (a) -- (c) -- (u1) -- (u2) -- (u3) -- (d) -- cycle;
+  \fill[region] (b) -- (c) -- (w1) -- (w2) -- (w3) -- (d) -- cycle;
+  \fill[c0!30] (a) -- (b) -- (c) -- cycle; \fill[c0!30] (a) -- (b) -- (d) -- cycle;
+  \foreach \u in {u1, u2, u3, c, d} \draw[edge] (a) -- (\u);
+  \foreach \w in {w1, w2, w3, c, d} \draw[edge] (b) -- (\w);
+  \draw[spliced] (c) -- (u1) -- (u2) -- (u3) -- (d) -- (w3) -- (w2) --
+    (w1) -- cycle;
+  \draw[thick edge] (a) -- node[below, font=\scriptsize] {$e$} (b);
+  \foreach \p in {u1, u2, u3, w1, w2, w3} \node[pt] at (\p) {};
+  \node[pt, label=above:$c$] at (c) {}; \node[pt, label=below:$d$] at (d) {};
+  \node[pt, label=left:$a$] at (a) {}; \node[pt, label=right:$b$] at (b) {};
+  \node[font=\small] at (0.6,-1.75) {before: $R(o) = \St(a) \cup \St(b)$};
+  \draw[arr] (2.8,0) -- (3.5,0);
+  \begin{scope}[xshift=5cm]
+    \coordinate (x) at (0.65,0);
+    \coordinate (u1) at (-0.9,0.9); \coordinate (u2) at (-1.2,-0.4);
+    \coordinate (u3) at (-0.5,-1.1); \coordinate (c) at (0.65,1.2);
+    \coordinate (d) at (0.65,-1.2); \coordinate (w1) at (2.1,0.9);
+    \coordinate (w2) at (2.4,-0.3); \coordinate (w3) at (1.8,-1.1);
+    \fill[region2] (c) -- (u1) -- (u2) -- (u3) -- (d) -- (w3) -- (w2) --
+      (w1) -- cycle;
+    \foreach \u in {u1, u2, u3, c, d, w1, w2, w3} \draw[new edge] (x) -- (\u);
+    \draw[edge] (c) -- (u1) -- (u2) -- (u3) -- (d) -- (w3) -- (w2) --
+      (w1) -- cycle;
+    \foreach \p in {u1, u2, u3, w1, w2, w3} \node[pt] at (\p) {};
+    \node[pt, label=above:$c$] at (c) {}; \node[pt, label=below:$d$] at (d) {};
+    \node[newpt, label={[c4]below right:$x$}] at (x) {};
+    \node[font=\small] at (0.6,-1.75) {after: one point, two triangles
+      fewer};
+  \end{scope}
+\end{tikzpicture}
+\caption{The collapse of $e = ab$ to a point $x$. The two triangles on $e$
+  vanish; every other triangle at $a$ or $b$ is rebuilt on $x$. The link of
+  the region (pink) keeps its edges; their cycles are spliced.}
+\label{fig:collapse}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Does:} removes $e$, $a$, $b$ and every triangle of $\St(a)
+    \cup \St(b)$; adds a point $x$ and, for each triangle of $\St(a) \cup
+    \St(b)$ not on $e$, the same triangle with $a$ or $b$ replaced by
+    $x$. In libhmesh ids, nothing is renamed in place: the simplices at
+    $a$ and $b$ are removed and new ones added (or $x$ reuses $a$'s id and
+    only $\St(b)$ is rebuilt; decision~\ref{dec:collapseid}).
+  \item \emph{Reads:} both stars whole (every cycle at $a$ and $b$
+    complete), the positions in them.
+  \item \emph{Writes:} the new simplices, the removals; splices the cycles
+    of the link edges (figure~\ref{fig:collapse}, pink) and of the link's
+    points.
+  \item \emph{Allowed} if all of:
+    \begin{enumerate}
+      \item the \emph{link condition} \cite{dey, brochu}: $\Lk(a) \cap \Lk(b) =
+        \Lk(e)$; on a surface, $a$ and $b$ have no common neighbour but the
+        two opposite points $c$, $d$ (figure~\ref{fig:link});
+      \item no triangle turns over: for each rebuilt triangle, its normal
+        after makes an angle below a bound (say $60^\circ$) with its
+        normal before;
+      \item no new edge above $\tfrac43 L$ (and so (A1) kept);
+      \item neither $a$ nor $b$ on a boundary, a junction or a feature
+        (or, for one of them on it, $x$ placed there);
+      \item the valences after at least 3 (4 is better), so no point is
+        left with two triangles.
+    \end{enumerate}
+  \item \emph{Position:} the midpoint; or the end on a boundary; or the
+    point that keeps the volume (Lindstrom and Turk's constraint
+    \cite{lindstrom}, a plane through the region: $x$ on the plane where
+    $\Delta V = 0$, then the shape optimised within it).
+  \item \emph{Counts} (inside the manifold): $\Delta V = -1$, $\Delta E =
+    -3$, $\Delta F = -2$; $\Delta \chi = 0$ when the link condition holds.
+  \item \emph{Fields:} point fields at $x$ interpolated along $e$; the
+    rebuilt triangles keep their densities.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.1]
+  \coordinate (a) at (0,0); \coordinate (b) at (1.4,0);
+  \coordinate (c) at (0.7,1.1); \coordinate (d) at (0.7,-1.1);
+  \coordinate (u) at (-1,0.2); \coordinate (w) at (2.4,0.2);
+  \draw[edge] (a) -- (b); \draw[edge] (a) -- (c) -- (b) -- (d) -- (a);
+  \draw[edge] (a) -- (u) -- (c); \draw[edge] (u) -- (d);
+  \draw[edge] (b) -- (w) -- (c); \draw[edge] (w) -- (d);
+  \foreach \p/\n/\pos in {a/a/below left, b/b/below right, c/c/above,
+    d/d/below, u/u/left, w/w/right} \node[pt, label=\pos:$\n$] at (\p) {};
+  \node[font=\small, align=center] at (0.7,-1.8) {(a) allowed:\\
+    $\Lk(a) \cap \Lk(b) = \{c, d\}$};
+  \begin{scope}[xshift=5.2cm]
+    \coordinate (a) at (0,0); \coordinate (b) at (1.4,0);
+    \coordinate (c) at (0.7,1.1); \coordinate (d) at (0.7,-1.1);
+    \coordinate (g) at (0.7,2.0);
+    \draw[edge] (a) -- (b); \draw[edge] (a) -- (c) -- (b) -- (d) -- (a);
+    \draw[line width=1.2pt, c4] (a) .. controls (-0.8,1.6) .. (g);
+    \draw[line width=1.2pt, c4] (b) .. controls (2.2,1.6) .. (g);
+    \draw[edge] (c) -- (g);
+    \foreach \p/\n/\pos in {a/a/below left, b/b/below right, c/c/left,
+      d/d/below} \node[pt, label=\pos:$\n$] at (\p) {};
+    \node[pt, label=above:$g$] at (g) {};
+    \node[font=\small, align=center] at (0.7,-1.8) {(b) refused: $g$ is a
+      third common\\ neighbour; $ag$ and $bg$ would become one edge};
+  \end{scope}
+\end{tikzpicture}
+\caption{The link condition. In (b) the collapse would fold the two edges
+  $ag$, $bg$ into one edge with four triangles: a non-manifold edge, or a
+  pinch of the surface (a neck of one triangle's width).}
+\label{fig:link}
+\end{figure}
+
+\subsection{Flip}
+\label{sec:flip}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.25]
+  \coordinate (a) at (0,0); \coordinate (b) at (2.2,0);
+  \coordinate (c) at (1.0,1.3); \coordinate (d) at (1.2,-1.3);
+  \fill[region] (a) -- (b) -- (c) -- cycle; \fill[region] (a) -- (d) -- (b) -- cycle;
+  \draw[edge] (a) -- (c) -- (b) -- (d) -- cycle;
+  \draw[thick edge] (a) -- (b);
+  \node[pt, label=left:{$a$ \scriptsize(7)}] at (a) {};
+  \node[pt, label=right:{$b$ \scriptsize(7)}] at (b) {};
+  \node[pt, label=above:{$c$ \scriptsize(5)}] at (c) {};
+  \node[pt, label=below:{$d$ \scriptsize(5)}] at (d) {};
+  \draw[arr] (3.3,0) -- (4.0,0);
+  \begin{scope}[xshift=5.1cm]
+    \coordinate (a) at (0,0); \coordinate (b) at (2.2,0);
+    \coordinate (c) at (1.0,1.3); \coordinate (d) at (1.2,-1.3);
+    \fill[region2] (a) -- (d) -- (c) -- cycle; \fill[region2] (c) -- (d) -- (b) -- cycle;
+    \draw[edge] (a) -- (c) -- (b) -- (d) -- cycle;
+    \draw[new edge] (c) -- (d);
+    \node[pt, label=left:{$a$ \scriptsize(6)}] at (a) {};
+    \node[pt, label=right:{$b$ \scriptsize(6)}] at (b) {};
+    \node[pt, label=above:{$c$ \scriptsize(6)}] at (c) {};
+    \node[pt, label=below:{$d$ \scriptsize(6)}] at (d) {};
+  \end{scope}
+\end{tikzpicture}
+\caption{The flip of $ab$ to $cd$, the valences in brackets: $\sum (\val -
+  6)^2$ falls from 4 to 0.}
+\label{fig:flip}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Does:} replaces $(a, b, c)$ and $(b, a, d)$ by $(a, d, c)$
+    and $(b, c, d)$, in the same orientation (each outer edge keeps its
+    direction: $bc$ and $db$ in the second, $ca$ and $ad$ in the first);
+    $ab$ out, $cd$ in.
+  \item \emph{Reads and writes:} the two triangles; the cycles of the four
+    outer edges and of $a$, $b$, $c$, $d$.
+  \item \emph{Allowed} if: $e$ is inside the manifold (two triangles, not
+    a boundary, junction or feature); $cd$ is not already an edge (else a
+    duplicate, non-manifold); the two new triangles are not degenerate and
+    do not turn (the quad convex in its tangent plane); the dihedral angle
+    at $ab$ is small (say below $20^\circ$: a flip across a crease changes
+    the shape and the volume).
+  \item \emph{Criterion:} valences, $\sum_{v \in \{a,b,c,d\}} (\val(v) -
+    \val^*(v))^2$ smaller after, $\val^* = 6$ inside, 4 on a boundary
+    \cite{botsch}; or Delaunay, the two angles opposite $e$ summing to more
+    than $\pi$ (decision~\ref{dec:flip}).
+  \item \emph{Counts:} nothing changes; $\Delta\chi = 0$. The valences of
+    $a$, $b$ fall by one, those of $c$, $d$ rise by one.
+\end{itemize}
+
+\subsection{Smooth and project}
+\label{sec:smooth}
+
+Each point not on a boundary, junction or feature moves toward the
+centroid $g$ of its neighbours (area-weighted), in its tangent plane:
+\[
+  x \leftarrow x + \lambda\,(I - n n^{\mathsf T})(g - x),
+  \qquad \lambda \approx 0.5,
+\]
+$n$ the area-weighted normal at the point. The move is a fraction of an
+edge, so less than $h_{\min}$: like an advection step, it keeps the
+points in the cells about them. Then each point is projected onto the
+surface as it was before the loop (the reference): the closest point on
+the reference triangles near it, found through the tree's point cache
+(the triangles in its leaf and the ones beside it). Tangential moves
+change the volume only at second order; the projection removes the first
+order drift in the normal direction.
+
+\subsection{The volume and $c$}
+\label{sec:volume}
+
+\begin{proposition}[the volume change of an operation]
+  \label{prop:dV}
+  If an operation keeps the boundary of its region, $\partial R'(o) =
+  \partial R(o)$, the volume enclosed changes by
+  \[
+    \Delta V(o) = \frac16 \Big( \sum_{t \in R'(o)} \det [x_{t_0}, x_{t_1},
+    x_{t_2}] - \sum_{t \in R(o)} \det [x_{t_0}, x_{t_1}, x_{t_2}] \Big),
+  \]
+  each triangle in its orientation, and the sum does not depend on the
+  origin.
+\end{proposition}
+\begin{proof}
+  The volume of a closed oriented surface is $\frac16 \sum_t \det[x_{t_0},
+  x_{t_1}, x_{t_2}]$ (the divergence theorem, a cone from the origin over
+  each triangle). Triangles outside the region are the same before and
+  after, so only the region's terms change. $R'(o)$ and $R(o)$ reversed
+  form a closed surface (the shared boundary), whose enclosed volume does
+  not depend on the origin.
+\end{proof}
+
+So: a split at the midpoint, $\Delta V = 0$ exactly (up to rounding of
+$p$); a flip, the signed volume of the tetrahedron $abcd$, $\frac16 \det
+[b - a, c - a, d - a]$ (zero for a planar quad); a collapse, the sum of
+the tetrahedra swept by $a$ and $b$ moving to $x$; a smoothing move, the
+volume swept by the point's fan. Two consequences:
+\begin{itemize}
+  \item \emph{The mass of water} changes by $\sum_o \Delta V(o)$, known
+    exactly; it can be given back (a correction: decision
+    \ref{dec:volume}).
+  \item \emph{$c$} changes only in the cells that a triangle of some
+    $R(o)$ or $R'(o)$ meets; there it is made again exactly by the same
+    pieces as \fn{hm\_advect\_end}'s cut cells. Cells the surface left
+    (a collapse or a smoothing step moves it a fraction of a cell) are
+    found as in advection: the old candidate cells against the new cut
+    cells.
+\end{itemize}
+
+\textbf{Kept locally.} The volume is linear in each point: moving $v$
+by $\delta$ changes it by $g_v \cdot \delta$ exactly, $g_v = \frac16
+\sum_{(v,a,b)} (x_a - x_v) \times (x_b - x_v)$ over the triangles at $v$
+(on a curve in 2D, $\frac12 (y_n - y_p, x_p - x_n)$). So each operation's
+change can be given back by one point of its own region, exactly: a
+collapse places $x$ on the plane where its change is zero (it is linear
+in $x$, Lindstrom and Turk \cite{lindstrom}); a flip gives back its
+tetrahedron by $c$ (else $d$) along $g_c$; smoothing moves each point in
+the plane of its gradient as it is when the move is made, so each move
+changes nothing.
+
+\begin{remark}[projection and the volume]
+  \label{rem:proj}
+  A point that gives back its own projection's change, along its own
+  gradient, ends at $q - \frac{g \cdot (q - x)}{|g|^2} g$: the projection
+  less its component along $g$, so no normal motion at all. Exact volume
+  and points exactly on the reference cannot both hold. Shared instead,
+  each point's change equally among itself and its neighbours with a
+  gradient, then given back by each along its own, the total is exact,
+  the mass moves within one ring, and the points end within a local
+  average of the reference: on the ellipsoid of the tests $7.4 \cdot
+  10^{-3}$ off it (no correction: $1.1 \cdot 10^{-2}$; each point alone:
+  $1.1 \cdot 10^{-2}$), the volume to $10^{-14}$ (no correction: $0.5\%$).
+\end{remark}
+
+% ======================================================================
+\section{On one thread}
+\label{sec:serial}
+
+\subsection{The order of the operations}
+
+Operations made one after another see the mesh as each left it, so their
+order matters (two collapses at one point: the second may be refused where,
+first, it would have been made). One thread may still choose a
+deterministic order:
+\begin{itemize}
+  \item \emph{splits}, longest first: a priority queue on the edges longer
+    than $\tfrac43 L$ (a binary heap, $O(n_s \log n_s)$ for $n_s$
+    candidates); a split pushes the new edges that are still long. It
+    ends: an edge of length $\ell$ makes edges of at most $\ell$, the
+    halves of the long ones $\ell/2$, and the number of edges is bounded by
+    the area over $L^2$.
+  \item \emph{collapses}, shortest first, the same way, each tested on the
+    mesh as it is; a refused one is dropped for this round.
+  \item \emph{flips}, sweeps over the edges until none improves (a sweep
+    count cap).
+  \item \emph{smoothing}, Jacobi (all new positions from the old ones),
+    so that it is the same on one thread and on many.
+\end{itemize}
+The order should be a function of positions and global ids only (ties by
+the sorted global ids of the edge), so that one thread gives the mesh the
+rounds of section~\ref{sec:threads} give, when it runs them as rounds too.
+The simplest way to make all versions agree: run the rounds on one thread
+as well (section~\ref{sec:threads}); a heap is the faster serial choice
+when agreement is not needed.
+
+\subsection{In libhmesh's calls}
+
+\begin{algorithm}[H]
+  \caption{\textsc{Split}$(e)$ with the current API}
+  \label{alg:splitapi}
+  \begin{algorithmic}[1]
+    \State $(a, b) \gets$ the points of $e$; $T \gets$ the triangles on
+      $e$, from the cycle of $e$ (\fn{hm\_use}, \fn{hm\_half\_twin}), each
+      as its oriented triple $(a, b, c_t)$ with its fields
+    \State $p \gets$ \fn{hm\_vertex\_add}$(M, \frac12 (x_a + x_b))$; point
+      fields of $p$ from $a$, $b$
+    \For{$t \in T$} \fn{hm\_remove}$(M, 2, t)$ \EndFor
+    \State \fn{hm\_remove}$(M, 1, e)$ \Comment{no triangle on it now}
+    \For{$(a, b, c) \in T$}
+      \State $t_1 \gets$ \fn{hm\_add}$(M, 2, (a, p, c))$;\quad $t_2 \gets$
+        \fn{hm\_add}$(M, 2, (p, b, c))$ \Comment{faces found or made}
+      \State the fields of $t_1$, $t_2$ from $t$
+    \EndFor
+  \end{algorithmic}
+\end{algorithm}
+
+Details that matter here:
+\begin{itemize}
+  \item \emph{Removal first, top down.} \fn{hm\_remove} refuses a simplex
+    that has cofaces, so the triangles go before $e$. Their fields must be
+    read before: a removed id may be reused by the next \fn{hm\_add} (the
+    stack of freed ids, last freed first).
+  \item \emph{\fn{hm\_add} searches.} It finds each face through
+    \fn{hm\_find} (the cycle of a point's edges: $O(\val)$) and makes the
+    missing ones. Here every face is known (the outer edges, the new
+    ones at $p$), so a split could add its simplices with the facets given
+    and skip the search: a variant \fn{hm\_add\_known} (decision
+    \ref{dec:api}).
+  \item \emph{Edge checks.} With \fn{-DEULERIAN\_LAGRANGIAN}, \fn{hm\_add}
+    refuses an edge longer than its cells: a collapse's new edges must be
+    tested before anything is removed, or the operation can stop half
+    made.
+  \item \emph{Caches.} \fn{hm\_vertex\_add} and \fn{hm\_remove} of a point
+    change \fn{generation} and \fn{points\_generation}: the tree's cache
+    sorts again at its next call. New points at the end make it an
+    insertion sort while few; a compaction after the remeshing puts every
+    level back along the curve.
+  \item \emph{Cost.} A split is $O(|\St(e)|)$ plus the searches of
+    \fn{hm\_add} ($O(\val)$ each), a collapse $O(|\St(a)| + |\St(b)|)$
+    with its checks; one remeshing is $O(n)$ for a mesh that moved by
+    less than a cell, with a few percent of its edges touched.
+\end{itemize}
+
+% ======================================================================
+\section{On many threads}
+\label{sec:threads}
+
+\subsection{What goes wrong without care}
+
+\begin{center}
+\begin{tabular}{p{0.3\linewidth}p{0.62\linewidth}}
+  \toprule
+  shared & the race \\
+  \midrule
+  the free-id stack, \fn{end}, \fn{n} & two threads take one id \\
+  the level arrays (\fn{xrealloc}) & one thread's growth moves the arrays
+    another is writing \\
+  the alive bitmap & two ids in one 64-bit word: an update lost \\
+  the twin cycles and \fn{use} & two operations splice one cycle \\
+  \fn{hm\_find} & it walks a star another thread is changing \\
+  the decisions & ``is it still longer than $\tfrac43 L$?'' depends on
+    which operation ran first \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Locks (on the points of a region, taken in id order, an operation retried
+when one is held) remove the races but not the last row: the mesh then
+depends on the schedule, and one thread cannot be compared with eight. So
+the design is the one \fn{hmesh.tex} gives MPI: \emph{rounds} of
+independent operations, decided by priorities, applied in phases
+separated by barriers, as in deterministic reservations \cite{blelloch}
+and thread-parallel mesh adaptation \cite{rokos}.
+
+\subsection{Rounds}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.55cm and 1.3cm,
+    ph/.style={box, text width=3.1cm, minimum height=1.05cm}]
+  \node[ph, fill=c0!12] (p1) {1. candidates\\ \scriptsize a map over the
+    edges; reads only};
+  \node[ph, fill=c0!12, right=of p1] (p2) {2. winners\\ \scriptsize local
+    maxima of $\pi$; reads only};
+  \node[ph, fill=c1!22, right=of p2] (p3) {3. allocate\\ \scriptsize
+    counts, one prefix sum};
+  \node[ph, fill=c1!22, below=0.9cm of p3] (p4) {4. build\\ \scriptsize
+    each winner in its own ids};
+  \node[ph, fill=c2!20, left=of p4] (p5) {5. splice\\ \scriptsize cycles,
+    removal marks, alive bits};
+  \node[ph, fill=c2!20, left=of p5] (p6) {6. finish\\ \scriptsize counters,
+    coface counts, active list};
+  \draw[arr] (p1) -- node[above, font=\scriptsize, c4] {barrier} (p2);
+  \draw[arr] (p2) -- node[above, font=\scriptsize, c4] {barrier} (p3);
+  \draw[arr] (p3) -- (p4);
+  \draw[arr] (p4) -- node[above, font=\scriptsize, c4] {barrier} (p5);
+  \draw[arr] (p5) -- node[above, font=\scriptsize, c4] {barrier} (p6);
+  \draw[arr, dashed] (p6.west) -- ++(-0.45,0) |- node[pos=0.25, left,
+    font=\scriptsize, align=right] {next round,\\ until no\\ candidate}
+    (p1.west);
+\end{tikzpicture}
+\caption{One round. Phases 1 and 2 only read the old mesh; 3 and 4 write
+  only to ranges each winner owns; 5 writes the shared structures, each
+  piece by one thread (section~\ref{sec:splice}).}
+\label{fig:round}
+\end{figure}
+
+\begin{definition}[priority]
+  \label{def:priority}
+  For splits, $\pi(e) = (\lfloor \log_2 (|e| / L) \cdot 8 \rfloor,\;
+  H(g_a, g_b))$ in lexicographic order: a length class first (eighths of
+  an octave), then a hash $H$ of the edge's sorted global ids. For
+  collapses the class of $-|e|$. For flips the gain in $\sum (\val -
+  6)^2$, then $H$.
+\end{definition}
+
+The length class keeps the geometry of longest-first; the hash breaks ties
+as if at random, so long chains of edges of almost equal length do not
+force one winner per round. With exact lengths as the priority, a strip
+of edges whose lengths decrease along it lets only its first edge win, a
+round each: $O(n)$ rounds. Random ties give Luby's bound, $O(\log n)$
+rounds in expectation \cite{luby}. $H$ is a function of the global ids
+only, so the result is the same on every thread count, process count and
+device.
+
+\textbf{Phase 1, candidates.} Each edge tests (E) and its operation's
+checks (for a collapse the link condition, turns, new lengths). Pure: it
+reads the old mesh, writes its own flag and $\pi$.
+
+\textbf{Phase 2, winners.} A candidate wins if no candidate it
+\emph{conflicts} with has a higher priority. For splits on a surface,
+two passes, each $O(1)$ an element and with no atomics: each triangle
+picks the best candidate among its three edges; an edge wins if every
+triangle of its star picked it. For collapses and flips, the same with the
+larger regions (each triangle picks the best operation whose region holds
+it).
+
+\subsection{Conflicts: three strengths}
+\label{sec:conflicts}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  % (a) share a triangle
+  \coordinate (a) at (0,0); \coordinate (b) at (1.6,0);
+  \coordinate (c) at (0.8,1.3); \coordinate (d) at (0.8,-1.3);
+  \coordinate (e) at (2.3,1.2);
+  \fill[region] (a) -- (b) -- (d) -- cycle;
+  \fill[region2] (b) -- (c) -- (e) -- cycle;
+  \fill[c3!40] (a) -- (b) -- (c) -- cycle;
+  \draw[edge] (a) -- (b) -- (c) -- cycle; \draw[edge] (a) -- (d) -- (b);
+  \draw[edge] (b) -- (e) -- (c);
+  \draw[thick edge] (a) -- (b); \draw[line width=1.4pt, c1] (b) -- (c);
+  \foreach \p in {a, b, c, d, e} \node[pt] at (\p) {};
+  \node[font=\small, align=center] at (1.1,-1.9) {(a) one triangle\\ in
+    both regions};
+  % (b) share an edge
+  \begin{scope}[xshift=3.6cm]
+    \coordinate (a) at (0,0); \coordinate (c) at (1.1,0.9);
+    \coordinate (b) at (1.3,-0.5); \coordinate (d) at (0.0,1.5);
+    \coordinate (f) at (-0.9,0.4); \coordinate (g) at (2.1,0.6);
+    \fill[region] (a) -- (b) -- (c) -- cycle;
+    \fill[region2] (a) -- (c) -- (d) -- cycle;
+    \fill[region2] (a) -- (d) -- (f) -- cycle;
+    \fill[region] (b) -- (g) -- (c) -- cycle;
+    \draw[edge] (a) -- (b) -- (c) -- cycle; \draw[edge] (a) -- (d) -- (c);
+    \draw[edge] (a) -- (f) -- (d); \draw[edge] (b) -- (g) -- (c);
+    \draw[thick edge] (b) -- (c); \draw[line width=1.4pt, c1] (a) -- (d);
+    \draw[spliced] (a) -- (c);
+    \foreach \p/\n in {a/a, b/b, c/c, d/d} \node[pt, label={[font=\scriptsize]left:$\n$}] at (\p) {};
+    \node[pt] at (f) {}; \node[pt] at (g) {};
+    \node[font=\small, align=center] at (0.6,-1.9) {(b) disjoint regions,\\
+      one spliced edge $ac$};
+  \end{scope}
+  % (c) share a point
+  \begin{scope}[xshift=7.4cm]
+    \coordinate (o) at (0.8,0);
+    \coordinate (p1) at (0,0.9); \coordinate (p2) at (-0.3,-0.5);
+    \coordinate (p3) at (1.6,0.9); \coordinate (p4) at (1.9,-0.5);
+    \coordinate (p5) at (0.8,-1.2); \coordinate (p6) at (0.8,1.3);
+    \fill[region] (o) -- (p1) -- (p2) -- cycle;
+    \fill[region2] (o) -- (p3) -- (p4) -- cycle;
+    \draw[edge] (o) -- (p1) -- (p2) -- cycle; \draw[edge] (o) -- (p3) -- (p4) -- cycle;
+    \draw[edge] (p2) -- (p5) -- (p4); \draw[edge] (o) -- (p5);
+    \draw[edge] (p1) -- (p6) -- (p3); \draw[edge] (o) -- (p6);
+    \draw[thick edge] (p1) -- (p2); \draw[line width=1.4pt, c1] (p3) -- (p4);
+    \node[circle, draw=c3, line width=2pt, inner sep=3pt] at (o) {};
+    \foreach \p in {o, p1, p2, p3, p4, p5, p6} \node[pt] at (\p) {};
+    \node[font=\small, align=center] at (0.8,-1.9) {(c) disjoint edges,\\
+      one spliced point};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two winners, blue and orange. (a) They share a triangle: they do
+  not commute, a conflict in every sense. (b) Their regions are disjoint,
+  so they commute one after the other (\fn{hmesh.tex}, proposition
+  ``rounds''); but both splice the cycle of edge $ac$. (c) Splits of the
+  far edges of two triangles at one point: no triangle, no edge in
+  common, and both splice the point's cycle (each adds an edge at it, from
+  its new point).}
+\label{fig:conflicts}
+\end{figure}
+
+So ``independent'' has three strengths:
+\begin{enumerate}
+  \item[(R)] \emph{Regions disjoint} (no top simplex in common): the
+    operations commute; enough for deciding, and for applying them one
+    after another.
+  \item[(F)] \emph{No spliced edge in common}: concurrent application safe
+    for the edges' cycles, still not for the points'.
+  \item[(P)] \emph{Closures with no point in common}: every cycle any
+    winner splices, at any level, is spliced by that winner alone; the
+    \fn{use} of a point or edge too. Concurrent application in place is
+    safe.
+\end{enumerate}
+(P) is the condition for applying winners in place with plain stores. It
+is a distance-two independent set: a winner excludes its whole one-ring
+neighbourhood, so a round has fewer winners than under (R), and the
+rounds are more. The alternative keeps (R) for the decision and moves all
+splicing to one sorted pass (section~\ref{sec:splice}).
+
+\subsection{Allocation and building}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.46cm, y=0.62cm]
+  \foreach \i/\c in {0/4, 1/0, 2/4, 3/6, 4/0, 5/4} {
+    \draw (\i,0) rectangle ++(1,1); \node[font=\small] at (\i+0.5,0.5) {\c};
+  }
+  \node[left, font=\small] at (0,0.5) {new triangles a winner};
+  \foreach \i/\c in {0/0, 1/4, 2/4, 3/8, 4/14, 5/14} {
+    \draw (\i,-1.6) rectangle ++(1,1); \node[font=\small] at (\i+0.5,-1.1) {\c};
+  }
+  \node[left, font=\small] at (0,-1.1) {exclusive prefix sum};
+  \draw[fill=black!8] (8,-1.6) rectangle ++(18,1);
+  \foreach \s/\n/\col in {0/4/c0, 4/4/c1, 8/6/c2, 14/4/c3}
+    \fill[\col!35] (8+\s,-1.6) rectangle ++(\n,1);
+  \foreach \s/\l in {0/0, 4/1, 8/2, 14/3}
+    \node[font=\scriptsize] at (8+\s+0.6,-1.1) {w\l};
+  \node[above, font=\small] at (17,-0.6) {the new triangle ids,
+    $\mathrm{end}_2 + 0 \ldots \mathrm{end}_2 + 17$, reserved before};
+\end{tikzpicture}
+\caption{Each winner counts what it makes; a prefix sum gives it a private
+  range of new ids at the end of each level. No atomics, no free stack;
+  the capacity is reserved once before the threads start, so no array
+  moves while they write.}
+\label{fig:scan}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Counts.} A split of an edge with $k$ triangles makes 1
+    point, $k + 2$ edges and $2k$ triangles; a collapse 1 point (or 0 if
+    it keeps $a$), the rebuilt edges and triangles of its region; a flip 1
+    edge and 2 triangles (or reuses the two old ids in place).
+  \item \emph{Reserve, then scan.} The total of each level is known after
+    the scan: \fn{cap} is grown once, \fn{end} advanced once. Freed ids
+    are not reused during the round; the compaction after the remeshing
+    closes the holes (\fn{compact\_owned} does it every step already).
+  \item \emph{Build.} Each winner writes its new points (positions,
+    fields, global ids from a per-process counter plus its scan offset)
+    and the vertex tuples, facets and signs of its new simplices into its
+    own range. The facets are known locally (outer edges from the old
+    halves, new edges from its own range): no search. The sign of a half
+    is a function of the tuple and of the facet's stored vertex order,
+    as \fn{half\_sign} computes it.
+  \item \emph{Removals.} A byte array of marks, one writer each; then the
+    alive bits made from it by blocks of 64 ids, one thread a block (or
+    atomic \fn{fetch\_and} on the words).
+\end{itemize}
+
+\subsection{Splicing the cycles}
+\label{sec:splice}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.95cm, y=0.62cm]
+  \node[font=\small, anchor=east] at (-0.2,0.5) {records};
+  \foreach \i/\f/\o in {0/ac/-, 1/pb/+, 2/ac/+, 3/a/-, 4/ap/+, 5/a/+,
+    6/bc/-, 7/pb/+, 8/bc/+, 9/ap/+} {
+    \draw (\i,0) rectangle ++(1,1);
+    \node[font=\scriptsize] at (\i+0.5,0.5) {$\f^{\o}$};
+  }
+  \draw[arr] (5,-0.2) -- node[right, font=\scriptsize] {sort by facet}
+    (5,-1.2);
+  \node[font=\small, anchor=east] at (-0.2,-2.0) {grouped};
+  \foreach \i/\f/\o/\col in {0/a/-/c0, 1/a/+/c0, 2/ac/-/c1, 3/ac/+/c1,
+    4/ap/+/c2, 5/ap/+/c2, 6/bc/-/c4, 7/bc/+/c4, 8/pb/+/c3, 9/pb/+/c3} {
+    \draw[fill=\col!25] (\i,-2.5) rectangle ++(1,1);
+    \node[font=\scriptsize] at (\i+0.5,-2.0) {$\f^{\o}$};
+  }
+  \node[font=\small, align=left, anchor=west] at (10.4,-2.0) {one thread
+    a facet: its old\\ cycle less the halves out\\ ($-$), plus those in
+    ($+$)};
+\end{tikzpicture}
+\caption{Splicing under (R), an excerpt of the records of the split of
+  figure~\ref{fig:split}: every winner emits a record (facet, half, in or
+  out) for each half it adds or removes, at every level ($a$: an edge at
+  $a$, $e$ out, $ap$ in; $ac$: a triangle on $ac$, $abc$ out, $apc$ in;
+  the new edges $ap$, $pb$ get two triangles each). A sort by
+  facet (a radix sort on the facet id) groups them; each facet's cycle is
+  then rebuilt by one thread, and its \fn{use} set.}
+\label{fig:splice}
+\end{figure}
+
+Three ways, by the strength of the conflicts:
+\begin{enumerate}
+  \item \emph{(P) and splice in place.} Each winner unlinks its halves
+    and links the new ones, as \fn{hm\_add} and \fn{hm\_remove} do. Plain
+    stores, no sort; more rounds. The simplest first version on threads.
+  \item \emph{(R) and a sorted splice} (figure~\ref{fig:splice}). Records
+    of $8$ bytes (a 32-bit facet id, a 32-bit half with its sign bit for
+    in or out), a radix sort, then per facet: walk the old cycle from
+    \fn{use}, keep the halves not marked out, append those in, store the
+    \fn{twin}s and \fn{use}. Inside a manifold a cycle is two halves, so
+    any order is a valid cycle; at a junction the order is that of the
+    sort (deterministic). Fewer rounds; one sort of $O(\text{touched})$
+    records a round.
+  \item \emph{Rebuild every cycle} from the vertex tuples: all halves of a
+    level keyed by their facet, sorted, each run linked. $O(n)$ a round
+    and no reasoning about which cycles changed: the simplest on a GPU
+    with few rounds, wasteful on threads.
+\end{enumerate}
+
+\subsection{Collapses, flips and smoothing on threads}
+
+\begin{itemize}
+  \item \emph{Collapses} have large regions ($\St(a) \cup \St(b)$, some 10
+    triangles) and their checks read the whole region: conflicts are
+    many, and two collapses at one point always conflict. Rounds are
+    capped (the lower end is a target); a loser is tested again next
+    round on the mesh as it is.
+  \item \emph{Flips} have two triangles; under (R) two flips conflict when
+    they share a triangle. A flip that keeps the two triangle ids and
+    rewrites them in place writes its two triangles, its new edge and the
+    cycles of four edges and four points.
+  \item \emph{Smoothing} is Jacobi: every new position from the old ones,
+    written to a second array, then swapped. No conflicts at all. A
+    Gauss-Seidel version (faster to converge) would need a colouring of
+    the points \cite{jones, freitagpar}.
+\end{itemize}
+
+\subsection{Rounds and their cost}
+
+A round costs a few passes over its \emph{active} set (the candidates and
+their neighbours, kept as a list made again from the winners' regions)
+rather than over the mesh: $O(n_a / P)$ for $P$ threads, plus one sort
+under (R). The first round of a step tests every edge ($O(n/P)$); after a
+step of advection a few percent of the edges are candidates. The number
+of rounds is $O(\log n)$ in expectation with hashed ties; splits usually
+end in a handful.
+
+\begin{proposition}[threads and one thread agree]
+  \label{prop:det}
+  If $\pi$ depends only on positions and global ids, and every phase is
+  a function of the old mesh (phases 1, 2) or writes only to locations
+  one winner owns (3 to 5), then the mesh after each round is the same for
+  any number of threads.
+\end{proposition}
+\begin{proof}
+  Phases 1 and 2 compute the same flags and winners on any schedule; the
+  winners' regions are disjoint, so they commute; the prefix sum fixes
+  each winner's ids by its position in the list of winners (an order of
+  edge ids, the same on any schedule); the sorted splice orders the
+  records by (facet, half), not by thread.
+\end{proof}
+
+So the test is exact: one thread against eight, every position bit for
+bit and every set equal.
+
+% ======================================================================
+\section{On a GPU}
+\label{sec:gpu}
+
+The phases of a round are maps, prefix sums, sorts and writes to private
+ranges: what a GPU does well. The cost is in the data layout and in the
+loop of rounds.
+
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  kernel & over & does \\
+  \midrule
+  K1 & edges & length, the class of $\pi$, the hash; the candidate flag \\
+  K2 & triangles & the best candidate among its edges \\
+  K3 & candidates & wins if every triangle of its star picked it \\
+  K4 & winners & counts; a prefix sum (CUB, Thrust, or a hand scan) \\
+  K5 & winners & new points, simplices, fields into their ranges \\
+  K6 & winners & removal marks; splice records \\
+  K7 & records & radix sort by facet; one thread a facet relinks \\
+  K8 & ids & the alive bits by blocks; the counters \\
+  K9 & -- & a reduction: any candidate left? \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Details:
+\begin{itemize}
+  \item \emph{Structures of arrays}, as libhmesh stores them already
+    (\fn{vert}, \fn{twin}, \fn{facet}, \fn{use}, \fn{x[d]}); no recursion,
+    no \fn{malloc} in a kernel, buffers sized from counts.
+  \item \emph{Reaching a star} on the device: the cycle of an edge is
+    short (two halves); the cycle of a point is its valence, a few steps
+    of pointer chasing. K2 and K3 read only these.
+  \item \emph{Precision.} GeForce cards run FP64 at a 64th of FP32. The
+    geometry of K1 (lengths compared with thresholds) can be FP32 with
+    the uncertain cases (within a relative $10^{-5}$ of a threshold)
+    decided again in FP64; the positions of new points stay FP64 (they
+    are the mesh). Measured first, as \fn{CLAUDE.md} says.
+  \item \emph{The loop of rounds.} K9's answer goes to the host each
+    round (a few microseconds of latency): with rounds of a few
+    milliseconds that is fine; else several rounds are launched in a row
+    and the extra ones find no candidate and cost little.
+  \item \emph{Splicing:} (R) with the sorted splice, or a full rebuild
+    (way 3) when rounds are few: sorts are cheap on a GPU and the
+    irregular in-place splicing of (P) is not.
+  \item \emph{Determinism:} atomics only where the result does not depend
+    on their order (setting a flag); offsets from scans, orders from
+    sorts.
+  \item \emph{Memory:} the new entities at the end of each level, the old
+    ones marked; peak about the mesh plus the touched part, until the
+    compaction.
+\end{itemize}
+
+% ======================================================================
+\section{On many processes}
+\label{sec:mpi}
+
+\fn{hmesh.tex} (``Remeshing in rounds'') gives the distributed rounds, in
+the manner of parallel refinement and coarsening \cite{decougny} and of
+ParMmg \cite{parmmg}; they fit the phases above. A summary, with what threads add:
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \fill[c0!8] (-0.2,-1.4) rectangle (2.9,1.6);
+  \fill[c1!12] (2.9,-1.4) rectangle (6.2,1.6);
+  \draw[dashed, line width=0.8pt] (2.9,-1.6) -- (2.9,1.8);
+  \node[font=\small] at (1.2,1.85) {process 0}; \node[font=\small] at
+    (4.6,1.85) {process 1};
+  \fill[black!10] (2.2,-1.4) rectangle (3.6,1.6);
+  \node[font=\scriptsize] at (2.9,1.42) {ghosts};
+  \coordinate (a) at (1.9,0); \coordinate (b) at (3.4,0.2);
+  \coordinate (c) at (2.6,1.1); \coordinate (d) at (2.7,-0.9);
+  \coordinate (f) at (0.8,0.6); \coordinate (g) at (4.4,0.9);
+  \coordinate (h) at (4.3,-0.7); \coordinate (i) at (0.9,-0.8);
+  \fill[region] (a) -- (b) -- (c) -- cycle; \fill[region] (a) -- (d) -- (b) -- cycle;
+  \draw[edge] (a) -- (b) -- (c) -- cycle; \draw[edge] (a) -- (d) -- (b);
+  \draw[edge] (f) -- (a) -- (i); \draw[edge] (f) -- (c); \draw[edge] (i) -- (d);
+  \draw[edge] (b) -- (g) -- (c); \draw[edge] (b) -- (h) -- (d);
+  \draw[thick edge] (a) -- (b);
+  \foreach \p in {a, b, c, d, f, g, h, i} \node[pt] at (\p) {};
+  \node[font=\scriptsize, below left] at (a) {$a$};
+  \node[font=\scriptsize, below right] at (b) {$b$};
+  \draw[arr, c4] (1.9,-0.25) .. controls (2.6,-1.9) and (4.2,-1.9) ..
+    node[below, font=\scriptsize] {B: the update} (4.6,-1.2);
+  \node[font=\scriptsize, align=left, anchor=west] at (6.4,0.6) {$\varrho(e)
+    = \min(\rho(a), \rho(b)) = 0$: process 0\\ decides; A announces the
+    candidate\\ to process 1, B sends the new point\\ (its global id and
+    position, exact)\\ and simplices to every holder};
+\end{tikzpicture}
+\caption{A split across the cut. Process 0 owns $e$ (the min rule) and
+  decides it; process 1 holds the star as ghosts and applies the update it
+  receives. Both compute the same priorities: positions are exact copies,
+  global ids the same.}
+\label{fig:mpi}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Who decides:} the owner of the edge, $\varrho(e)$, the
+    smaller owner of its points. A split needs only $\St(e)$, which the
+    owner holds; a collapse needs both stars whole, so the owner makes it
+    a candidate only if every cycle at $a$ and $b$ is complete (no half
+    cut by the partition); else it waits for a later step.
+  \item \emph{Per round:} candidates near the cut announced to the peers
+    whose leaves their region's box meets (message A); winners decided
+    locally, with the same $\pi$ everywhere; updates sent (message B): the
+    tops removed, the new ones with their faces, the new point with its
+    global id and exact position; every holder applies them; owners
+    again by the min rule; then the next round, until an
+    \fn{MPI\_Allreduce} finds no candidate.
+  \item \emph{Global ids for new points:} the decider's counter (the gid
+    field of \fn{hmesh-mpi.c}), so no message is needed to name them.
+  \item \emph{After the rounds:} the sweep (drop what is no longer in the
+    held set), the coface counts, \fn{compact\_owned}, the cache.
+  \item \emph{Threads inside a process:} each process runs phases 1--6 on
+    its owned candidates with its threads; A between phases 1 and 2, B
+    between 2 and 4 (the received updates become winners whose ranges
+    are allocated in phase 3 with the own ones). The hash ties make the
+    winners the same for any number of processes and threads.
+\end{itemize}
+
+% ======================================================================
+\section{Tests}
+\label{sec:tests}
+
+\begin{center}
+\begin{tabular}{p{0.38\linewidth}p{0.55\linewidth}}
+  \toprule
+  case & against \\
+  \midrule
+  each operation on small meshes: a pair of triangles, a fan, a
+    boundary, a junction of three & counts, $\chi$, \fn{hm\_check},
+    orientations, the volume change against proposition~\ref{prop:dV}
+    computed independently (tetrahedra) \\
+  the link condition & a tetrahedron's surface (every collapse refused),
+    a neck of one triangle (refused), an octahedron (allowed) \\
+  splits to the end & every edge within $\tfrac43 L$; no edge longer than
+    its parent's triangle's longest; the midpoint split's volume change 0
+    to rounding \\
+  a sphere stretched by a shear, remeshed after each step & lengths in
+    the band, valences, the minimum angle, the volume against the sum of
+    the $\Delta V$ \\
+  threads & 1, 2, 4, 8 threads: positions bit for bit, connectivity as
+    sets of global-id tuples \\
+  GPU & against the threaded version, the same \\
+  MPI & 1--4 processes against one, as \fn{test\_part} does \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Bugs made on purpose, each caught: a split's new triangle in the wrong
+orientation; the link condition skipped; a flip onto an existing edge;
+two winners sharing a point under (P); a record dropped in the sorted
+splice; a scan offset off by one; the hash on local ids (threads agree,
+processes do not).
+
+% ======================================================================
+\section{Decisions left open}
+\label{sec:decisions}
+
+\begin{enumerate}[label=D\arabic*.]
+  \item \label{dec:splitpos} The split's new point: the midpoint (no
+    volume change, the surface kept) or projected onto a smooth surface
+    (closer to the true interface, a volume change to correct).
+  \item \label{dec:collapseid} The collapse: a new point, or $x$ reusing
+    $a$'s id (fewer simplices rebuilt, $a$'s global id kept).
+  \item \label{dec:flip} The flip's criterion: valences (Botsch and
+    Kobbelt) or Delaunay angles.
+  \item \label{dec:volume} The volume: corrected or not; if so, locally
+    (each operation's $\Delta V$ given back by its own points along the
+    normal) or globally (a uniform shift of the whole interface).
+  \item \label{dec:api} A variant of \fn{hm\_add} with the facets given,
+    for operations that know them (no search).
+  \item \label{dec:conflict} Threads: (P) in place first, then (R) with
+    the sorted splice; or (R) from the start.
+  \item \label{dec:prio} The priority's length class (eighths of an
+    octave) and the hash.
+  \item \label{dec:smooth} Smoothing and projection every step, or only
+    when the shapes fall below a measure (\fn{hm\_quality}).
+  \item \label{dec:features} Boundaries, junctions and features: which
+    points are fixed, and how a boundary edge is split (along the box face,
+    as \fn{hm\_clip} tags it).
+\end{enumerate}
+
+\begin{thebibliography}{99}
+\bibitem{botsch} M.~Botsch, L.~Kobbelt, A remeshing approach to
+  multiresolution modeling, Proc.\ Eurographics/ACM SIGGRAPH Symposium on
+  Geometry Processing (SGP), 185--192, 2004.
+\bibitem{hoppe} H.~Hoppe, T.~DeRose, T.~Duchamp, J.~McDonald,
+  W.~Stuetzle, Mesh optimization, Proc.\ SIGGRAPH '93, 19--26, 1993.
+\bibitem{dey} T.~K.~Dey, H.~Edelsbrunner, S.~Guha, D.~V.~Nekhayev,
+  Topology preserving edge contraction, Publications de l'Institut
+  Math\'ematique (Beograd) 66 (80), 23--45, 1999.
+\bibitem{rivara} M.-C.~Rivara, Algorithms for refining triangular grids
+  suitable for adaptive and multigrid techniques, Int.\ J.\ Numer.\ Meth.\
+  Engng 20, 745--756, 1984.
+\bibitem{lindstrom} P.~Lindstrom, G.~Turk, Fast and memory efficient
+  polygonal simplification, Proc.\ IEEE Visualization '98, 279--286, 1998.
+\bibitem{luby} M.~Luby, A simple parallel algorithm for the maximal
+  independent set problem, SIAM J.\ Comput.\ 15 (1986) 1036--1053.
+\bibitem{jones} M.~T.~Jones, P.~E.~Plassmann, A parallel graph coloring
+  heuristic, SIAM J.\ Sci.\ Comput.\ 14 (1993) 654--669.
+\bibitem{freitagpar} L.~Freitag, M.~Jones, P.~Plassmann, A parallel
+  algorithm for mesh smoothing, SIAM J.\ Sci.\ Comput.\ 20 (1999)
+  2023--2040.
+\bibitem{decougny} H.~L.~de~Cougny, M.~S.~Shephard, Parallel refinement
+  and coarsening of tetrahedral meshes, Int.\ J.\ Numer.\ Meth.\ Engng\ 46
+  (1999) 1101--1125.
+\bibitem{rokos} G.~Rokos, G.~J.~Gorman, J.~Southern, P.~H.~J.~Kelly, A
+  thread-parallel algorithm for anisotropic mesh adaptation, arXiv
+  preprint, 2013.
+\bibitem{blelloch} G.~E.~Blelloch, J.~T.~Fineman, P.~B.~Gibbons, J.~Shun,
+  Internally deterministic parallel algorithms can be fast, Proc.\ PPoPP,
+  181--192, 2012.
+\bibitem{brochu} T.~Brochu, R.~Bridson, Robust topological operations for
+  dynamic explicit surfaces, SIAM J.\ Sci.\ Comput.\ 31 (4), 2472--2493,
+  2009.
+\bibitem{parmmg} L.~Cirrottola, A.~Froehly, Parallel unstructured mesh
+  adaptation using iterative remeshing and repartitioning, Inria Research
+  Report RR-9307, 2019.
+\end{thebibliography}
+
+\end{document}
