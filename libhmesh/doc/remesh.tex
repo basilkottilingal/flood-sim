@@ -203,8 +203,11 @@ the half before it, which belongs to another simplex.
 
 For each operation: what it does, its \emph{region} $R(o)$ (the
 triangles it removes), its new triangles $R'(o)$, what it reads, what it
-writes, when it is allowed, and what it does to the volume, the Euler
-characteristic $\chi = V - E + F$ and the fields. All four keep the
+writes, when it is allowed, and what it does to the volume, the counts
+$n_0, n_1, n_2$ of points, edges and triangles, the Euler characteristic
+$\chi = n_0 - n_1 + n_2$ (a topological invariant: 2 for a sphere, 0 for
+a torus; an operation that keeps it neither tears the surface nor glues
+it to itself) and the fields. All four keep the
 boundary of their region: $\partial R'(o) = \partial R(o)$, the same
 closed loop of edges. That one fact gives the volume change
 (section~\ref{sec:volume}) and makes operations with disjoint regions
@@ -271,9 +274,10 @@ commute.
     butterfly stencil) is closer to the true interface but changes the
     volume (section~\ref{sec:volume}). Default: the midpoint
     (decision~\ref{dec:splitpos}).
-  \item \emph{Counts:} $\Delta V = 1$, $\Delta E = 1 + |\St(e)|$ ($e$
-    replaced by two, one new edge a triangle), $\Delta F = |\St(e)|$; so
-    $\Delta \chi = 0$.
+  \item \emph{Counts:} $\Delta n_0 = 1$ (the point $p$), $\Delta n_1 = 1 +
+    |\St(e)|$ ($e$ replaced by two, one new edge $p c$ a triangle),
+    $\Delta n_2 = |\St(e)|$ (each triangle cut in two); so $\Delta \chi =
+    1 - (1 + |\St(e)|) + |\St(e)| = 0$.
   \item \emph{Lengths:} the halves are $\tfrac12|e|$; a new edge $pc$ is a
     median, no longer than the longer of $ac$, $bc$. So splitting the
     longest edge first never makes a longer edge, and splits end with
@@ -362,8 +366,9 @@ commute.
     point that keeps the volume (Lindstrom and Turk's constraint
     \cite{lindstrom}, a plane through the region: $x$ on the plane where
     $\Delta V = 0$, then the shape optimised within it).
-  \item \emph{Counts} (inside the manifold): $\Delta V = -1$, $\Delta E =
-    -3$, $\Delta F = -2$; $\Delta \chi = 0$ when the link condition holds.
+  \item \emph{Counts} (inside the manifold): $\Delta n_0 = -1$, $\Delta n_1
+    = -3$, $\Delta n_2 = -2$; $\Delta \chi = 0$ when the link condition
+    holds.
   \item \emph{Fields:} point fields at $x$ interpolated along $e$; the
     rebuilt triangles keep their densities.
 \end{itemize}
@@ -460,12 +465,12 @@ commute.
 \label{sec:smooth}
 
 Each point not on a boundary, junction or feature moves toward the
-centroid $g$ of its neighbours (area-weighted), in its tangent plane:
+centroid $\mathbf{g}$ of its neighbours (area-weighted), in its tangent plane:
 \[
-  x \leftarrow x + \lambda\,(I - n n^{\mathsf T})(g - x),
+  \mathbf{x} \leftarrow \mathbf{x} + \lambda\,(I - \mathbf{n} \mathbf{n}^{\mathsf T})(\mathbf{g} - \mathbf{x}),
   \qquad \lambda \approx 0.5,
 \]
-$n$ the area-weighted normal at the point. The move is a fraction of an
+$\mathbf{n}$ the area-weighted normal at the point. The move is a fraction of an
 edge, so less than $h_{\min}$: like an advection step, it keeps the
 points in the cells about them. Then each point is projected onto the
 surface as it was before the loop (the reference): the closest point on
@@ -482,15 +487,15 @@ order drift in the normal direction.
   If an operation keeps the boundary of its region, $\partial R'(o) =
   \partial R(o)$, the volume enclosed changes by
   \[
-    \Delta V(o) = \frac16 \Big( \sum_{t \in R'(o)} \det [x_{t_0}, x_{t_1},
-    x_{t_2}] - \sum_{t \in R(o)} \det [x_{t_0}, x_{t_1}, x_{t_2}] \Big),
+    \Delta V(o) = \frac16 \Big( \sum_{t \in R'(o)} \det [\mathbf{x}_{t_0}, \mathbf{x}_{t_1},
+    \mathbf{x}_{t_2}] - \sum_{t \in R(o)} \det [\mathbf{x}_{t_0}, \mathbf{x}_{t_1}, \mathbf{x}_{t_2}] \Big),
   \]
   each triangle in its orientation, and the sum does not depend on the
   origin.
 \end{proposition}
 \begin{proof}
-  The volume of a closed oriented surface is $\frac16 \sum_t \det[x_{t_0},
-  x_{t_1}, x_{t_2}]$ (the divergence theorem, a cone from the origin over
+  The volume of a closed oriented surface is $\frac16 \sum_t \det[\mathbf{x}_{t_0},
+  \mathbf{x}_{t_1}, \mathbf{x}_{t_2}]$ (the divergence theorem, a cone from the origin over
   each triangle). Triangles outside the region are the same before and
   after, so only the region's terms change. $R'(o)$ and $R(o)$ reversed
   form a closed surface (the shared boundary), whose enclosed volume does
@@ -499,8 +504,8 @@ order drift in the normal direction.
 
 So: a split at the midpoint, $\Delta V = 0$ exactly (up to rounding of
 $p$); a flip, the signed volume of the tetrahedron $abcd$, $\frac16 \det
-[b - a, c - a, d - a]$ (zero for a planar quad); a collapse, the sum of
-the tetrahedra swept by $a$ and $b$ moving to $x$; a smoothing move, the
+[\mathbf{x}_b - \mathbf{x}_a, \mathbf{x}_c - \mathbf{x}_a, \mathbf{x}_d - \mathbf{x}_a]$ (zero for a planar quad); a collapse, the sum of
+the tetrahedra swept by $a$ and $b$ moving to $\mathbf{x}$; a smoothing move, the
 volume swept by the point's fan. Two consequences:
 \begin{itemize}
   \item \emph{The mass of water} changes by $\sum_o \Delta V(o)$, known
@@ -515,21 +520,21 @@ volume swept by the point's fan. Two consequences:
 \end{itemize}
 
 \textbf{Kept locally.} The volume is linear in each point: moving $v$
-by $\delta$ changes it by $g_v \cdot \delta$ exactly, $g_v = \frac16
-\sum_{(v,a,b)} (x_a - x_v) \times (x_b - x_v)$ over the triangles at $v$
+by $\boldsymbol{\delta}$ changes it by $\mathbf{g}_v \cdot \boldsymbol{\delta}$ exactly, $\mathbf{g}_v = \frac16
+\sum_{(v,a,b)} (\mathbf{x}_a - \mathbf{x}_v) \times (\mathbf{x}_b - \mathbf{x}_v)$ over the triangles at $v$
 (on a curve in 2D, $\frac12 (y_n - y_p, x_p - x_n)$). So each operation's
 change can be given back by one point of its own region, exactly: a
-collapse places $x$ on the plane where its change is zero (it is linear
-in $x$, Lindstrom and Turk \cite{lindstrom}); a flip gives back its
-tetrahedron by $c$ (else $d$) along $g_c$; smoothing moves each point in
+collapse places $\mathbf{x}$ on the plane where its change is zero (it is linear
+in $\mathbf{x}$, Lindstrom and Turk \cite{lindstrom}); a flip gives back its
+tetrahedron by $c$ (else $d$) along $\mathbf{g}_c$; smoothing moves each point in
 the plane of its gradient as it is when the move is made, so each move
 changes nothing.
 
 \begin{remark}[projection and the volume]
   \label{rem:proj}
   A point that gives back its own projection's change, along its own
-  gradient, ends at $q - \frac{g \cdot (q - x)}{|g|^2} g$: the projection
-  less its component along $g$, so no normal motion at all. Exact volume
+  gradient, ends at $\mathbf{q} - \frac{g \cdot (\mathbf{q} - \mathbf{x})}{|\mathbf{g}|^2} \mathbf{g}$: the projection
+  less its component along $\mathbf{g}$, so no normal motion at all. Exact volume
   and points exactly on the reference cannot both hold. Shared instead,
   each point's change equally among itself and its neighbours with a
   gradient, then given back by each along its own, the total is exact,
@@ -547,59 +552,59 @@ This section states each operation as a map on the points and the
 simplices, with what it does to the enclosed volume, and proves the
 corrections of section~\ref{sec:volume} exact. Throughout $m = D - 1$: a
 closed, coherently oriented surface $\Sigma$ in $\mathbb{R}^3$ (or a closed
-curve in $\mathbb{R}^2$, the same with areas). $X = (x_v)$ are its points,
+curve in $\mathbb{R}^2$, the same with areas). $X = (\mathbf{x}_v)$ are its points,
 $[u, w, z] = u \cdot (w \times z)$ the triple product.
 
 \subsection{The volume and its gradient}
 
 \begin{definition}[volume]
   \label{def:vol}
-  $V(X) = \frac16 \sum_{t = (t_0, t_1, t_2)} [x_{t_0}, x_{t_1}, x_{t_2}]$,
+  $V(X) = \frac16 \sum_{t = (t_0, t_1, t_2)} [\mathbf{x}_{t_0}, \mathbf{x}_{t_1}, \mathbf{x}_{t_2}]$,
   over the triangles in their orientation; for a curve, $A(X) = \frac12
   \sum_{(i, j)} (x_i \, y_j - x_j \, y_i)$ over the edges $i \to j$.
 \end{definition}
 
 \begin{lemma}[affine in each point]
   \label{lem:affine}
-  For a point $v$ whose star is closed, and any $\delta$,
+  For a point $v$ whose star is closed, and any $\boldsymbol{\delta}$,
   \[
-    V(X + \delta\, e_v) = V(X) + g_v \cdot \delta, \qquad
-    g_v = \frac16 \sum_{(v, a, b)} (x_a - x_v) \times (x_b - x_v)
+    V(X + \boldsymbol{\delta}\, e_v) = V(X) + \mathbf{g}_v \cdot \boldsymbol{\delta}, \qquad
+    \mathbf{g}_v = \frac16 \sum_{(v, a, b)} (\mathbf{x}_a - \mathbf{x}_v) \times (\mathbf{x}_b - \mathbf{x}_v)
         = \frac13 \sum_{t \ni v} \mathbf{A}_t,
   \]
   the sum over the triangles at $v$, each written $(v, a, b)$ in its
   orientation, $\mathbf{A}_t$ its area vector. Exactly, not to first
-  order. For a curve, $g_v = \frac12 (y_n - y_p,\; x_p - x_n)$, $p \to v
+  order. For a curve, $\mathbf{g}_v = \frac12 (y_n - y_p,\; x_p - x_n)$, $p \to v
   \to n$.
 \end{lemma}
 \begin{proof}
   $v$ appears once in each of its triangles, and $[\,\cdot, \cdot,
   \cdot\,]$ is linear in each argument: rotated so that $v$ comes first,
-  $[x_v + \delta, x_a, x_b] = [x_v, x_a, x_b] + \delta \cdot (x_a \times
-  x_b)$, so $g_v = \frac16 \sum x_a \times x_b$. Then $(x_a - x_v) \times
-  (x_b - x_v) = x_a \times x_b - x_a \times x_v - x_v \times x_b$, and
+  $[\mathbf{x}_v + \boldsymbol{\delta}, \mathbf{x}_a, \mathbf{x}_b] = [\mathbf{x}_v, \mathbf{x}_a, \mathbf{x}_b] + \boldsymbol{\delta} \cdot (\mathbf{x}_a \times
+  \mathbf{x}_b)$, so $\mathbf{g}_v = \frac16 \sum \mathbf{x}_a \times \mathbf{x}_b$. Then $(\mathbf{x}_a - \mathbf{x}_v) \times
+  (\mathbf{x}_b - \mathbf{x}_v) = \mathbf{x}_a \times \mathbf{x}_b - \mathbf{x}_a \times \mathbf{x}_v - \mathbf{x}_v \times \mathbf{x}_b$, and
   around a closed star each neighbour is once an $a$ and once a $b$, so
-  $\sum (x_v \times x_b + x_a \times x_v) = x_v \times \sum (x_b - x_a) =
-  0$: the two forms agree, and the second, from $x_v$, does not depend on
-  the origin. $(x_a - x_v) \times (x_b - x_v) = 2 \mathbf{A}_t$. The
-  curve: the two edges $p \to v$, $v \to n$ hold $x_v$ once each.
+  $\sum (\mathbf{x}_v \times \mathbf{x}_b + \mathbf{x}_a \times \mathbf{x}_v) = \mathbf{x}_v \times \sum (\mathbf{x}_b - \mathbf{x}_a) =
+  0$: the two forms agree, and the second, from $\mathbf{x}_v$, does not depend on
+  the origin. $(\mathbf{x}_a - \mathbf{x}_v) \times (\mathbf{x}_b - \mathbf{x}_v) = 2 \mathbf{A}_t$. The
+  curve: the two edges $p \to v$, $v \to n$ hold $\mathbf{x}_v$ once each.
 \end{proof}
 
-So $g_v$ is the area-weighted normal at $v$, a third of its length the
-star's projected area: moving $v$ in the plane $g_v^\perp$ keeps the
-volume exactly, along $g_v$ it changes it at the rate $|g_v|$.
+So $\mathbf{g}_v$ is the area-weighted normal at $v$, a third of its length the
+star's projected area: moving $v$ in the plane $\mathbf{g}_v^\perp$ keeps the
+volume exactly, along $\mathbf{g}_v$ it changes it at the rate $|\mathbf{g}_v|$.
 
 \begin{corollary}[giving back]
   \label{cor:giveback}
   Any change $\Delta$ of the volume is undone exactly by one point with a
-  closed star: $x_v \leftarrow x_v - \frac{\Delta}{|g_v|^2}\, g_v$, a move
-  of $|\Delta| / |g_v|$ along its normal.
+  closed star: $\mathbf{x}_v \leftarrow \mathbf{x}_v - \frac{\Delta}{|\mathbf{g}_v|^2}\, \mathbf{g}_v$, a move
+  of $|\Delta| / |\mathbf{g}_v|$ along its normal.
 \end{corollary}
 
 Two points moved at once do not add: if $u$ and $v$ share a triangle
-$(u, v, w)$, $V$ gains $\frac16 [\delta_u, \delta_v, x_w]$-type terms
-(bilinear in $\delta_u$, $\delta_v$). So corrections are made one point
-at a time, each $g$ computed as the mesh then is: each exact, their sum
+$(u, v, w)$, $V$ gains $\frac16 [\boldsymbol{\delta}_u, \boldsymbol{\delta}_v, \mathbf{x}_w]$-type terms
+(bilinear in $\boldsymbol{\delta}_u$, $\boldsymbol{\delta}_v$). So corrections are made one point
+at a time, each $\mathbf{g}$ computed as the mesh then is: each exact, their sum
 exact.
 
 \begin{figure}[H]
@@ -615,43 +620,43 @@ exact.
   }
   \node[pt, label={[font=\small]below right:$v$}] at (v) {};
   \draw[arr, c4, line width=1.1pt] (v) -- (0.15,1.6) node[above,
-    font=\small] {$g_v = \frac13 \sum \mathbf{A}_t$};
+    font=\small] {$\mathbf{g}_v = \frac13 \sum \mathbf{A}_t$};
   \draw[arr, c3] (-0.127,0.62) -- +(0,0.55) node[left,
     font=\scriptsize] {$\mathbf{A}_t$};
   \draw[dashed, c4] (-1.6,-0.12) -- (1.6,0.12);
-  \node[font=\scriptsize, c4] at (2.0,0.12) {$g_v^\perp$: $V$ kept};
+  \node[font=\scriptsize, c4] at (2.0,0.12) {$\mathbf{g}_v^\perp$: $V$ kept};
 \end{tikzpicture}
 \caption{A point's volume gradient: a third of the sum of its triangles'
-  area vectors. Moved in the plane $g_v^\perp$ (dashed), it keeps the
+  area vectors. Moved in the plane $\mathbf{g}_v^\perp$ (dashed), it keeps the
   enclosed volume exactly.}
 \label{fig:grad}
 \end{figure}
 
 \subsection{Split}
 
-$\mathcal{S}_e$, $e = \{a, b\}$: a point $p = m + y$, $m = \frac12 (x_a +
-x_b)$; each $(a, b, c) \in \St(e)$ replaced by $(a, p, c)$, $(p, b, c)$.
+$\mathcal{S}_e$, $e = \{a, b\}$: a point $\mathbf{p} = \mathbf{m} + \mathbf{y}$, $\mathbf{m} = \frac12 (\mathbf{x}_a +
+\mathbf{x}_b)$; each $(a, b, c) \in \St(e)$ replaced by $(a, p, c)$, $(p, b, c)$.
 
 \begin{proposition}[the split]
   \label{prop:split}
   (a) For an edge of two triangles $(a, b, c)$, $(b, a, d)$:
   \[
-    \Delta V = \tfrac16\, y \cdot \big((x_b - x_a) \times (x_c - x_d)\big),
+    \Delta V = \tfrac16\, \mathbf{y} \cdot \big((\mathbf{x}_b - \mathbf{x}_a) \times (\mathbf{x}_c - \mathbf{x}_d)\big),
   \]
-  zero at the midpoint and for any $y$ along $e$. (At a junction, $k \ge
+  zero at the midpoint and for any $\mathbf{y}$ along $e$. (At a junction, $k \ge
   3$ triangles on $e$, there is no one enclosed volume: three phases
-  meet.) (b) $|p - x_c| \le \max (|x_a - x_c|, |x_b -
-  x_c|)$ at the midpoint. (c) $\Delta (V, E, F) = (1, 1 + k, k)$, $\Delta
-  \chi = 0$.
+  meet.) (b) $|\mathbf{p} - \mathbf{x}_c| \le \max (|\mathbf{x}_a - \mathbf{x}_c|, |\mathbf{x}_b -
+  \mathbf{x}_c|)$ at the midpoint. (c) $\Delta (n_0, n_1, n_2) = (1, 1 + k, k)$ for
+  $k$ triangles on $e$, so $\Delta \chi = 0$.
 \end{proposition}
 \begin{proof}
-  (a) By linearity in the second slot, $[x_a, m + y, x_c] + [m + y, x_b,
-  x_c] = [x_a, x_b, x_c] + y \cdot (x_c \times x_a) + y \cdot (x_b \times
-  x_c)$, since $[x_a, m, x_c] + [m, x_b, x_c] = \frac12 [x_a, x_b, x_c] +
-  \frac12 [x_a, x_b, x_c]$. So a triangle adds $y \cdot ((x_b - x_a)
-  \times x_c)$; the second, $(b, a, d)$, adds $y \cdot ((x_a - x_b)
-  \times x_d)$, and the sum is the formula. (b) The median: $|p - x_c|^2
-  = \frac14 (2 |x_a - x_c|^2 + 2 |x_b - x_c|^2 - |x_a - x_b|^2) \le \max
+  (a) By linearity in the second slot, $[\mathbf{x}_a, \mathbf{m} + \mathbf{y}, \mathbf{x}_c] + [\mathbf{m} + \mathbf{y}, \mathbf{x}_b,
+  \mathbf{x}_c] = [\mathbf{x}_a, \mathbf{x}_b, \mathbf{x}_c] + \mathbf{y} \cdot (\mathbf{x}_c \times \mathbf{x}_a) + \mathbf{y} \cdot (\mathbf{x}_b \times
+  \mathbf{x}_c)$, since $[\mathbf{x}_a, \mathbf{m}, \mathbf{x}_c] + [\mathbf{m}, \mathbf{x}_b, \mathbf{x}_c] = \frac12 [\mathbf{x}_a, \mathbf{x}_b, \mathbf{x}_c] +
+  \frac12 [\mathbf{x}_a, \mathbf{x}_b, \mathbf{x}_c]$. So a triangle adds $\mathbf{y} \cdot ((\mathbf{x}_b - \mathbf{x}_a)
+  \times \mathbf{x}_c)$; the second, $(b, a, d)$, adds $\mathbf{y} \cdot ((\mathbf{x}_a - \mathbf{x}_b)
+  \times \mathbf{x}_d)$, and the sum is the formula. (b) The median: $|\mathbf{p} - \mathbf{x}_c|^2
+  = \frac14 (2 |\mathbf{x}_a - \mathbf{x}_c|^2 + 2 |\mathbf{x}_b - \mathbf{x}_c|^2 - |\mathbf{x}_a - \mathbf{x}_b|^2) \le \max
   (\ldots)^2$. (c) One point; $e$ becomes two edges and each triangle
   brings one more; each triangle becomes two.
 \end{proof}
@@ -661,39 +666,152 @@ on a smooth surface) gives back $\Delta V$ by corollary~\ref{cor:giveback}
 like any other change. By (b), splitting the longest edge first makes no
 longer edge (Rivara), so the splits end.
 
+\subsection{How far a step stretches an edge}
+\label{sec:stretch}
+
+The splits restore the bound $\ell \le \tfrac43 L$ after each step of
+advection. How long can an edge be by then, and does one split of it
+suffice? Write $L = \lambda h_{\min}$ ($\lambda = 0.7$), and let the step
+move each point by less than $c$ times the size $h$ of the cells it
+leaves and enters, $|\boldsymbol{\Delta}_v| < c\, h_v$: the CFL number
+$c \in [0, 1]$ (\fn{HM\_ADVECT\_CFL}, 0.5, on the whole displacement, so
+whatever the scheme, the midpoint rule included).
+
+\begin{proposition}[the stretch of a step]
+  \label{prop:stretch}
+  Let an edge $a b$ have length $\ell \le \tfrac43 L$ before the step and
+  $\ell'$ after.
+  \begin{enumerate}[label=(\alph*)]
+    \item In any velocity, $\ell' < \ell + c\,(h_a + h_b)$, and the bound
+      is approached: ends moved apart along the edge, $\boldsymbol{\Delta}_b
+      = -\boldsymbol{\Delta}_a$, each by nearly $c\,h$.
+    \item So in the finest cells ($h_a = h_b = h_{\min}$) an edge can come
+      out longer than $\tfrac83 L$ exactly when
+      \[
+        \tfrac43 L + 2 c\, h_{\min} > \tfrac83 L \iff c > c^\ast =
+        \tfrac{2}{3} \lambda \approx 0.467 :
+      \]
+      at the default $c = \tfrac12$, up to $\ell' \to \tfrac43 L + h_{\min}
+      \approx 1.93\, h_{\min} > \tfrac83 L \approx 1.87\, h_{\min}$; at $c
+      = 1$, up to $2.93\, h_{\min}$.
+    \item In a velocity that is smooth on the edge, with the step's
+      displacement $\Phi$ Lipschitz, $|\Phi(\mathbf{x}) - \Phi(\mathbf{y})
+      - (\mathbf{x} - \mathbf{y})| \le \kappa |\mathbf{x} - \mathbf{y}|$:
+      $\ell' \le (1 + \kappa)\,\ell$, so $\ell' > \tfrac83 L$ needs $\kappa
+      > 1$, a flow that more than doubles a length in one step. At first
+      order $\kappa \le \Delta t\, \|\nabla \mathbf{u}\|$; with the
+      midpoint rule $\kappa \le \Delta t \|\nabla \mathbf{u}\| (1 +
+      \tfrac12 \Delta t \|\nabla \mathbf{u}\|)$.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) $\mathbf{x}'_b - \mathbf{x}'_a = (\mathbf{x}_b - \mathbf{x}_a) +
+  (\boldsymbol{\Delta}_b - \boldsymbol{\Delta}_a)$, so $\ell' \le \ell +
+  |\boldsymbol{\Delta}_a| + |\boldsymbol{\Delta}_b|$, with equality when
+  the two moves are opposite and along the edge; the CFL bounds are
+  strict. (b) (a) with $\ell = \tfrac43 L$, $h = h_{\min}$, $L = \lambda
+  h_{\min}$. (c) $\ell' = |\Phi(\mathbf{x}_b) - \Phi(\mathbf{x}_a)| \le
+  (1 + \kappa)\,\ell$. The first-order displacement is $\Delta t\,
+  \mathbf{u}(\mathbf{x})$; the midpoint rule's, $\Delta t\,
+  \mathbf{u}(\mathbf{x} + \frac12 \Delta t\, \mathbf{u}(\mathbf{x}))$,
+  whose Lipschitz constant is that of $\mathbf{u}$ times that of $\mathbf{x}
+  \mapsto \mathbf{x} + \frac12 \Delta t\, \mathbf{u}$.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.5]
+  \coordinate (a) at (0,0); \coordinate (b) at (1.4,0);
+  \coordinate (a2) at (-0.75,0); \coordinate (b2) at (2.15,0);
+  \draw[line width=1.4pt, c0] (a) -- node[above, font=\scriptsize]
+    {$\ell \le \tfrac43 L$} (b);
+  \draw[arr, c4] (a) -- node[below, font=\scriptsize]
+    {$< c\, h_a$} (a2);
+  \draw[arr, c4] (b) -- node[below, font=\scriptsize]
+    {$< c\, h_b$} (b2);
+  \node[pt, label={[font=\small]above:$a$}] at (a) {};
+  \node[pt, label={[font=\small]above:$b$}] at (b) {};
+  \draw[line width=1.0pt, c4, dashed] (a2) -- (b2);
+  \node[newpt] at (a2) {}; \node[newpt] at (b2) {};
+  \draw[<->, line width=0.5pt] (-0.75,-0.55) -- node[below,
+    font=\scriptsize] {$\ell' < \ell + c\,(h_a + h_b)$} (2.15,-0.55);
+\end{tikzpicture}
+\caption{The worst step for an edge: its ends moved apart along it, each
+  by nearly the CFL limit. It needs the velocity to reverse along one
+  edge, so a strain of order one per step (proposition
+  \ref{prop:stretch}(c)).}
+\label{fig:stretch}
+\end{figure}
+
+So (b) is the worst case and (c) the usual one. A velocity resolved by
+the grid varies over a cell or more, $\Delta t \|\nabla \mathbf{u}\|$ of
+the order of $c$, so $\kappa < 1$ and edges come out below $\tfrac83 L$
+(about $1.4\, h_{\min}$ at $c = \tfrac12$): one split each, its halves
+within the bound. Only a flow under-resolved on one edge reaches (b).
+
+\textbf{Consequences.}
+\begin{itemize}
+  \item \emph{Rounds of splits.} An edge of length $\ell'$ is brought
+    within $\tfrac43 L$ after $r = \lceil \log_2 (3\ell' / 4L) \rceil$
+    halvings: one up to $\tfrac83 L$, two beyond (every $\ell' <
+    \tfrac{16}{3} L$, so every $c \le 1$ in the finest cells). The
+    longest-first loop re-queues the halves and the new edges $p c$
+    (section~\ref{sec:serial}), so it ends either way; one round is
+    guaranteed only for $c \le c^\ast$.
+  \item \emph{Coarser cells.} With $h_v = 2^k h_{\min}$, (a) allows
+    $\ell' \to \tfrac43 L + 2c\, 2^k h_{\min}$: about $k + 1$ rounds in
+    all ($\lceil \log_2 ((0.93 + 2^k) / 0.93) \rceil$ at $c = \tfrac12$).
+    The bound (E) is measured against $h_{\min}$, not the leaf.
+  \item \emph{The cell check.} After such a step the edges, and the
+    medians $p c$ a split makes (as long as the longer of its triangle's
+    other sides, proposition~\ref{prop:split}(b)), may be longer than
+    $h_{\min}$: with \fn{-DEULERIAN\_LAGRANGIAN}, a split that checks its
+    new edges against the cells is then refused, and the loop cannot
+    restore the bound (a triangle of sides $1.9$, $1.5$, $1.5\, h_{\min}$:
+    its median $1.16\, h_{\min}$, the split refused). The splits that
+    restore the bound must run with that check off; they end with every
+    edge within $\tfrac43 L < h_{\min}$, which fits again.
+\end{itemize}
+
 \subsection{Collapse}
 
-$\mathcal{C}_e$, $e = \{a, b\}$: $b$ removed, $a$ moved to $x$, the
+$\mathcal{C}_e$, $e = \{a, b\}$: $b$ removed, $a$ moved to $\mathbf{x}$, the
 triangles of $\St(b)$ not on $e$ remade on $a$, the two on $e$ removed.
+$\mathbf{m} = \frac12 (\mathbf{x}_a + \mathbf{x}_b)$ is the edge's
+midpoint (as in the split; not the centroid of the star), and $\mathbf{x}
+= \mathbf{m} + \mathbf{y}$. The plane of the points that keep the volume
+does not depend on $\mathbf{m}$; $\mathbf{m}$ only chooses which point
+of it is taken, the nearest: the one a collapse to the midpoint moves
+least.
 
 \begin{proposition}[the collapse that keeps the volume]
   \label{prop:collapse}
-  $\Delta V(x)$ is affine in $x$: with $x = m + y$,
+  $\Delta V(\mathbf{x})$ is affine in $\mathbf{x}$: with $\mathbf{x} = \mathbf{m} + \mathbf{y}$,
   \[
-    \Delta V(m + y) = \Delta V(m) + N \cdot y, \qquad N = \frac16
-    \sum_{(\cdot, u, w)} (x_u - m) \times (x_w - m)
-    = \frac13 \sum \mathbf{A}_{t'}(m),
+    \Delta V(\mathbf{m} + \mathbf{y}) = \Delta V(\mathbf{m}) + \mathbf{N} \cdot \mathbf{y}, \qquad \mathbf{N} = \frac16
+    \sum_{(\cdot, u, w)} (\mathbf{x}_u - \mathbf{m}) \times (\mathbf{x}_w - \mathbf{m})
+    = \frac13 \sum \mathbf{A}_{t'}(\mathbf{m}),
   \]
-  over the new triangles $(x, u, w)$, $\mathbf{A}_{t'}(m)$ their area
-  vectors with $x = m$; and $\Delta V(m) = \frac16 \big( \sum_{R'(e)} -
-  \sum_{R(e)} \big)$ of the triple products, taken from $m$. If $N \ne
-  0$, the point of the plane $\{\Delta V = 0\}$ nearest $m$ is
+  over the new triangles $(x, u, w)$, $\mathbf{A}_{t'}(\mathbf{m})$ their area
+  vectors with $\mathbf{x} = \mathbf{m}$; and $\Delta V(\mathbf{m}) = \frac16 \big( \sum_{R'(e)} -
+  \sum_{R(e)} \big)$ of the triple products, taken from $\mathbf{m}$. If $\mathbf{N} \ne
+  0$, the point of the plane $\{\Delta V = 0\}$ nearest $\mathbf{m}$ is
   \[
-    x^\star = m - \frac{\Delta V(m)}{|N|^2}\, N,
+    \mathbf{x}^\star = \mathbf{m} - \frac{\Delta V(\mathbf{m})}{|\mathbf{N}|^2}\, \mathbf{N},
   \]
-  a move along the new fan's mean normal by $|\Delta V(m)| / |N|$
-  (Lindstrom and Turk's volume constraint). $\Delta (V, E, F) = (-1, -3,
-  -2)$ inside a manifold, $\Delta \chi = 0$ when the link condition holds
+  a move along the new fan's mean normal by $|\Delta V(\mathbf{m})| / |\mathbf{N}|$
+  (Lindstrom and Turk's volume constraint). $\Delta (n_0, n_1, n_2) = (-1,
+  -3, -2)$ inside a manifold, $\Delta \chi = 0$ when the link condition holds
   \cite{dey}.
 \end{proposition}
 \begin{proof}
   The region's boundary is the same before and after, so $\Delta V$ is
-  origin-free (proposition~\ref{prop:dV}); take the origin at $m$. The
+  origin-free (proposition~\ref{prop:dV}); take the origin at $\mathbf{m}$. The
   removed triangles do not involve $x$; each new one $(x, u, w)$ holds
-  $x$ once, so $\Delta V$ is affine in $x$ with gradient $\frac16 \sum
-  (x_u - m) \times (x_w - m)$ (lemma~\ref{lem:affine} without the
+  $\mathbf{x}$ once, so $\Delta V$ is affine in $\mathbf{x}$ with gradient $\frac16 \sum
+  (\mathbf{x}_u - \mathbf{m}) \times (\mathbf{x}_w - \mathbf{m})$ (lemma~\ref{lem:affine} without the
   closed-star step: here the fan's boundary moves with nothing). The
-  nearest point of a plane $\{N \cdot y = c\}$ to $0$ is $c N / |N|^2$.
+  nearest point of a plane $\{N \cdot \mathbf{y} = c\}$ to $0$ is $c \mathbf{N} / |\mathbf{N}|^2$.
 \end{proof}
 
 \begin{figure}[H]
@@ -711,18 +829,18 @@ triangles of $\St(b)$ not on $e$ remade on $a$, the two on $e$ removed.
   \draw[dashed, black!45] (p) -- (m) -- (n);
   \foreach \q/\l/\pos in {p/p/below, a/a/below, b/b/below right, n/n/below}
     \node[pt, label={[font=\small]\pos:$\l$}] at (\q) {};
-  \node[pt, black!45, label={[font=\scriptsize, black!60]below:$m$}] at (m)
+  \node[pt, black!45, label={[font=\scriptsize, black!60]below:$\mathbf{m}$}] at (m)
     {};
-  \node[newpt, label={[font=\small, c4]above:$x^\star$}] at (x) {};
+  \node[newpt, label={[font=\small, c4]above:$\mathbf{x}^\star$}] at (x) {};
   \node[font=\scriptsize, align=left, anchor=west] at (3.2,0.45) {through
-    $m$ (dashed): the area under\\ $p\,a\,b\,n$ lost;\quad through
-    $x^\star$: the\\ two wedges lost under $a$ and $b$\\ (red) equal the
+    $\mathbf{m}$ (dashed): the area under\\ $p\,a\,b\,n$ lost;\quad through
+    $\mathbf{x}^\star$: the\\ two wedges lost under $a$ and $b$\\ (red) equal the
     triangle gained\\ above them (green)};
 \end{tikzpicture}
-\caption{A collapse on a curve. Through the midpoint $m$ the new curve
+\caption{A collapse on a curve. Through the midpoint $\mathbf{m}$ the new curve
   (dashed) cuts under $a$ and $b$: area is lost. $\Delta A$ is affine in
-  the point, so the point moved along $N$ by $|\Delta A(m)| / |N|$ to
-  $x^\star$ makes the area lost (red) and gained (green) equal exactly.}
+  the point, so the point moved along $\mathbf{N}$ by $|\Delta A(\mathbf{m})| / |\mathbf{N}|$ to
+  $\mathbf{x}^\star$ makes the area lost (red) and gained (green) equal exactly.}
 \label{fig:cpoint}
 \end{figure}
 
@@ -733,7 +851,7 @@ $(q, c, d)$.
 
 \begin{proposition}[the flip]
   \label{prop:flip}
-  (a) $\Delta V = \frac16 [x_q - x_p, x_c - x_p, x_d - x_p]$, the signed
+  (a) $\Delta V = \frac16 [\mathbf{x}_q - \mathbf{x}_p, \mathbf{x}_c - \mathbf{x}_p, \mathbf{x}_d - \mathbf{x}_p]$, the signed
   volume of the tetrahedron $p q c d$, and $|\Delta V| = \frac13
   A_{pqc}\, h_d \sin \theta$, with $h_d$ the distance of $d$ from the
   line $p q$ and $\theta$ the angle between the two triangles' normals:
@@ -751,8 +869,8 @@ $(q, c, d)$.
   flips: it ends. (c) No count changes; $\Delta \chi = 0$.
 \end{proposition}
 \begin{proof}
-  (a) From $x_p$ as origin, three of the four triple products have a zero
-  argument; the fourth, $[x_q, x_c, x_d]$, is the new $(q, c, d)$. A
+  (a) From $\mathbf{x}_p$ as origin, three of the four triple products have a zero
+  argument; the fourth, $[\mathbf{x}_q, \mathbf{x}_c, \mathbf{x}_d]$, is the new $(q, c, d)$. A
   tetrahedron's volume is a third of its base, $A_{pqc}$, times its
   height, $d$'s distance from the plane $p q c$, which is $h_d \sin
   \theta$. (b)
@@ -764,57 +882,58 @@ $(q, c, d)$.
 
 \subsection{Smoothing}
 
-$\mathcal{M}$: $x_v \leftarrow x_v + \lambda (I - \hat n \hat n^{\mathsf
-T})(\bar x_v - x_v)$, $\bar x_v$ the area-weighted centroid of $v$'s
-triangles, $\hat n = g_v / |g_v|$, $0 < \lambda \le 1$.
+$\mathcal{M}$: $\mathbf{x}_v \leftarrow \mathbf{x}_v + \lambda (I - \hat{\mathbf{n}} \hat{\mathbf{n}}^{\mathsf
+T})(\bar{\mathbf{x}}_v - \mathbf{x}_v)$, $\bar{\mathbf{x}}_v$ the area-weighted centroid of $v$'s
+triangles, $\hat{\mathbf{n}} = \mathbf{g}_v / |\mathbf{g}_v|$, $0 < \lambda \le 1$.
 
 \begin{proposition}[smoothing keeps the volume]
   \label{prop:smooth}
-  (a) One move changes $V$ by $g_v \cdot \lambda (I - \hat n \hat
-  n^{\mathsf T})(\bar x_v - x_v) = 0$, exactly. (b) The moves of a pass,
-  made one after another with $\hat n$ taken as the mesh then is, change
+  (a) One move changes $V$ by $\mathbf{g}_v \cdot \lambda (I - \hat{\mathbf{n}} \hat
+  n^{\mathsf T})(\bar{\mathbf{x}}_v - \mathbf{x}_v) = 0$, exactly. (b) The moves of a pass,
+  made one after another with $\hat{\mathbf{n}}$ taken as the mesh then is, change
   $V$ by nothing. (c) A move of length $s$ in the tangent plane of a
   surface of curvature $\kappa$ leaves it by about $\frac12 \kappa s^2$;
   with $s \le \lambda \ell$, a pass by $O(\kappa \ell^2)$: the drift that
   projection removes.
 \end{proposition}
 \begin{proof}
-  (a) Lemma~\ref{lem:affine}, $g_v \perp (I - \hat n \hat
+  (a) Lemma~\ref{lem:affine}, $\mathbf{g}_v \perp (I - \hat{\mathbf{n}} \hat
   n^{\mathsf T})$. (b) Each move is (a) on the mesh as it is when made.
   (c) The tangent plane stays within $\frac12 \kappa s^2$ of the surface
   at distance $s$.
 \end{proof}
 
-The targets $\bar x_v$ are computed from the old positions (Jacobi), so
+The targets $\bar{\mathbf{x}}_v$ are computed from the old positions (Jacobi), so
 they do not depend on the order; each move is then made with $v$'s
-current $g_v$, so the volume is exact whatever the order, and the
+current $\mathbf{g}_v$, so the volume is exact whatever the order, and the
 positions depend on it only through the component taken out along the
-current $g_v$.
+current $\mathbf{g}_v$.
 
 \subsection{Projection, and its volume shared}
 
-$\mathcal{P}$: $x_v \leftarrow q_v = \arg\min_{y \in \Sigma_{\mathrm{ref}}}
-|y - x_v|$, made one point at a time, each changing $V$ by $\Delta_v = g_v
-\cdot (q_v - x_v)$ exactly.
+$\mathcal{P}$: $\mathbf{x}_v \leftarrow \mathbf{q}_v = \arg\min_{y \in \Sigma_{\mathrm{ref}}}
+|\mathbf{y} - \mathbf{x}_v|$, made one point at a time, each changing $V$ by $\Delta_v = \mathbf{g}_v
+\cdot (\mathbf{q}_v - \mathbf{x}_v)$ exactly.
 
 \begin{proposition}[the projection's volume]
   \label{prop:proj}
-  (a) Given back by $v$ itself, $x_v$ ends at $q_v - \frac{g_v \cdot (q_v
-  - x_v)}{|g_v|^2} g_v$, the projection less its normal part: no normal
+  (a) Given back by $v$ itself, $\mathbf{x}_v$ ends at $\mathbf{q}_v - \frac{g_v \cdot (\mathbf{q}_v
+  - \mathbf{x}_v)}{|\mathbf{g}_v|^2} \mathbf{g}_v$, the projection less its normal part: no normal
   motion at all. (b) Shared: with $\bar N(v) = \{v\} \cup \{u \sim v : u
-  \text{ has a gradient}\}$, each $u$ gives back $G_u = \sum_{v : u \in
+  \text{ has a gradient}\}$ ($u \sim v$: $u$ and $v$ are joined by an
+  edge, neighbours), each $u$ gives back $G_u = \sum_{v : u \in
   \bar N(v)} \Delta_v / |\bar N(v)|$; then $\sum_u G_u = \sum_v \Delta_v$
-  and $V$ is kept exactly. (c) $u$ ends at $|G_u| / |g_u|$ from the
+  and $V$ is kept exactly. (c) $u$ ends at $|G_u| / |\mathbf{g}_u|$ from the
   reference: the deficit averaged over a ring. If $\Delta_v = \bar\Delta +
   \eta_v$, the noise $\eta$ is averaged down by the ring's size, the mean
   $\bar\Delta$ (a uniform bias) remains as an offset.
 \end{proposition}
 \begin{proof}
-  (a) The two moves sum to $q_v - x_v$ less its component along $g_v$.
+  (a) The two moves sum to $\mathbf{q}_v - \mathbf{x}_v$ less its component along $\mathbf{g}_v$.
   (b) $\sum_u G_u = \sum_v \Delta_v \sum_{u \in \bar N(v)} 1 / |\bar
   N(v)| = \sum_v \Delta_v$, each give-back exact (corollary
   \ref{cor:giveback}, made one at a time). (c) Corollary
-  \ref{cor:giveback}: the move is $G_u / |g_u|$ along $\hat n_u$.
+  \ref{cor:giveback}: the move is $G_u / |\mathbf{g}_u|$ along $\hat{\mathbf{n}}_u$.
 \end{proof}
 
 Exact volume and points exactly on the reference cannot both hold: the
@@ -843,10 +962,15 @@ deterministic order:
 \begin{itemize}
   \item \emph{splits}, longest first: a priority queue on the edges longer
     than $\tfrac43 L$ (a binary heap, $O(n_s \log n_s)$ for $n_s$
-    candidates); a split pushes the new edges that are still long. It
-    ends: an edge of length $\ell$ makes edges of at most $\ell$, the
-    halves of the long ones $\ell/2$, and the number of edges is bounded by
-    the area over $L^2$.
+    candidates). A split may leave new edges above $\tfrac43 L$: the
+    halves, $\ell/2$, when $\ell > \tfrac83 L$ (an edge of $3L$ in a coarse
+    mesh), and an edge $p c$ to an opposite point, a median, as long as
+    the longer of its triangle's other sides (proposition~\ref{prop:split}
+    (b)), when those are long (a thin triangle split along its long side
+    first). So each split pushes onto the heap the edges at $p$ still
+    above $\tfrac43 L$, split in their turn. It ends: no split makes an
+    edge longer than its triangle's longest, every split halves a long
+    one, and the number of edges is bounded by the area over $L^2$.
   \item \emph{collapses}, shortest first, the same way, each tested on the
     mesh as it is; a refused one is dropped for this round.
   \item \emph{flips}, sweeps over the edges until none improves (a sweep
@@ -861,6 +985,97 @@ The simplest way to make all versions agree: run the rounds on one thread
 as well (section~\ref{sec:threads}); a heap is the faster serial choice
 when agreement is not needed.
 
+\subsection{The flip sweep}
+\label{sec:flipsweep}
+
+\fn{hm\_flip\_valence} (and the flips of \fn{hm\_remesh}) flips edges
+toward even valences. With $\epsilon_v = \mathrm{val}(v) - \mathrm{val}^*(v)$
+($\mathrm{val}^* = 6$ inside the surface, 4 on its boundary), it lowers the
+energy $E = \sum_v \epsilon_v^2$: a flip of $p q$ to $c d$ changes it by
+$\Delta E = -2(\epsilon_p + \epsilon_q) + 2(\epsilon_c + \epsilon_d) + 4$
+(proposition~\ref{prop:flip}(b)), so it is wanted when $\epsilon_p +
+\epsilon_q - \epsilon_c - \epsilon_d > 2$: $p$ and $q$ have edges to spare,
+$c$ and $d$ too few.
+
+\begin{algorithm}[H]
+  \caption{\textsc{FlipSweeps}$(M, \mathit{sweeps})$, \fn{flip\_sweeps}}
+  \label{alg:flipsweep}
+  \begin{algorithmic}[1]
+    \For{$s = 1, \ldots, \mathit{sweeps}$} \Comment{\fn{hm\_remesh}: 10}
+      \State $\mathrm{val}[v]$, $\mathrm{kind}[v]$ (inside, boundary,
+        junction) for every point, by one pass over the edges
+      \State $n \gets 0$;\quad $\mathit{end} \gets$ the edges' end, fixed
+        for the sweep
+      \For{$e = 0, \ldots, \mathit{end} - 1$} \Comment{in the order of the
+        ids}
+        \If{$e$ is dead, or has other than two triangles} \State
+          \textbf{continue} \EndIf
+        \State $p, q \gets$ $e$'s ends;\quad $c, d \gets$ its triangles'
+          third points
+        \If{one of $p, q, c, d$ is at a junction} \State \textbf{continue}
+          \EndIf
+        \If{$\Delta E < 0$ (from $\mathrm{val}$, $\mathrm{kind}$) and the
+          flip is made} \Comment{\fn{flip\_core}, or with the volume kept}
+          \State $\mathrm{val}[p] \mathrel{-}= 1$, $\mathrm{val}[q]
+            \mathrel{-}= 1$, $\mathrm{val}[c] \mathrel{+}= 1$,
+            $\mathrm{val}[d] \mathrel{+}= 1$;\quad $n \gets n + 1$
+        \EndIf
+      \EndFor
+      \If{$n = 0$} \State \textbf{break} \EndIf
+    \EndFor
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{Which edges.} An edge is tried if
+\begin{enumerate}
+  \item it has exactly two triangles (a boundary edge, one, and a junction
+    edge, three or more, are never flipped);
+  \item none of its four points is at a junction (the target valence is
+    not defined there; boundary points are, with target 4);
+  \item the flip lowers $E$, by the valences and kinds kept for the sweep;
+\end{enumerate}
+and it is made if \fn{flip\_core} allows it: the two triangles coherent,
+$c \ne d$ and not joined already; $p$ and $q$ keeping three edges (two on
+a boundary); the quad within $\theta \le 20^\circ$ of flat
+(\fn{HM\_FLIP\_PLANAR}); no new triangle turned (so the quad is convex);
+$c d$ fitting its cells (\fn{-DEULERIAN\_LAGRANGIAN}). With the volume
+kept, the tetrahedron $p q c d$ is given back by $c$, else $d$, the flip
+undone if neither can (proposition~\ref{prop:flip}(a)).
+
+\textbf{The valences, kept.} They are counted once a sweep, then kept up to
+date: a flip takes an edge from $p$ and $q$ and gives one to $c$ and $d$.
+The kinds do not change (an inside edge goes, an inside edge comes), so a
+sweep costs one pass over the edges and $O(1)$ an edge, besides the flips
+made. Before, every edge walked its four points' stars again; the result
+is the same, flip for flip.
+
+\textbf{What the sweep is.}
+\begin{itemize}
+  \item \emph{Greedy, in place} (as Gauss-Seidel): the edges after a flip
+    see it in the same sweep.
+  \item \emph{New edges wait for the next sweep}: a flip frees $e$ and its
+    triangles, and $c d$ takes a freed id back, usually $e$'s, which the
+    sweep has passed.
+  \item \emph{It ends}: each flip lowers $E$ by 2 at least ($\Delta E$ is
+    even), and $E \ge 0$, so there are $E_0 / 2$ flips at most; a few
+    sweeps converge (the tests' sphere: 1050 to 102, 160 flips).
+    Converged, no edge is left whose flip would lower $E$ and that
+    \fn{hm\_flip} would make (a test checks it, the energy counted on its
+    own).
+  \item \emph{A local minimum}: the result depends on the order of the
+    ids, deterministically for a given mesh and numbering; there is no
+    largest gain first.
+  \item \emph{Refusals are silent}: an edge the geometry refuses (a fold,
+    a concave quad, a long $c d$) is passed over; $E$ stays above what the
+    valences alone would allow there.
+\end{itemize}
+
+\textbf{Not done.} Largest gain first, by a heap of $-\Delta E$ (a lower
+energy, less dependence on the order); for threads and MPI the order of
+the ids becomes the rounds' priority (gain, then a hash of global ids:
+definition~\ref{def:priority}), the result the same on any number of
+threads and processes.
+
 \subsection{In libhmesh's calls}
 
 \begin{algorithm}[H]
@@ -870,7 +1085,7 @@ when agreement is not needed.
     \State $(a, b) \gets$ the points of $e$; $T \gets$ the triangles on
       $e$, from the cycle of $e$ (\fn{hm\_use}, \fn{hm\_half\_twin}), each
       as its oriented triple $(a, b, c_t)$ with its fields
-    \State $p \gets$ \fn{hm\_vertex\_add}$(M, \frac12 (x_a + x_b))$; point
+    \State $p \gets$ \fn{hm\_vertex\_add}$(M, \frac12 (\mathbf{x}_a + \mathbf{x}_b))$; point
       fields of $p$ from $a$, $b$
     \For{$t \in T$} \fn{hm\_remove}$(M, 2, t)$ \EndFor
     \State \fn{hm\_remove}$(M, 1, e)$ \Comment{no triangle on it now}
@@ -978,18 +1193,53 @@ and thread-parallel mesh adaptation \cite{rokos}.
   For splits, $\pi(e) = (\lfloor \log_2 (|e| / L) \cdot 8 \rfloor,\;
   H(g_a, g_b))$ in lexicographic order: a length class first (eighths of
   an octave), then a hash $H$ of the edge's sorted global ids. For
-  collapses the class of $-|e|$. For flips the gain in $\sum (\val -
-  6)^2$, then $H$.
+  collapses, $\pi(e) = (\lfloor \log_2 (L / |e|) \cdot 8 \rfloor,\; H(g_a,
+  g_b))$: the shorter first, by class, the same hash between edges of one
+  class (a collapse's region, $\St(a) \cup \St(b)$, about ten triangles,
+  conflicts with many candidates, so the ties are many and the hash's
+  spreading matters the more). For flips the gain in $\sum (\val -
+  6)^2$, then $H$. (The serial loops use no hash: exact lengths, ties by
+  edge id.)
 \end{definition}
 
-The length class keeps the geometry of longest-first; the hash breaks ties
-as if at random, so long chains of edges of almost equal length do not
-force one winner per round. With exact lengths as the priority, a strip
-of edges whose lengths decrease along it lets only its first edge win, a
-round each: $O(n)$ rounds. Random ties give Luby's bound, $O(\log n)$
-rounds in expectation \cite{luby}. $H$ is a function of the global ids
-only, so the result is the same on every thread count, process count and
-device.
+\textbf{What the hash is for, and what it is not.} A round's winners are
+the local maxima of $\pi$ among the candidates that conflict: no two
+winners conflict, whatever the order, as long as it is strict. So the
+hash does not keep writes apart; the conflict rule does
+(section~\ref{sec:conflicts}). The hash serves three other ends:
+\begin{enumerate}
+  \item \emph{A strict order.} Edges of one length class would tie, and
+    two conflicting candidates that tie could each think they win: a
+    collision. Any unique tie-break prevents it, the pair of global ids
+    as well; the hash is one.
+  \item \emph{The same result everywhere.} $H$ is a function of the
+    global ids only, so every thread, process and device computes the
+    same $\pi$ and the same winners, whatever the schedule and the
+    partition (local ids and timing would not).
+  \item \emph{Few rounds.} Only local maxima win, so an order that is
+    monotone along the mesh starves a round: a strip of edges whose
+    lengths decrease along it lets only its first edge win, a round each,
+    $O(n)$ rounds; so does a tie-break by ids numbered along the strip.
+    With $H$ mixing well, the candidates of a class are ordered as if at
+    random: a candidate with $d_c$ conflicting ones is a local maximum
+    with probability about $1 / (d_c + 1)$, a fixed fraction wins each
+    round, and the rounds number $O(\log n)$ in expectation (Luby's
+    analysis \cite{luby}). This is why a hash and not the ids.
+\end{enumerate}
+The length class first keeps most of longest-first, the geometry of
+Rivara's bisection \cite{rivara}: only edges within an eighth of an octave
+are ordered by the hash.
+
+What the hash cannot do: two winners whose regions are disjoint may still
+splice one twin cycle at a shared point (figure~\ref{fig:conflicts}(c));
+that is the conflict rule's strength, (P), or (R) with the sorted splice,
+not the priority's. Nor does it make the rounds' result that of the
+serial loop, which orders by length, then edge id, with no hash.
+
+$H$: a mixing function of the sorted pair $(\min(g_a, g_b), \max(g_a,
+g_b))$, the same on every process, e.g. splitmix64 \cite{splitmix} of
+$g_{\min} \cdot 2^{32} \oplus g_{\max}$ (64-bit ids: splitmix64 of one,
+xored into the other, splitmix64 again).
 
 \textbf{Phase 1, candidates.} Each edge tests (E) and its operation's
 checks (for a collapse the link condition, turns, new lengths). Pure: it
@@ -1376,26 +1626,26 @@ $\rho(v)$ is the owner of a point (of its leaf, from the keys $K$, with no
 message) and $\varrho(s) = \min_{v \in s} \rho(v)$ that of a simplex
 (\fn{hmesh.tex}, the min rule). For an edge $e = \{a, b\}$ the collapse
 removes $R(e) = \St(a) \cup \St(b)$ and adds triangles on the point
-$x(e)$ (the midpoint, or \fn{hm\_collapse\_point}); its \emph{closed
+$\mathbf{x}(e)$ (the midpoint, or \fn{hm\_collapse\_point}); its \emph{closed
 region} $C(e)$ is $R(e)$ with all its faces: the triangles, edges and
 points it reads or writes, the cycles it splices included
 (section~\ref{sec:conflicts}).
 
 \begin{definition}[the processes a collapse touches]
   \label{def:touch}
-  $P(e) = \{\rho(v) : v \text{ a point of } C(e)\} \cup \{\rho(x(e))\}$,
+  $P(e) = \{\rho(v) : v \text{ a point of } C(e)\} \cup \{\rho(\mathbf{x}(e))\}$,
   and $k(e) = |P(e)|$. The edge is \emph{inside} a process if $k(e) = 1$,
   in a \emph{band} if $k(e) = 2$, at a \emph{junction} if $k(e) \ge 3$.
 \end{definition}
 
-$x(e)$ is counted because the midpoint of two points of $r$ may lie in a
+$\mathbf{x}(e)$ is counted because the midpoint of two points of $r$ may lie in a
 leaf of $s$ (the leaves of $r$ need not be convex): the point that stays
 would then change owner. $P(e)$ is a function of positions and $K$ only,
 so any process that holds $C(e)$ computes it alike.
 
 \begin{figure}[H]
 \centering
-\begin{tikzpicture}[scale=0.62]
+\begin{tikzpicture}[scale=0.85]
   % a lattice of points (i + j/2, 0.866 j), owned by place
   \foreach \j in {0,...,5}
     \foreach \i in {0,...,9} {
@@ -1403,15 +1653,29 @@ so any process that holds $C(e)$ computes it alike.
       \pgfmathsetmacro{\y}{0.866*\j}
       \coordinate (p\i-\j) at (\x, \y);
     }
-  % the three regions
-  \begin{scope}[on background layer]
-    \foreach \cx/\cy/\col in {2/1.732/c0, 3/1.732/c0,
-                              3.5/0.866/c1, 4.5/0.866/c1,
-                              4/1.732/c3, 5/1.732/c3} {
-      \fill[\col!22] (\cx, \cy) +(0:1) -- +(60:1) -- +(120:1) -- +(180:1)
-        -- +(240:1) -- +(300:1) -- cycle;
-    }
-  \end{scope}
+  % every triangle filled by its owner, the least of its points' (the
+  % min rule); a point's owner by place: x < 4.4: 0, else y < 2.2: 1, else 2
+  \foreach \j in {0,...,4}
+    \foreach \i in {0,...,8}
+      \foreach \t in {0, 1} {
+        \pgfmathsetmacro{\ax}{\i + 0.5*\j + \t}
+        \pgfmathsetmacro{\ay}{0.866*\j}
+        \pgfmathsetmacro{\bx}{\i + 0.5*(\j + 1) + \t}
+        \pgfmathsetmacro{\by}{0.866*(\j + 1)}
+        \pgfmathsetmacro{\cx}{\t == 0 ? \i + 1 + 0.5*\j : \i + 0.5*(\j + 1)}
+        \pgfmathsetmacro{\cy}{\t == 0 ? 0.866*\j : 0.866*(\j + 1)}
+        \pgfmathtruncatemacro{\oa}{\ax < 4.4 ? 0 : (\ay < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\ob}{\bx < 4.4 ? 0 : (\by < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\oc}{\cx < 4.4 ? 0 : (\cy < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\ot}{min(\oa, \ob, \oc)}
+        \ifcase\ot
+          \fill[c0!22] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \or
+          \fill[c1!30] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \or
+          \fill[c2!28] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \fi
+      }
   \foreach \j in {0,...,4}
     \foreach \i in {0,...,8} {
       \pgfmathtruncatemacro{\ii}{\i + 1}
@@ -1421,6 +1685,11 @@ so any process that holds $C(e)$ computes it alike.
       \draw[black!35, line width=0.3pt] (p\ii-\j) -- (p\ii-\jj)
         -- (p\i-\jj);
     }
+  % the three regions R(e) = St(a) u St(b), outlined (a the left end)
+  \foreach \ex/\ey in {2/1.732, 3.5/0.866, 4/1.732}
+    \draw[line width=1.1pt, black!75, dashed] (\ex, \ey) +(0.5, 0.866)
+      -- +(-0.5, 0.866) -- +(-1, 0) -- +(-0.5, -0.866) -- +(0.5, -0.866)
+      -- +(1.5, -0.866) -- +(2, 0) -- +(1.5, 0.866) -- cycle;
   \foreach \j in {0,...,5}
     \foreach \i in {0,...,9} {
       \pgfmathsetmacro{\x}{\i + 0.5*\j}
@@ -1439,18 +1708,244 @@ so any process that holds $C(e)$ computes it alike.
     {$k = 2$: a band} -- (4.0, 0.75);
   \draw[->, line width=0.5pt] (12.0, 1.0) node[anchor=west, font=\small]
     {$k = 3$: a junction} -- (4.6, 1.65);
-  \draw[dashed, line width=0.7pt] (4.4, -0.3) -- (4.4, 4.7);
-  \draw[dashed, line width=0.7pt] (4.4, 2.2) -- (11.3, 2.2);
+  \draw[dotted, line width=1.0pt] (4.4, -0.3) -- (4.4, 4.7);
+  \draw[dotted, line width=1.0pt] (4.4, 2.2) -- (11.3, 2.2);
   \node[font=\scriptsize, c0] at (0.6, 4.75) {process 0};
   \node[font=\scriptsize, c1] at (10.0, -0.5) {process 1};
   \node[font=\scriptsize, c2] at (10.6, 4.75) {process 2};
 \end{tikzpicture}
-\caption{A surface's points coloured by their owners (the dashed lines
-  are the cuts). Three edges (black) and their regions $R(e) = \St(a)
-  \cup \St(b)$, two hexagons each: one whose points are all process 0's
-  ($k = 1$), one across the cut between 0 and 1 ($k = 2$), one where 0, 1
-  and 2 meet ($k = 3$).}
+\caption{A surface partitioned: each point coloured by its owner $\rho$
+  (by place; the dotted lines are the cuts), each triangle shaded by its
+  owner $\varrho(t) = \min \{\rho(v) : v \in t\}$, the min rule (so the
+  triangles across a cut go to the lower rank). Three edges (black) and
+  their regions $R(e) = \St(a) \cup \St(b)$ outlined (thick dashes): one whose points
+  are all process 0's ($k = 1$), one across the cut between 0 and 1 ($k =
+  2$), one where 0, 1 and 2 meet ($k = 3$).}
 \label{fig:touch}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.85]
+  % every triangle filled by its owner, the least of its points' (the
+  % min rule); a point's owner by place: x < 4.4: 0, else y < 2.2: 1, else 2
+  \foreach \j in {0,...,4}
+    \foreach \i in {0,...,8}
+      \foreach \t in {0, 1} {
+        \pgfmathsetmacro{\ax}{\i + 0.5*\j + \t}
+        \pgfmathsetmacro{\ay}{0.866*\j}
+        \pgfmathsetmacro{\bx}{\i + 0.5*(\j + 1) + \t}
+        \pgfmathsetmacro{\by}{0.866*(\j + 1)}
+        \pgfmathsetmacro{\cx}{\t == 0 ? \i + 1 + 0.5*\j : \i + 0.5*(\j + 1)}
+        \pgfmathsetmacro{\cy}{\t == 0 ? 0.866*\j : 0.866*(\j + 1)}
+        \pgfmathtruncatemacro{\oa}{\ax < 4.4 ? 0 : (\ay < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\ob}{\bx < 4.4 ? 0 : (\by < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\oc}{\cx < 4.4 ? 0 : (\cy < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\ot}{min(\oa, \ob, \oc)}
+        \ifcase\ot
+          \fill[c0!22] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \or
+          \fill[c1!30] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \or
+          \fill[c2!28] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \fi
+      }
+  % k = 0: 76 edges (stars cut by the patch)
+  \draw[black!18, line width=0.3pt]
+    (0.000,0.000) -- (0.500,0.866)
+    (0.000,0.000) -- (1.000,0.000)
+    (0.500,0.866) -- (1.000,1.732)
+    (0.500,0.866) -- (1.500,0.866)
+    (1.000,1.732) -- (1.500,2.598)
+    (1.000,1.732) -- (2.000,1.732)
+    (1.500,2.598) -- (2.000,3.464)
+    (1.500,2.598) -- (2.500,2.598)
+    (2.000,3.464) -- (2.500,4.330)
+    (2.000,3.464) -- (3.000,3.464)
+    (2.500,4.330) -- (3.500,4.330)
+    (1.000,0.000) -- (0.500,0.866)
+    (1.000,0.000) -- (1.500,0.866)
+    (1.000,0.000) -- (2.000,0.000)
+    (1.500,0.866) -- (1.000,1.732)
+    (2.000,1.732) -- (1.500,2.598)
+    (2.500,2.598) -- (2.000,3.464)
+    (3.000,3.464) -- (2.500,4.330)
+    (3.000,3.464) -- (3.500,4.330)
+    (3.500,4.330) -- (4.500,4.330)
+    (2.000,0.000) -- (1.500,0.866)
+    (2.000,0.000) -- (2.500,0.866)
+    (2.000,0.000) -- (3.000,0.000)
+    (4.000,3.464) -- (3.500,4.330)
+    (4.000,3.464) -- (4.500,4.330)
+    (4.500,4.330) -- (5.500,4.330)
+    (3.000,0.000) -- (2.500,0.866)
+    (3.000,0.000) -- (3.500,0.866)
+    (3.000,0.000) -- (4.000,0.000)
+    (5.000,3.464) -- (4.500,4.330)
+    (5.000,3.464) -- (5.500,4.330)
+    (5.500,4.330) -- (6.500,4.330)
+    (4.000,0.000) -- (3.500,0.866)
+    (4.000,0.000) -- (4.500,0.866)
+    (4.000,0.000) -- (5.000,0.000)
+    (6.000,3.464) -- (5.500,4.330)
+    (6.000,3.464) -- (6.500,4.330)
+    (6.500,4.330) -- (7.500,4.330)
+    (5.000,0.000) -- (4.500,0.866)
+    (5.000,0.000) -- (5.500,0.866)
+    (5.000,0.000) -- (6.000,0.000)
+    (7.000,3.464) -- (6.500,4.330)
+    (7.000,3.464) -- (7.500,4.330)
+    (7.500,4.330) -- (8.500,4.330)
+    (6.000,0.000) -- (5.500,0.866)
+    (6.000,0.000) -- (6.500,0.866)
+    (6.000,0.000) -- (7.000,0.000)
+    (8.000,3.464) -- (7.500,4.330)
+    (8.000,3.464) -- (8.500,4.330)
+    (8.500,4.330) -- (9.500,4.330)
+    (7.000,0.000) -- (6.500,0.866)
+    (7.000,0.000) -- (7.500,0.866)
+    (7.000,0.000) -- (8.000,0.000)
+    (9.000,3.464) -- (8.500,4.330)
+    (9.000,3.464) -- (9.500,4.330)
+    (9.500,4.330) -- (10.500,4.330)
+    (8.000,0.000) -- (7.500,0.866)
+    (8.000,0.000) -- (8.500,0.866)
+    (8.000,0.000) -- (9.000,0.000)
+    (8.500,0.866) -- (9.500,0.866)
+    (9.000,1.732) -- (10.000,1.732)
+    (9.500,2.598) -- (10.500,2.598)
+    (10.000,3.464) -- (9.500,4.330)
+    (10.000,3.464) -- (10.500,4.330)
+    (10.000,3.464) -- (11.000,3.464)
+    (10.500,4.330) -- (11.500,4.330)
+    (9.000,0.000) -- (8.500,0.866)
+    (9.000,0.000) -- (9.500,0.866)
+    (9.500,0.866) -- (9.000,1.732)
+    (9.500,0.866) -- (10.000,1.732)
+    (10.000,1.732) -- (9.500,2.598)
+    (10.000,1.732) -- (10.500,2.598)
+    (10.500,2.598) -- (10.000,3.464)
+    (10.500,2.598) -- (11.000,3.464)
+    (11.000,3.464) -- (10.500,4.330)
+    (11.000,3.464) -- (11.500,4.330);
+  % k = 1: 15 edges
+  \draw[black!55, line width=0.5pt]
+    (1.500,0.866) -- (2.000,1.732)
+    (1.500,0.866) -- (2.500,0.866)
+    (2.000,1.732) -- (2.500,2.598)
+    (2.000,1.732) -- (3.000,1.732)
+    (2.500,2.598) -- (3.000,3.464)
+    (2.500,0.866) -- (2.000,1.732)
+    (2.500,0.866) -- (3.000,1.732)
+    (3.000,1.732) -- (2.500,2.598)
+    (6.000,3.464) -- (7.000,3.464)
+    (5.500,0.866) -- (6.500,0.866)
+    (7.000,3.464) -- (8.000,3.464)
+    (6.500,0.866) -- (7.500,0.866)
+    (8.000,3.464) -- (9.000,3.464)
+    (7.500,0.866) -- (8.500,0.866)
+    (9.000,3.464) -- (10.000,3.464);
+  % k = 2: 42 edges
+  \draw[c4, line width=1.5pt]
+    (2.500,2.598) -- (3.500,2.598)
+    (3.000,3.464) -- (4.000,3.464)
+    (2.500,0.866) -- (3.500,0.866)
+    (3.000,1.732) -- (3.500,2.598)
+    (3.500,2.598) -- (3.000,3.464)
+    (3.500,2.598) -- (4.000,3.464)
+    (4.000,3.464) -- (5.000,3.464)
+    (3.500,0.866) -- (3.000,1.732)
+    (3.500,0.866) -- (4.500,0.866)
+    (5.000,3.464) -- (6.000,3.464)
+    (4.500,0.866) -- (5.500,0.866)
+    (5.500,2.598) -- (6.000,3.464)
+    (5.500,2.598) -- (6.500,2.598)
+    (5.500,0.866) -- (6.000,1.732)
+    (6.000,1.732) -- (5.500,2.598)
+    (6.000,1.732) -- (6.500,2.598)
+    (6.000,1.732) -- (7.000,1.732)
+    (6.500,2.598) -- (6.000,3.464)
+    (6.500,2.598) -- (7.000,3.464)
+    (6.500,2.598) -- (7.500,2.598)
+    (6.500,0.866) -- (6.000,1.732)
+    (6.500,0.866) -- (7.000,1.732)
+    (7.000,1.732) -- (6.500,2.598)
+    (7.000,1.732) -- (7.500,2.598)
+    (7.000,1.732) -- (8.000,1.732)
+    (7.500,2.598) -- (7.000,3.464)
+    (7.500,2.598) -- (8.000,3.464)
+    (7.500,2.598) -- (8.500,2.598)
+    (7.500,0.866) -- (7.000,1.732)
+    (7.500,0.866) -- (8.000,1.732)
+    (8.000,1.732) -- (7.500,2.598)
+    (8.000,1.732) -- (8.500,2.598)
+    (8.000,1.732) -- (9.000,1.732)
+    (8.500,2.598) -- (8.000,3.464)
+    (8.500,2.598) -- (9.000,3.464)
+    (8.500,2.598) -- (9.500,2.598)
+    (8.500,0.866) -- (8.000,1.732)
+    (8.500,0.866) -- (9.000,1.732)
+    (9.000,1.732) -- (8.500,2.598)
+    (9.000,1.732) -- (9.500,2.598)
+    (9.500,2.598) -- (9.000,3.464)
+    (9.500,2.598) -- (10.000,3.464);
+  % k = 3: 16 edges
+  \draw[c3, line width=2.6pt]
+    (3.000,1.732) -- (4.000,1.732)
+    (3.500,2.598) -- (4.500,2.598)
+    (3.500,0.866) -- (4.000,1.732)
+    (4.000,1.732) -- (3.500,2.598)
+    (4.000,1.732) -- (4.500,2.598)
+    (4.000,1.732) -- (5.000,1.732)
+    (4.500,2.598) -- (4.000,3.464)
+    (4.500,2.598) -- (5.000,3.464)
+    (4.500,2.598) -- (5.500,2.598)
+    (4.500,0.866) -- (4.000,1.732)
+    (4.500,0.866) -- (5.000,1.732)
+    (5.000,1.732) -- (4.500,2.598)
+    (5.000,1.732) -- (5.500,2.598)
+    (5.000,1.732) -- (6.000,1.732)
+    (5.500,2.598) -- (5.000,3.464)
+    (5.500,0.866) -- (5.000,1.732);
+  % the points, by owner
+  \foreach \j in {0,...,5}
+    \foreach \i in {0,...,9} {
+      \pgfmathsetmacro{\x}{\i + 0.5*\j}
+      \pgfmathsetmacro{\y}{0.866*\j}
+      \pgfmathtruncatemacro{\o}{\x < 4.4 ? 0 : (\y < 2.2 ? 1 : 2)}
+      \ifnum\o=0 \node[circle, fill=c0, inner sep=1.2pt] at (\x, \y) {};\fi
+      \ifnum\o=1 \node[circle, fill=c1, inner sep=1.2pt] at (\x, \y) {};\fi
+      \ifnum\o=2 \node[circle, fill=c2, inner sep=1.2pt] at (\x, \y) {};\fi
+    }
+  \draw[dotted, line width=1.0pt] (4.4, -0.3) -- (4.4, 4.7);
+  \draw[dotted, line width=1.0pt] (4.4, 2.2) -- (11.3, 2.2);
+  \node[font=\scriptsize, c0] at (0.6, 4.75) {process 0};
+  \node[font=\scriptsize, c1] at (10.0, -0.5) {process 1};
+  \node[font=\scriptsize, c2] at (10.6, 4.75) {process 2};
+  % the legend
+  \begin{scope}[xshift=12.2cm, yshift=3.3cm]
+    \draw[black!55, line width=0.5pt] (0,0) -- (0.7,0);
+    \node[anchor=west, font=\small] at (0.8,0) {$k = 1$: inside (15)};
+    \draw[c4, line width=1.5pt] (0,-0.6) -- (0.7,-0.6);
+    \node[anchor=west, font=\small] at (0.8,-0.6) {$k = 2$: a band (42)};
+    \draw[c3, line width=2.6pt] (0,-1.2) -- (0.7,-1.2);
+    \node[anchor=west, font=\small] at (0.8,-1.2) {$k = 3$: a junction
+      (16)};
+    \draw[black!18, line width=0.3pt] (0,-1.8) -- (0.7,-1.8);
+    \node[anchor=west, font=\small, align=left] at (0.8,-1.95) {stars cut by
+      the patch\\ (not classed)};
+  \end{scope}
+\end{tikzpicture}
+\caption{Every edge of the patch of figure~\ref{fig:touch} classed by
+  $k(e) = |P(e)|$, the owners of the points of $\St(a) \cup \St(b)$ and of
+  the midpoint (computed edge by edge from the owners of the points, the
+  triangles shaded by the min rule as before). The inside edges, collapsed
+  in phase I with no message, are those whose two stars are wholly one
+  process's; the bands follow the cuts two stars wide, the junction edges
+  gather where the three processes meet. On a patch this small the bands
+  are most of it; on a process's patch of $N/P$ edges they are
+  $O(\sqrt{N/P})$ of them.}
+\label{fig:classes}
 \end{figure}
 
 \begin{lemma}[inside collapses are independent]
@@ -1464,7 +1959,7 @@ so any process that holds $C(e)$ computes it alike.
 \begin{proof}
   A point has one owner; every point of $C(e)$ is $r$'s and every point
   of $C(e')$ is $s$'s. The collapse removes $R(e) \subseteq C(e)$ and adds
-  triangles on $x(e)$ and on points of $C(e)$, all $r$'s. A simplex of
+  triangles on $\mathbf{x}(e)$ and on points of $C(e)$, all $r$'s. A simplex of
   $C(e')$ has only $s$'s points, so it is neither removed nor added, and
   its faces and points keep their owners.
 \end{proof}
@@ -1483,18 +1978,18 @@ the leaves: enough for a step, not for a collapse at the cut.
 \begin{lemma}[the halo]
   \label{lem:halo}
   Let every edge be shorter than $\ell$ ($\tfrac43 L < h_{\min}$ after the
-  splits, (E)), and $|x(e) - \tfrac12 (x_a + x_b)| \le \tfrac12 \ell$. If
-  $\varrho(e) = r$, every point of $C(e)$, and $x(e)$, lie within $2\ell$
+  splits, (E)), and $|\mathbf{x}(e) - \tfrac12 (\mathbf{x}_a + \mathbf{x}_b)| \le \tfrac12 \ell$. If
+  $\varrho(e) = r$, every point of $C(e)$, and $\mathbf{x}(e)$, lie within $2\ell$
   of a leaf of $r$. So if $r$ holds every simplex whose box grown by
   $2\ell$ meets one of its leaves, $\mathcal{A}^{2\ell}_r$, it holds
   $C(e)$ whole, for every edge it owns.
 \end{lemma}
 \begin{proof}
-  By the min rule one end, say $a$, is $r$'s: $x_a$ is in a leaf of $r$.
+  By the min rule one end, say $a$, is $r$'s: $\mathbf{x}_a$ is in a leaf of $r$.
   A point of $C(e)$ is $a$, $b$, or a point of a triangle at $a$ or at
   $b$: at most one edge from $a$, or one edge from $b$ which is one edge
-  from $a$; so within $2\ell$ of $x_a$. $x(e)$ is within $\tfrac12 \ell +
-  \tfrac12 \ell$ of $x_a$.
+  from $a$; so within $2\ell$ of $\mathbf{x}_a$. $\mathbf{x}(e)$ is within $\tfrac12 \ell +
+  \tfrac12 \ell$ of $\mathbf{x}_a$.
 \end{proof}
 
 \begin{figure}[H]
@@ -1530,7 +2025,7 @@ the leaves: enough for a step, not for a collapse at the cut.
 \begin{definition}[the process graph and its colouring]
   \label{def:pgraph}
   $G$ has the processes as vertices and an edge $\{r, s\}$ wherever some
-  edge $e$ has $P(e) = \{r, s\}$. A \emph{proper edge colouring} $\chi :
+  edge $e$ has $P(e) = \{r, s\}$. A \emph{proper edge colouring} $\gamma :
   E(G) \to \{1, \ldots, C\}$ gives pairs that share a process different
   colours. The \emph{master} of a pair is its lower rank.
 \end{definition}
@@ -1547,7 +2042,7 @@ $\Delta P / 2$ edges): every process gathers it (one
 
 \begin{lemma}[pairs of one colour are independent]
   \label{lem:pairs}
-  If $\chi(\{r, s\}) = \chi(\{t, u\})$, the pairs are disjoint, and any
+  If $\gamma(\{r, s\}) = \gamma(\{t, u\})$, the pairs are disjoint, and any
   $e$, $e'$ with $P(e) \subseteq \{r, s\}$, $P(e') \subseteq \{t, u\}$
   have closed regions with no point in common.
 \end{lemma}
@@ -1874,6 +2369,8 @@ processes do not).
 \bibitem{parmmg} L.~Cirrottola, A.~Froehly, Parallel unstructured mesh
   adaptation using iterative remeshing and repartitioning, Inria Research
   Report RR-9307, 2019.
+\bibitem{splitmix} G.~L.~Steele, D.~Lea, C.~H.~Flood, Fast splittable
+  pseudorandom number generators, Proc.\ OOPSLA, 453--472, 2014.
 \bibitem{misragries} J.~Misra, D.~Gries, A constructive proof of
   Vizing's theorem, Inform.\ Process.\ Lett.\ 41 (3), 131--133, 1992.
 \end{thebibliography}

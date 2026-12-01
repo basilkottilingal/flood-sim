@@ -1079,6 +1079,7 @@ Assumptions, all checked by the code (\fn{-DEULERIAN\_LAGRANGIAN},
 \label{sec:part-owner}
 
 \begin{definition}[owners]
+  \label{def:owner}
   A point is owned as its leaf is: $\rho(v) = \rho(\mathrm{leaf}(x_v)) =
   \max\{ r : K_r \le \kappa(x_v) \}$, a search in $K$, no message. A
   simplex is owned by the smallest owner of its points:
@@ -1103,7 +1104,8 @@ Assumptions, all checked by the code (\fn{-DEULERIAN\_LAGRANGIAN},
 The rule needs no geometry and gives every process the same answer. Owning
 by the leaf of the centroid would make the cut zig-zag through the mesh;
 with the smallest owner every simplex across the cut goes to the lower
-rank, and the cut follows the points (figure~\ref{fig:part}). By (b) a
+rank, and the cut follows the points (figure~\ref{fig:part};
+section~\ref{sec:part-minrule} compares the two rules in detail). By (b) a
 process may own a triangle and not one of its edges: a quantity on edges
 (a flux) is computed by the edge's owner. A simplex changes owner whenever
 one of its points does, so owners are made again after every move.
@@ -1154,6 +1156,158 @@ in two passes over a level and one over the points.
   shorter than a cell, a leaf is 16 cells wide.}
 \label{fig:part}
 \end{figure}
+
+\subsubsection{The min rule against the centroid's leaf}
+\label{sec:part-minrule}
+
+The other natural rule owns a simplex by the leaf its centroid is in. The
+two are compared here property by property; the min rule wins every one
+the code depends on, the centroid's only the balance, by a margin that
+shrinks with the patch.
+
+\begin{definition}[the centroid rule]
+  \label{def:centroid-owner}
+  $\varrho_c(s) = \rho\big(\mathrm{leaf}(\mathrm{fl}(\bar x_s))\big)$,
+  $\bar x_s = \frac{1}{k+1} \sum_{v \in s} x_v$ for a $k$-simplex,
+  $\mathrm{fl}$ its value in floating point, summed in some order of the
+  points.
+\end{definition}
+
+Throughout, every process holds the points' positions bit for bit (S2
+sends them exact), every edge is shorter than $\ell$ ((A1)), and $\rho$ is
+the search $\max\{r : K_r \le \kappa(x)\}$ of definition~\ref{def:owner}
+(the definition above).
+
+\begin{proposition}[agreement]
+  \label{prop:agree}
+  (a) Every process computes the same $\varrho(s)$. (b) Two processes may
+  compute different $\varrho_c(s)$, unless both sum the points in one
+  canonical order.
+\end{proposition}
+\begin{proof}
+  (a) $\rho(v)$ is a function of $\kappa(x_v)$, an integer made from the
+  bits of $x_v$, and of $K$; both are the same everywhere. The minimum of
+  integers is exact. (b) Floating-point addition is not associative.
+  Along one axis, points at $0.1$, $0.2$, $0.3$ and a cut at $0.2$ (a
+  leaf face): $\mathrm{fl}((0.1 + 0.2) + 0.3) / 3 = 0.20000000000000004$,
+  in the upper leaf, but $\mathrm{fl}(0.1 + (0.2 + 0.3)) / 3 =
+  0.19999999999999998$, in the lower. A process that lists the points in
+  the other order (its local ids, its orientation) gives the simplex to
+  the other owner: owned twice, or not at all. Summed in the order of the
+  sorted global ids, every process computes the same bits.
+\end{proof}
+
+So the centroid rule is safe only with an invariant the min rule does not
+need; and a centroid that falls on a leaf face exactly is decided by that
+rounding, where a point on a face is decided by the key's floor, the same
+everywhere.
+
+\begin{proposition}[faces]
+  \label{prop:faces}
+  (a) For a face $f \subseteq s$, $\varrho(f) \ge \varrho(s)$. (b) No
+  inequality holds between $\varrho_c(f)$ and $\varrho_c(s)$.
+\end{proposition}
+\begin{proof}
+  (a) Proposition~\ref{prop:owner}(b). (b) A curve ($m = 1$) across a cut
+  between ranks 0 (left) and 1 (right): an edge $(a, b)$ with $a$ in a
+  leaf of 0, $b$ and the midpoint in leaves of 1 has $\varrho_c((a, b)) =
+  1 > \rho(a) = 0$; an edge $(b, c)$ with $c$ and the midpoint in leaves
+  of 0, $b$ in a leaf of 1, has $\varrho_c((b, c)) = 0 < \rho(b) = 1$. Both
+  occur on one curve that crosses the cut back and forth.
+\end{proof}
+
+With (a), a process that owns a triangle knows which process computes
+each of its edges' quantities (the edge's owner, $\ge$ its own), and the
+closures of section~\ref{sec:part-ghost} are well founded; with (b) no
+such relation can be used.
+
+\begin{proposition}[the curve's order]
+  \label{prop:run}
+  (a) $\varrho(s) = \rho(v^\star)$, $v^\star$ the point of $s$ of smallest
+  key. (b) Sorted by their smallest keys, the simplices a process owns are
+  one run. (c) Neither holds for $\varrho_c$ in general.
+\end{proposition}
+\begin{proof}
+  (a) $\rho$ is the search $\max\{r : K_r \le \kappa\}$, which does not
+  decrease as $\kappa$ grows; so the smallest key has the smallest owner.
+  (b) By (a), $s \in \mathcal{O}_r$ exactly when $\kappa(x_{v^\star}) \in
+  [K_r, K_{r+1})$, an interval of the sort's key. (c) The centroid's key is
+  that of another point of space, with no order relation to its points'
+  keys (the Morton curve is not monotone in space): two simplices may have
+  smallest keys in one order and centroids in the other process's
+  intervals, interleaving their owners along the sort.
+\end{proof}
+
+(b) is what \fn{compact\_owned} uses: owned first in one scatter of a
+counting sort, with no keys.
+
+\begin{proposition}[locality]
+  \label{prop:locality-owner}
+  Let $s$ be a $k$-simplex, its edges shorter than $\ell$. (a) Under the
+  min rule its owner holds a point of $s$ in its leaves, and every point
+  of $s$ is within $\ell$ of them. (b) Under the centroid rule its owner's
+  leaf holds $\bar x_s$, and every point is within $\frac{k}{k+1}\ell <
+  \ell$ of it; but the owner may hold no point of $s$.
+\end{proposition}
+\begin{proof}
+  (a) Proposition~\ref{prop:owner}(a); any two points are joined by an
+  edge, shorter than $\ell$. (b) $x_v - \bar x_s = \frac{1}{k+1}
+  \sum_{u \in s} (x_v - x_u)$, $k$ terms of length below $\ell$. A corner
+  of a leaf can reach into a triangle without holding any of its points,
+  and hold its centroid.
+\end{proof}
+
+So both need a held set reaching about $\ell$ beyond the owned leaves;
+the min rule's owner always has a point of the simplex, so its star, at
+hand.
+
+\begin{proposition}[balance]
+  \label{prop:balance}
+  Call a simplex \emph{straddling} if its points have more than one owner.
+  Under the min rule every straddling simplex goes to the least of its
+  points' owners, so process $r$ owns, besides the simplices all of whose
+  points are its own, every straddling simplex whose least owner is $r$.
+  For a surface patch of $N / P$ triangles of size about $\ell$, the
+  straddling ones are $O(\sqrt{N / P})$, and the surplus of the lower rank
+  of a pair a fraction $O(1 / \sqrt{N / P})$ of its load.
+\end{proposition}
+\begin{proof}
+  The first part is the definition. A patch of $N / P$ triangles of size
+  $\ell$ has diameter about $\ell \sqrt{N/P}$; a straddling triangle lies
+  within $\ell$ of the cut, so they are about its length over $\ell$,
+  $O(\sqrt{N / P})$.
+\end{proof}
+
+Under the centroid rule a straddling simplex goes to the side its
+centroid is on: no rank is favoured, so no systematic surplus (a
+statement about the geometry's symmetry, not a bound). This is the one
+property where the centroid wins; at $10^4$ triangles a process, by about
+one per cent, less as the patches grow.
+
+\textbf{The line between owners.} Under the min rule $\mathcal{O}_r$ is the
+set of simplices with a point of $r$ and none of a lower rank, so the
+straddling band all lies on the lower rank's side and the line between
+owners follows the higher rank's points (figure~\ref{fig:part}). Under the
+centroid rule the band's simplices go to either side as their centroids
+fall, so the line weaves through the band, crossing it back and forth.
+
+\begin{center}
+\begin{tabular}{p{0.32\linewidth}p{0.29\linewidth}p{0.29\linewidth}}
+  \toprule
+  & $\varrho = \min \rho$ & $\varrho_c$, the centroid's leaf \\
+  \midrule
+  processes agree & yes: integer keys & only if summed in one order \\
+  a face's owner $\ge$ its coface's & yes & no relation \\
+  owned simplices one run of the curve & yes & no \\
+  locality & a point in its leaves, all within $\ell$ & all within
+    $\tfrac{k}{k+1}\ell$; maybe no point \\
+  balance & lower ranks $+O(1/\sqrt{N/P})$ & unbiased \\
+  the line between owners & along the higher rank's points & weaving
+    through the band \\
+  a tie on a leaf face & the key's floor, exact & the rounding \\
+  \bottomrule
+\end{tabular}
+\end{center}
 
 \subsection{Held sets}
 \label{sec:part-ghost}
@@ -1247,6 +1401,96 @@ near $s$ (proposition~\ref{prop:local}). It also knows $n_f =
 whose facet $f$ has fewer than $n_f$ cofaces held is cut by the partition,
 and is marked so (as halves on the box are, \fn{hm\_half\_on\_domain}); a
 true boundary has $n_f = 1$.
+
+\begin{lemma}[band, open]
+  \label{lem:band-open}
+  For $q \in \mathcal{L}$ let $U(q) = \{ y : \mathrm{dist}_\infty(y,
+  \Omega(q)) < w(q)/2 \}$. Every leaf $q'$ with $\Omega(q') \cap U(q) \ne
+  \emptyset$ is in $\mathcal{N}_L(q)$; so is $\mathrm{leaf}(x)$ for every
+  $x \in U(q)$.
+\end{lemma}
+\begin{proof}
+  Let $y \in \Omega(q') \cap U(q)$. $U(q)$ is open, so a small ball about
+  $y$ lies in $U(q)$, and it meets the interior of $\Omega(q')$ (a closed
+  box holding $y$). An interior point $z$ of $\Omega(q')$ in $U(q)$ lies in
+  $\Omega(q'')$ for some $q'' \in \mathcal{N}_L(q)$
+  (lemma~\ref{lem:band}); leaves have disjoint interiors, so $q'' = q'$.
+  The second part: $x \in \Omega(\mathrm{leaf}(x))$.
+\end{proof}
+
+Lemma~\ref{lem:band} puts a point in \emph{some} leaf touching $q$; this
+form says that \emph{every} leaf reaching into the band touches $q$, the
+leaf a key gives included (a point on a face shared by two leaves goes to
+the upper one). It is what a test ``some leaf of $r$ meets this box'' needs.
+
+\begin{definition}[the region of a simplex]
+  \label{def:region-simplex}
+  For $s \in \mathcal{M}$, $\mathcal{R}(s) = \bigcup_{v \in s}
+  \mathrm{St}(v)$: the simplices that share a point with $s$, the union of
+  the stars of its points. $|\mathcal{R}(s)| = \bigcup_{t \in
+  \mathcal{R}(s)} \mathrm{conv}\{ x_w : w \in t \}$ is the part of space it
+  covers. $\Omega_r = \bigcup_{q \in \mathcal{L}_r} \Omega(q)$ is the
+  domain of process $r$.
+\end{definition}
+
+An operation on an edge $e = (a, b)$ reads and writes inside
+$\mathcal{R}(e)$: a split $\mathrm{St}(e)$, a flip the two triangles on
+$e$, a collapse $\mathrm{St}(a) \cup \mathrm{St}(b) = \mathcal{R}(e)$; the
+region $R(o)$ of definition~\ref{def:region} is a part of it. Smoothing a
+point $v$ reads and moves $\mathrm{St}(v) = \mathcal{R}(v)$.
+
+\begin{proposition}[the region of an owned simplex]
+  \label{prop:region}
+  Let $\varrho(s) = me$, $p \in s$ a point with $\rho(p) = me$
+  (proposition~\ref{prop:owner}a) and $q = \mathrm{leaf}(x_p) \in
+  \mathcal{L}_{me}$. For every $y \in |\mathcal{R}(s)|$:
+  \begin{enumerate}[label=(\alph*)]
+    \item under (A1), $|y - x_p|_2 < 2 h_{\min}$, so
+      $\mathrm{dist}_\infty(y, \Omega_{me}) \le \mathrm{dist}_\infty(y,
+      \Omega(q)) < 2 h_{\min} \le 2 h(q)$: $\mathcal{R}(s)$ lies in
+      $\Omega_{me}$ or within two ghost cells of it, in the block of $q$
+      and its two ghost layers (libb-amr's \fn{GHOSTS} $= 2$);
+    \item under (A1$'$), $|y - x_p|_\infty < 6\,h(q)$: two stretched edges
+      of at most two cells each, the second at most a level coarser;
+    \item in either case $y \in U(q)$: every point of $\mathcal{R}(s)$
+      lies in a leaf of $\mathcal{N}_L(q)$, and the owners of the points
+      and of the simplices of $\mathcal{R}(s)$ are $me$ and its peers
+      $Q_{me}$.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  $y$ is in the hull of some $t \in \mathrm{St}(u)$, $u \in s$. For a
+  point $w$ of $t$, $u$ and $w$ are points of $t$ and $p$ and $u$ points
+  of $s$, so each pair is an edge or one point. (a) By (A1), $|x_w -
+  x_u|_2 < h_{\min}$ and $|x_u - x_p|_2 < h_{\min}$, so $|x_w - x_p|_2 <
+  2 h_{\min}$; the ball is convex, so the hull of $t$ is in it, $y$ too;
+  $|\cdot|_\infty \le |\cdot|_2$ and $h_{\min} \le h(q)$. A ghost layer
+  of $q$'s block is the cells of size $h(q)$ within $2 h(q)$ of
+  $\Omega(q)$. (b) By (A1$'$) and lemma~\ref{lem:span}, $|x_u -
+  x_p|_\infty < 2 \min(h(u), h(p)) \le 2 h(q)$, $h(u) \le 2 h(q)$, and
+  $|x_w - x_u|_\infty < 2 h(u) \le 4 h(q)$; the $\infty$-ball is convex.
+  (c) $2 h(q) \le 6 h(q) < w(q)/2$ as $m \ge 16$ (A3), so $y \in U(q)$,
+  and the leaf of every point of $\mathcal{R}(s)$ is in $\mathcal{N}_L(q)$
+  (lemma~\ref{lem:band-open}); those leaves are in $T_{me} \cup H_{me}$
+  (proof of proposition~\ref{prop:local}), owned by $me$ or a peer. A
+  simplex's owner is one of its points' (definition~\ref{def:owner}).
+\end{proof}
+
+So the owner of a simplex finds everything around it, the stars of all
+its points, within its own leaves and the one layer of leaves about them; at the start of a step, within the two ghost cells libb-amr keeps
+around each own block. The bound is in the cells of the owned leaf $q$:
+where the next leaf is coarser, (b)'s second edge may be twice as long.
+
+\textbf{Held is not whole.} $\mathcal{R}(s)$ need not be in
+$\mathcal{M}_{me}$. Proposition~\ref{prop:star} gives the owner the star
+of each point \emph{it owns}, not the stars of $s$'s other points: with
+uniform cells $h$, a cut at $x = 0$, $p$ at $0^-$ owned by $me$, $u$ at
+$0.9 h$ owned by $r > me$ and $t \in \mathrm{St}(u)$ with its points in
+$[0.9 h, 1.8 h]$, $B_\varepsilon(t) = [0.4 h, 2.3 h]$ meets no leaf of
+$me$, and $t \notin \mathcal{A}_{me}$. The missing simplices are owned by
+peers (c), so the owner of $s$ can fetch them from its peers, or wait, as
+algorithm~\ref{alg:part-remesh} does for a collapse whose stars are not
+held whole.
 
 \begin{proposition}[migration is a change of flag]
   \label{prop:migrate}
@@ -2053,6 +2297,81 @@ leaves and an owner test, both local.
     candidate, and stays short. Allowed: the lower end of (E) is a
     target.
 \end{itemize}
+
+\begin{proposition}[remeshing talks to peers only]
+  \label{prop:remesh-peers}
+  Let $o$ be an operation decided by $me = \varrho(e)$: a split of $e$
+  under (A1$'$) (the splits run first, on the mesh just moved), or a
+  collapse or a flip of $e$, or a smoothing of a point $v$ with $\rho(v)
+  = me$ ($s = v$ below), under (A1) (after the splits: every edge within
+  $\tfrac43 L < h_{\min}$). Assume a new or moved point lies on $e$ or in
+  the hull of $\mathcal{R}(e)$ (a midpoint, a smoothed point;
+  \fn{hm\_collapse\_point} when its point is there). Then:
+  \begin{enumerate}[label=(\alph*)]
+    \item every simplex $o$ removes, adds or changes is owned, before and
+      after, by $me$ or a peer;
+    \item every process that holds such a simplex, before or after, is
+      $me$ or a peer;
+    \item every operation $o'$ that conflicts with $o$ is decided by $me$
+      or a peer.
+  \end{enumerate}
+  So messages A and B of algorithm~\ref{alg:part-remesh} go only to
+  peers, point to point, sizes first, through libb-amr's plan
+  ($Q_{me}$): no \fn{MPI\_Alltoall}. The one collective is the
+  \textsc{Allreduce} that ends the rounds.
+\end{proposition}
+\begin{proof}
+  Let $p \in e$ with $\rho(p) = me$, $q = \mathrm{leaf}(x_p)$. Every
+  simplex $o$ touches is in $\mathcal{R}(e)$ or new; a new one has points
+  of $\mathcal{R}(e)$ and the new point, so all its points are within the
+  bounds of proposition~\ref{prop:region}: $< 2 h_{\min}$ (2-norm) under
+  (A1), $< 6 h(q)$ ($\infty$-norm) under (A1$'$); for a split, whose
+  simplices all contain $e$, $< 2 h(q)$.
+
+  (a) Proposition~\ref{prop:region}(c), for the new simplices too: their
+  points are in $U(q)$.
+
+  (b) $r$ holds $t$ if $t \subseteq t' \in \mathcal{A}_r$. If $t$
+  contains a point of $e$, so does $t'$, and $t' \in \mathcal{R}(e)$; for
+  a face of $\mathcal{R}(e)$ on its rim, $o$ changes nothing $r$ keeps
+  (proposition~\ref{prop:noref}: the coface counts outside the region
+  stay). So let $t' \in \mathcal{R}(e)$ or new, $t' \in \mathcal{A}_r$:
+  either $r = \varrho(t')$, $me$ or a peer by (a), or $B_\varepsilon(t')$
+  meets a leaf of $r$. The points of $t'$ are in leaves touching $q$, at
+  most a level coarser (A3), so $\varepsilon(t') \le h(q)$, and every $y
+  \in B_\varepsilon(t')$ has $|y - x_p|_\infty < 2 h(q) + h(q)$ (split),
+  $< 2 h_{\min} + h(q) \le 3 h(q)$ (A1), or $< 6 h(q) + h(q) = 7 h(q)$
+  (any operation under (A1$'$)); all $< w(q)/2 = 8 h(q)$. So
+  $B_\varepsilon(t') \subset U(q)$, and the leaf of $r$ it meets is in
+  $\mathcal{N}_L(q)$ (lemma~\ref{lem:band-open}): $r$ is $me$ or a peer.
+
+  (c) $o'$ on $e' = (a', b')$ shares a simplex $t$ with $o$. For two
+  splits, $t$ is a triangle with both $e$ and $e'$ for sides, so $a'$ and
+  $b'$ are points of $t$, which has $p$: $|x_{a'} - x_p|_\infty < 2 h(q)$
+  ((A1$'$)), and the same for $b'$. Otherwise (A1) holds, $t \in
+  \mathcal{R}(e')$ has a point $u'$ of $e'$, and $t \in \mathcal{R}(e)$ a
+  point $u$ of $e$: the path $p, u, u', a'$ (each step an edge or one
+  point) gives $|x_{a'} - x_p|_2 < 3 h_{\min} \le 3 h(q)$, and the same
+  for $b'$. Both $< w(q)/2$: $a'$ and $b'$ are in leaves of
+  $\mathcal{N}_L(q)$, and $\varrho(e') = \min(\rho(a'), \rho(b'))$ is
+  $me$ or a peer.
+\end{proof}
+
+Why the order of the phases matters: under (A1$'$) the path of (c) for
+two collapses is three stretched edges, up to $2 + 4 + 8 = 14\,h(q)$ across
+two level jumps, more than the layer of leaves; a competitor could then be
+decided two leaves away. Splitting first, to the end, restores (A1)
+before any collapse, and with it the bound of $3 h_{\min}$. Splits
+conflict only through a triangle they both lie in, within one edge.
+
+\textbf{What else to change, later.} By proposition~\ref{prop:local} the
+same holds for every exchange of a step: the points a process holds are
+owned by its peers. Two places still size their messages with
+\fn{MPI\_Alltoall}: the request of \fn{hm\_output} (\fn{hmesh-output.c})
+for the file indices of the points of its owned simplices that it does not
+own, which are its peers' (proposition~\ref{prop:local}); and the fallback
+of \fn{hm\_part\_tree\_changed} when no partition was kept. Both can go
+to the peers, point to point, as the rounds do.
 
 \subsection{Volume fractions from scratch}
 
