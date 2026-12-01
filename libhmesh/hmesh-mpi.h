@@ -117,6 +117,11 @@
   .. after an adaptation its new leaves hold what libb-amr's prolongation
   .. or restriction gave them, until the next step.
   ..
+  .. Stage 4, files. A mesh with a partition (hm_part_new () sets
+  .. M->part) is written and read by hm_output () and hm_restart ()
+  .. (hmesh-output.h), then collective: the same bytes on any number of
+  .. processes, each process reading only its runs of the file.
+  ..
   .. Every message carries simplices as entries: the level, the global ids
   .. in the sender's orientation, a point's position, n_f below the top,
   .. the fields; the receiver inserts them a level at a time, faces

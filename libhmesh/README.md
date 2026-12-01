@@ -146,6 +146,8 @@ top simplices alone.
 | `hm_sort_keys (key, id, n, lo, hi, scratch)` | keys by bits `lo ... hi - 1`, ids along, stable; scratch of `hm_sort_scratch (n)` bytes, nothing allocated |
 | `hm_simplex_keys (M, k, pkey, key, id)` | every k-simplex in use with the smallest of its points' keys, the key that orders it along the curve |
 | `hm_tree_compact_order (M, order, remap)` | `hm_compact_order ()` with the tree's cache kept up to date (the new ids put in it) |
+| `hm_output (M, name, fields, n)` | the mesh and the fields `fields[0 ... n - 1]` to a `.hmesh` file, in Morton order in its box (`hmesh-output.h`); 0 or -1 (no box among the refusals). Collective if `M` has a partition (`hm_part_new ()`): the same bytes on any number of processes |
+| `hm_restart (M, path)` | `M` made again from a `.hmesh` file, its fields filled by name; the number filled, or -1 with `M` as it was. Collective if `M` has a partition: each process reads only its runs, found by binary searches |
 
 The library and the program must agree on `D`: a program built with
 another dimension does not link (`hmesh_dimension_is_D`).
@@ -893,6 +895,193 @@ Bugs made on purpose, each caught (checks failed in 1D, 2D, 3D):
 | turning: the interior angle | 1 | 3 | 3 |
 | a curve point's second neighbour lost | crash | crash | crash |
 
+## Output and restart: the .hmesh file (hmesh-output.h)
+
+The manifold's companion of libb-amr's `.bamr` (`tree-output.h`): the mesh
+and chosen fields to a file, exactly, and back. A program that restarts
+calls `tree_restart ()`, then `hm_restart ()`. These two are the whole
+API: a mesh with a partition is written and read by them too.
+
+```c
+int fl[2] = { depth, flux };
+hm_output (hmesh, "step-120", fl, 2);          /* step-120.hmesh */
+...
+manifold (2);                                  /* as ever */
+int depth = hm_scalar_new (hmesh, 2, "h"), flux = hm_scalar_new (hmesh, 1, "q");
+hm_restart (hmesh, "step-120.hmesh");          /* 2: both filled */
+```
+
+**The file.** Little-endian: a header of 104 bytes (`"HMESHMAN"`,
+version, byte order, D, m, the number of fields, a box flag (always 1), `N_0 ... N_3`,
+the box's origin and size, a codec field, 0), each field's level,
+components, element size, a real flag and its name, then arrays each from
+a multiple of 8: the points' x, y, z (doubles), each level's simplices as
+their points' indices in their own orientation (`u32`), each field's
+components. The layout, offset by offset, is in `hmesh-output.h`;
+`tools/hmesh.py` reads it with the standard library (`--verify` checks the
+size, the order, the indices, the facets, the box).
+
+**The order.** The file's order is the mesh's, not its ids':
+
+| | sorted by |
+|---|---|
+| points | the Morton key in the mesh's box (`hm_morton_key ()`: 52, 32, 21 bits an axis in 1, 2, 3D), by `hm_sort_keys ()` (LSD radix, 11 bits a pass); one key (one finest cell): by position, then id (global id under MPI) |
+| each level | the tuple of its simplices' points' file indices, sorted ascending: a radix on 64-bit words of two indices, the less significant word first; each simplex written in its own orientation |
+
+libb-amr's keys are the same keys with the low `20 - b` bits of each axis
+dropped (`BAMR_MAX_DEPTH` is 20), and the partition's first keys are
+leaves' keys: a process's points are one run of the file. A simplex's
+lowest point comes first in its tuple, and its owner is that point's (the
+min rule): a process's simplices of a level are one run too. Both runs are
+found by binary searches, without reading the rest.
+
+A restart gives the file's ids (0 ... N_k - 1 in that order), so writing a
+restarted mesh gives the same bytes.
+
+**Orientation.** Every level is written, not only the top one, each simplex
+in its own orientation: a restart adds the levels lowest first, so a face
+keeps its orientation even where it is not the one its first coface would
+induce, and a flux on an edge keeps its sign. Not written: the order of
+the twin cycles (made again by the additions; at a junction or below the
+top level it may differ), the edges' bound, global ids, the time and the
+step.
+
+**A box is required.** The keys are in the mesh's box (`hm_set_domain ()`,
+`hm_clip ()`, or the tree's after `hm_tree_bind ()`): `hm_output ()`
+refuses a mesh without one, and a restart a file without one.
+
+**Restart.** The whole file is read and checked before `M` changes:
+header, D, m, the exact size, a box, points inside it and in the order
+above, each level strictly in the order above (so no simplex twice), each
+simplex's points in range and distinct, every facet in the level below (a
+binary search in that level, sorted already), each of `M`'s fields named in
+the file of the same level, components and element size, or both real
+(`HmReal`: then converted between float and double). A check that fails
+returns -1 with `M` untouched (its generation too). Then `M` is emptied
+and made again by `hm_vertex_add ()` and `hm_add ()`, with
+`-DEULERIAN_LAGRANGIAN` the edges not checked (the file's, as written:
+`hm_long_edges ()` counts them), the checks on again after. `M`'s fields
+not in the file are zero; fields of the file `M` lacks are left.
+
+**MPI.** A mesh with a partition (`hm_part_new (M)` sets `M->part`, and
+`hm_part_free ()` clears it) makes both calls collective; without one,
+neither is (a mesh whole on one process). Everything is in
+`hmesh-output.c`; it reads the partition's state through a private header,
+`hmesh-mpi-impl.h` (`struct HmPart`, `hm_part_hash_build ()`), not an API.
+
+- `hm_output ()` writes the same bytes as from one process of the whole
+  mesh, whatever the number of processes.
+  Each process sorts the points it owns (checked against its key range:
+  owners out of date are refused), places them by `MPI_Exscan`, asks the
+  owners of its simplices' other points for their file indices (by global
+  id, one exchange), sorts the simplices it owns, places them, and writes
+  its runs by MPI-IO; the first process writes the header. On a tree not
+  partitioned yet, the first process writes everything.
+- `hm_restart ()`, on any number of processes (the program makes the tree,
+  `tree_restart ()`, binds the manifold, makes its partition, then calls
+  it):
+  each process merges its leaves (its own and the layer about them) into
+  runs of keys, finds each run's first and last point by binary searches
+  in the file (a probe reads one point and takes its key), reads them,
+  then for each level the simplices whose lowest point is in a run (two
+  binary searches a run), kept if all their points were read, and their
+  fields. What it read is checked as above on every process before `M`
+  changes. Then `M` is made from it, the global ids are the file's
+  indices (the first process's counter goes on from `N_0`), and
+  `hm_part_distribute ()` sets the owners, the cofaces, the held set and
+  the order. The read set holds every held simplex with its cofaces
+  because edges are shorter than the cells and the layer is a leaf (at
+  least 16 cells) deep.
+
+Measured (3D test sphere, a depth-2 tree, 88778 points, 4 processes):
+each process read 67-76 % of the points, in 6 or 7 runs (one process:
+100 %, one run). The layer of whole leaves is most of a tree this shallow;
+see Next.
+
+**Tested, one process** (`test_output.c`, 1-3D, double, float,
+`-DEULERIAN_LAGRANGIAN`, ASan and UBSan): for every m from 0 to D, meshes
+made with and without a box (`hm_output ()` refuses a mesh without one;
+the test then gives it its box), with and without holes (junk simplices added and
+removed between), with faces of their own orientation and faces of none,
+points at the same position, three points of one finest cell added out
+of their order by position, and the empty mesh; the test asserts its own
+premises (holes at the levels, faces whose use has sign -1). Fields: an
+`HmReal` scalar on points, a vector on the top level, pairs of `int32` on
+edges, 3-byte elements on points, a field not written.
+
+| Check | How |
+|---|---|
+| the writer | the test's own order (a Morton key bit by bit, `qsort` of the points and of the sorted tuples) and its own reader: header, layout, padding zero, every point, every simplex's points in order, every field's bytes |
+| the restart | into a mesh holding another mesh and its fields in another order: counts, dense ids, positions bit for bit, each simplex's points in order, each half's facet id and sign, the fields byte for byte, a field not in the file zero, `hm_check ()` |
+| written again | the same bytes |
+| the other precision | the file rewritten by the test with real fields of 8 bytes as 4 (or 4 as 8), restarted: each value `(HmReal) (float) x` (double) or `x` (float) |
+| refusals | 22 corruptions (magic, version, byte order, D, m, codec, a byte short, 8 long, `N_0`, box flag of 2, of 0, a point past the box keeping the order, a point out of range and a facet missing keeping the order, a point repeated, a simplex twice, a field's level, a real of 3 bytes, two names alike, points out of order, two points of one key out of order, simplices out of order): -1, the generation the same, the mesh written again the same bytes; a field of another shape, level, size; a manifold of another m |
+| `hm_output` refusals | no box, `n < 0`, no list, no mesh, no name, a field twice, a field unnamed, named `""`, two named alike, freed, out of range; a directory not there; `.hmesh` added, an extension kept |
+| long edges | a restart into a mesh with cells of `1e-3`: not refused, every edge counted by `hm_long_edges ()`, `hm_add ()` refusing a long edge after |
+
+Checks: 3353 (1D), 7887 (2D), 51687 (3D) in double. With
+`-DEULERIAN_LAGRANGIAN`, `hmesh-output.c` holds the partitioned paths: that
+run links the tree and `hmesh-mpi.c`, with libb-amr's warning flags.
+
+Deliberate bugs in `hmesh-output.c`, one line each, each caught (checks
+failed; 2D and 3D double, 2D float, 2D `-DEULERIAN_LAGRANGIAN`):
+
+| Bug | 2D | 3D | 2D float | 2D EL |
+|---|---|---|---|---|
+| points not sorted | 2470 | 17541 | 2470 | 2470 |
+| ties not by position | 172 | 230 | 172 | 172 |
+| simplices: one radix word | 50 | 3637 | 50 | 50 |
+| read: key order unchecked | 36 | 48 | 36 | 36 |
+| read: position order unchecked | 36 | 48 | 36 | 36 |
+| read: simplex order unchecked | 32 | 48 | 32 | 32 |
+| read: no facet check | 12 | 24 | 12 | 12 |
+| read: no repeated point check | 8 | 8 | 8 | 8 |
+| read: no range check | 8 | 8 | 8 | 8 |
+| read: no box check | 24 | 32 | 24 | 24 |
+| write: fields unpadded | 16 | 24 | 16 | 16 |
+| write: fields not in order | 3462 | 15756 | 3462 | 3462 |
+| conversion branches swapped | ASan | ASan | 678 | ASan |
+| components not compared | 12 | 16 | 12 | 12 |
+| size not exact | 24 | 32 | 24 | 24 |
+| edges checked in a restart | 0 | 0 | 0 | 16 |
+| ids not reset | 14 | 22 | 14 | 14 |
+| write: a mesh without a box | 6 | 8 | 6 | 6 |
+| read: a file without a box | 24 | 32 | 24 | 24 |
+| the top level alone added | 8 | 16 | 8 | 12 |
+
+The edge check exists only with `-DEULERIAN_LAGRANGIAN`, where it is
+caught; "ASan": the swapped conversion reads past its buffer.
+
+**Tested, MPI** (`test_part_output.c`, 2D and 3D on 1 to 4 processes of
+libb-amr's forked stand-in, ASan and UBSan): a circle or a sphere with a
+scalar on points, a vector on the top level and `int32` pairs on edges,
+each a function of positions.
+
+| Check | How |
+|---|---|
+| replicated | `hm_output ()` with a partition, the tree not partitioned yet: the bytes of `hm_output ()` of the whole mesh on one process |
+| distributed | after `hm_part_distribute ()`: the same bytes |
+| after steps | 8 (2D) or 3 (3D) steps of `hm_part_advect ()`, points changing hands: the bytes of one process's run (and, on one process, of `hm_output ()`) |
+| restart | into a new mesh (other field order, one more field): the held set as sorted records (positions of each simplex's points in its order, owner, cofaces, fields' bytes), the owned counts, `hm_check ()`; written again: the same bytes |
+| a step after | both meshes stepped: the held sets the same, `c` to `1e-13` (`hm_part_advect ()` sums cut cells in id order, which the file does not hold) |
+| across processes | the file of one process restarted on 2, 3, 4: the held set of the run's own file |
+| refusals | another box, point indices out of range along the top level, a file cut short: -1 on every process, the mesh's generation and counts the same; a partition's field written; owners out of date (a point moved into another process's keys) |
+
+Deliberate bugs in the partitioned paths of `hmesh-output.c`, each caught
+on 3 processes (checks failed; on one process most cannot show):
+
+| Bug | 2D, 1 | 2D, 3 | 3D, 1 | 3D, 3 |
+|---|---|---|---|---|
+| restart: key shift one bit more | 16 | 57 | 0 | 51 |
+| write: owners not checked | 0 | 3 | 0 | 3 |
+| write: a ghost point one place off | 0 | 36 | 0 | 96 |
+| write: every run at 0 | 0 | 62 | 0 | 96 |
+| restart: a run one key short | 0 | 4 | 0 | 4 |
+| restart: no range check | 2 | 6 | 2 | 6 |
+| restart: gids local | 0 | 24 | 0 | 30 |
+| restart: not distributed | 6 | 41 | 10 | 63 |
+| restart: the layer not read | 0 | 36 | 0 | 53 |
+
 ## Tests
 
 ```sh
@@ -977,6 +1166,16 @@ else in memory.
 
 ## Next
 
+- **A restart's reads.** `hm_restart ()` of a partitioned mesh reads the points of whole
+  leaves of the layer about a process's own; a few cells would do (edges
+  are shorter than the cells). Runs of keys of the layer leaves' children
+  next to the own leaves, to the depth of a few cells, would cut what is
+  read on shallow trees. A key array in the file would make each probe of
+  the binary searches one read of 8 bytes, not D.
+- **New points' global ids after a restart.** The first process's
+  counter goes on from `N_0`; no partitioned code makes points yet, so
+  this is untested.
+- **Compression** (the codec field, as in `.bamr`).
 - **Advection's cost (S1 and S6, 87% of a step).** Measured by part (3D,
   one process): `grid_bin ()` twice 32% (all 8 corners of each element's
   box located, though 96% of the elements lie in one leaf), the cut cells'

@@ -14,6 +14,8 @@
 #include "block-ghosts.h"
 #include "hmesh-mpi.h"
 #include "hmesh-vof.h"
+#include "hmesh-morton.h"
+#include "hmesh-mpi-impl.h"
 #ifdef _MPI
 #include <mpi.h>
 #endif
@@ -22,22 +24,6 @@
 
 #define D HM_DIMENSION
 
-struct HmPart {
-  Hmesh  * M;
-  int      rank, npe;
-  int      gid;                    /* field: level 0, uint64_t */
-  int      owner[HM_LEVELS];       /* fields: int32_t a simplex */
-  int      nf[HM_LEVELS];          /* fields, k < m: uint32_t */
-  uint32_t nowned[HM_LEVELS];
-  uint64_t counter;                /* the next point made here */
-  uint64_t * K;                    /* the partition's first keys at the
-                                      last refresh: a change of them is a
-                                      repartition */
-  /* global id -> local id: open addressing, UINT64_MAX empty */
-  uint64_t * hkey;
-  uint32_t * hval;
-  uint32_t   hcap;
-};
 
 static void save_K (HmPart * P);
 
@@ -205,7 +191,7 @@ static uint32_t hslot (const HmPart * P, uint64_t g)
   return (uint32_t) ((g * 0x9E3779B97F4A7C15ull) >> 32) & (P->hcap - 1);
 }
 
-static void hash_build (HmPart * P)
+void hm_part_hash_build (HmPart * P)
 {
   Hmesh * M = P->M;
   uint32_t n = hm_count (M, 0);
@@ -311,7 +297,8 @@ HmPart * hm_part_new (Hmesh * M)
   P->counter = P->rank == 0 ? hm_end (M, 0) : 0;
   for (int k = 0; k <= M->dim; k++)
     P->nowned[k] = hm_end (M, k);
-  hash_build (P);
+  hm_part_hash_build (P);
+  M->part = P;
   return P;
 }
 
@@ -320,6 +307,8 @@ void hm_part_free (HmPart * P)
   if (!P)
     return;
   Hmesh * M = P->M;
+  if (M->part == P)
+    M->part = NULL;
   for (int k = 0; k <= M->dim; k++) {
     hm_field_free (M, P->owner[k]);
     if (P->nf[k] >= 0)
@@ -550,7 +539,7 @@ static int compact_owned (HmPart * P)
     bad++;
   for (int k = 0; k <= m; k++)
     free (order[k]);
-  hash_build (P);
+  hm_part_hash_build (P);
   return bad;
 }
 
@@ -799,7 +788,7 @@ static int insert_entries (HmPart * P, int nb, Buf * recv, Ids * seen)
             }
             gids (P)[s] = g[0];
             if (2 * (hm_count (M, 0) + 1) > P->hcap)
-              hash_build (P);
+              hm_part_hash_build (P);
             else {
               uint32_t h = hslot (P, g[0]);
               while (P->hkey[h] != UINT64_MAX)
@@ -1058,7 +1047,7 @@ static int exchange_pairs (HmPart * P, const uint64_t * K,
   MPI_Waitall (nq, rq, MPI_STATUSES_IGNORE);
   free (ns), free (nr), free (rq);
 #else
-  (void) tag;
+  (void) tag, (void) nfrom;            /* one process: nothing comes */
 #endif
   free (from), free (to);
   return bad;

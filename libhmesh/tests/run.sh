@@ -16,6 +16,14 @@
 #                  (hmesh-remesh.h): counts, Euler characteristic,
 #                  orientation, content, fields, the link condition, a
 #                  refusal leaving the mesh bit for bit
+#   test_output.c  the mesh to a .hmesh file and back (hm_output (),
+#                  hm_restart ()): the file read by the test, the
+#                  restart simplex by simplex, the same bytes again, the
+#                  other precision, corrupted files refused
+#   test_part_output.c  the partitioned mesh to a .hmesh file and back
+#                  (hm_output (), hm_restart () with a partition): the
+#                  bytes of one process on any number, the restart's
+#                  held set, a step after it, refusals; 1-4 processes
 #   test_part.c    the partitioned mesh (hmesh-mpi.h): held sets, owners,
 #                  cofaces against brute force; then steps
 #                  (hm_part_advect ()) against one process's: positions
@@ -72,6 +80,11 @@ for d in ${DIMS:-1 2 3}; do
   run "remesh, double, sanitizers" $d tests/test_remesh.c "$csrc $lib/hmesh-remesh.c" $warn $san
   run "remesh, float, sanitizers" $d tests/test_remesh.c "$csrc $lib/hmesh-remesh.c" $warn $san -DBAMR_SINGLE
   run "remesh, EULERIAN_LAGRANGIAN" $d tests/test_remesh.c "$csrc $lib/hmesh-remesh.c" $warn $san -DEULERIAN_LAGRANGIAN
+  run "output, double, sanitizers" $d tests/test_output.c "$msrc $lib/hmesh-output.c" $warn $san
+  run "output, float, sanitizers" $d tests/test_output.c "$msrc $lib/hmesh-output.c" $warn $san -DBAMR_SINGLE
+  # with -DEULERIAN_LAGRANGIAN hmesh-output.c holds the partitioned
+  # paths: the tree and hmesh-mpi.c linked, libb-amr's warnings
+  run "output, EULERIAN_LAGRANGIAN" $d tests/test_output.c "$tsrc $amr/tree-mpi.c $lib/hmesh-mpi.c $lib/hmesh-output.c" -Wall -Wextra -Wno-unused-parameter -I$amr $san -DEULERIAN_LAGRANGIAN
   run "clip, double, sanitizers" $d tests/test_clip.c "$csrc" $warn $san
   run "clip, float, sanitizers" $d tests/test_clip.c "$csrc" $warn $san -DBAMR_SINGLE
   # in the tree: libb-amr's sources with its own warnings (-Wall -Wextra)
@@ -93,12 +106,16 @@ for d in ${DIMS:-1 2 3}; do
   fi
 done
 # the partitioned mesh: on 1 to 4 processes forked by libb-amr's stand-in
-psrc="$tsrc $amr/tree-mpi.c $amr/tests/mpi-fork/mpi.c $lib/hmesh-mpi.c"
+psrc="$tsrc $amr/tree-mpi.c $amr/tests/mpi-fork/mpi.c $lib/hmesh-mpi.c $lib/hmesh-output.c"
 for d in 2 3; do
   case " ${DIMS:-1 2 3} " in *" $d "*) ;; *) continue ;; esac
   for np in 1 2 3 4; do
     runenv="MPI_FORK_NP=$np HM_REF=$dir/ref-${d}D"   # 1 process writes it
     run "partition, $np processes" $d tests/test_part.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
+  done
+  for np in 1 2 3 4; do
+    runenv="MPI_FORK_NP=$np HM_OUT_REF=$dir/outref-${d}D"   # 1 process writes it
+    run "partitioned output, $np processes" $d tests/test_part_output.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
   done
   runenv=
 done

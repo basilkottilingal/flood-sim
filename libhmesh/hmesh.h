@@ -191,6 +191,9 @@
        it by ext_free () */
     void    * ext;
     void   (* ext_free) (void *);
+    /* its partition (hmesh-mpi.h), set by hm_part_new (), cleared by
+       hm_part_free (): hm_output () and hm_restart () are then collective */
+    void    * part;
   } Hmesh;
 
   /* the library and the program must agree on D: see real.h in libb-amr */
