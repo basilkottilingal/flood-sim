@@ -7,6 +7,7 @@
   ..
   ..   hm_part_hash_build (P)   the map from global ids to local ids made
   ..                            again from the points' global ids
+  ..   the rest (below)         what the rounds of remeshing need
   */
 
   #include "hmesh-mpi.h"
@@ -31,6 +32,34 @@
   };
 
   void hm_part_hash_build (HmPart * P);
+
+  /* the rounds of remeshing (hmesh-remesh.c) use these of hmesh-mpi.c:
+     a growing buffer of bytes, read from at; the peers of libb-amr's plan
+     and an exchange with them (sizes, then bytes, point to point); a sum
+     over the processes; the owners by the min rule (S3); a simplex with
+     its faces as entries, and their insertion (faces first, the sender's
+     orientation, points added with their global ids); the refresh (owners
+     recount n_f, send each simplex to the peers that must hold it; the
+     rest dropped; owned first again, S5 and S6) */
+  typedef struct {
+    unsigned char * p;
+    size_t n, cap, at;
+  } HmBuf;
+
+  void hm_part_put (HmBuf * b, const void * x, size_t n);
+  void hm_part_get (HmBuf * b, void * x, size_t n);
+  int  hm_part_peers (const int ** peers);
+  void hm_part_exchange (int np, const int * peers, HmBuf * send,
+                         HmBuf * recv, int tag);
+  long hm_part_reduce_sum (long x);
+  void hm_part_set_owners (HmPart * P);
+  void hm_part_put_closure (const HmPart * P, HmBuf * b, int k,
+                            uint32_t s);
+  int  hm_part_insert (HmPart * P, int nb, HmBuf * recv);
+  int  hm_part_refresh (HmPart * P);
+  /* 1 if the box [lo, hi] meets one of rank's leaves (by the keys) */
+  int  hm_part_box_meets_rank (const HmPart * P, int rank,
+                               const double * lo, const double * hi);
 
   #endif
 #endif

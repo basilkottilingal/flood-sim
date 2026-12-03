@@ -163,6 +163,56 @@
   .. of the reference. counts->unbalanced is the volume a refused give
   .. back left (0 unless a move was refused).
   ..
+  .. A partitioned mesh (-DEULERIAN_LAGRANGIAN, M->part set by hm_part_new
+  .. (), hmesh-mpi.h): the same calls, collective, in rounds (doc/hmesh.tex,
+  .. "Remeshing in rounds"). Written so far: hm_split_long (), hm_smooth (),
+  .. hm_project (). A round of splits: each
+  .. process takes the long edges it owns (the min rule); announces those
+  .. near the cut to the owners of their regions' points (peers); an edge
+  .. wins if no candidate on a triangle of its own comes first, by a key of
+  .. its length class (two a factor of two, the longer first), then a hash
+  .. of its points' positions, then the positions (not the global ids: new
+  .. points' carry the deciding rank); the winners' regions are disjoint;
+  .. each process splits its winners and sends what went (global ids) and
+  .. what came (entries with their faces) to the owners of the regions'
+  .. points and of the new points, who make the same change; owners again;
+  .. until no process has a candidate. Then one refresh (owners recount n_f
+  .. and send each simplex to the peers that must hold it). The result, by
+  .. positions, is that of one process, bit for bit, whatever the number of
+  .. processes. Returns the splits over every process, the same on each, or
+  .. -1 on every process if two winners were found to overlap (a bug).
+  ..
+  .. hm_smooth () and hm_project () on a partitioned mesh: each process
+  .. takes the targets of the points it owns from the positions as they are
+  .. (smoothing's Jacobi step; the closest point of the reference, built by
+  .. each process from what it holds); the moves are made in rounds of
+  .. points no two of which are neighbours (a point moves when its key, a
+  .. hash of its position, is below every candidate neighbour's, announced
+  .. across the cut), each taken again just before it as on one process
+  .. (smoothing: in the plane of the volume's gradient, so the volume is
+  .. kept exactly); the new positions to the peers whose leaves touch the
+  .. old leaf (the neighbours' owners among them); then owners and a
+  .. refresh. Sums over a point's triangles run in a canonical order (by
+  .. positions), and the closest point breaks ties by position, so that
+  .. the bits do not depend on a process's history. The moves over every
+  .. process.
+  ..
+  .. hm_flip_valence () on a partitioned mesh: rounds of flips whose quads
+  .. share no point, by tags on the points (each the least key of the
+  .. candidates at it, taken with the peers touching its leaf); the
+  .. valences and kinds sent by the points' owners, again after each round.
+  ..
+  .. hm_collapse_short () on a partitioned mesh: rounds; each round the
+  .. stars of a candidate's ends and opposite points, not owned here, are
+  .. fetched from their owners, then the one-process tests; two collapses
+  .. conflict if N[a] u N[b] of one meets the other's, decided by tags on
+  .. those points, the shorter first; the changes to the owners of those
+  .. points and of the midpoint.
+  ..
+  .. Not yet on a partitioned mesh (-1, or HM_NONE, nothing changed):
+  .. hm_remesh (), and one process's hm_split (), hm_collapse (),
+  .. hm_flip () (only rounds tell every owner).
+  ..
   .. Ids: new simplices take freed ids first (as hm_add ()); compact after
   .. a remeshing (hm_compact (), or the partition's own order). Plain C on
   .. hmesh.h, built as the library is.

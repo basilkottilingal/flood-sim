@@ -2366,12 +2366,294 @@ conflict only through a triangle they both lie in, within one edge.
 
 \textbf{What else to change, later.} By proposition~\ref{prop:local} the
 same holds for every exchange of a step: the points a process holds are
-owned by its peers. Two places still size their messages with
-\fn{MPI\_Alltoall}: the request of \fn{hm\_output} (\fn{hmesh-output.c})
-for the file indices of the points of its owned simplices that it does not
-own, which are its peers' (proposition~\ref{prop:local}); and the fallback
-of \fn{hm\_part\_tree\_changed} when no partition was kept. Both can go
-to the peers, point to point, as the rounds do.
+owned by its peers. \fn{hm\_output} (\fn{hmesh-output.c}) asks for the
+file indices of its owned simplices' points it does not own of its peers
+only, point to point through libb-amr's plan. One place still sizes its
+messages with \fn{MPI\_Alltoall}, kept as it is: the fallback of
+\fn{hm\_part\_tree\_changed} when no partition was kept, a path no
+routine takes today.
+
+\subsection{The splits, as built}
+\label{sec:part-split-built}
+
+The code as it stands, in every detail (data, building blocks, each round as
+pseudo-code, every message with its tag and size, the waits and the work of
+a round, why it is right, the measurements, the tests and deliberate bugs,
+the limits), is described in \fn{part-remesh.tex}; the subsections here
+keep the design's view and what the building taught.
+
+Built (3 December 2026): \fn{hm\_split\_long} on a partitioned mesh, in
+\fn{hmesh-remesh.c} (the rounds) with what it needs of \fn{hmesh-mpi.c}
+through the private \fn{hmesh-mpi-impl.h}. One API: the call is the
+one-process one, collective when the mesh has a partition
+(\fn{M->part}). The other operations refuse a partitioned mesh until
+built. Algorithm~\ref{alg:part-remesh} as written, with four changes, each
+for a reason found in the building:
+
+\begin{enumerate}
+  \item \emph{The key is the positions', not the global ids'.} A round's
+    winners are the local minima of a key: the length class $\lfloor 2
+    \log_2 (l / l_{\max}) \rfloor$ (the longer first), then a hash of the
+    edge's two points' positions, then the positions themselves, packed
+    as a 12-bit class and a 52-bit hash. $\pi$ of
+    definition~\ref{def:region} broke ties by $\tau(e)$, the global ids;
+    but a new point's global id carries the rank whose counter made it,
+    so from the second round on an order by ids changes with the number
+    of processes, and proposition~\ref{prop:rounds}(c) fails. Positions
+    are exact copies on every process (S2). An exact tie, two edges on the
+    same two positions, makes both wait.
+  \item \emph{Message A goes to the owners of the region's points.} The
+    competitors of a split of $e$ are the candidates on a triangle of
+    $\mathrm{St}(e)$; such a candidate $e'$ is decided by $\varrho(e')$,
+    the owner of one of the triangle's points. So $e$'s owner announces
+    $e$, as global ids, to the owners of the points of $\mathrm{St}(e)$,
+    peers by proposition~\ref{prop:region}; the receiver holds $e$ (it
+    holds the star of its own point) and computes the key itself.
+  \item \emph{Message B goes to the owners, then one refresh.} The
+    decider sends what went (global ids) and what came (the new top
+    simplices with their faces, as entries) to the owners of the region's
+    points and of the new point, who make the same change; the ghosts are
+    brought up to date by one refresh after the rounds (owners recount
+    $n_f$ from the stars they hold, send each simplex to the peers that
+    must hold it, the rest is dropped). Between rounds every decider has
+    its region up to date: it owns a point of $e$, so it is sent every
+    change to a triangle at that point. The incremental updates of
+    proposition~\ref{prop:noref}, to every holder, are left for later:
+    the refresh was written and tested; the cost is one refresh a call,
+    not a round. Between rounds a ghost may be stale: a process holding a
+    triangle without owning any of its points is not sent its changes. It
+    never decides on it (a decider owns a point of its edge), never owns
+    it (it would own a point, and be sent the change), and the refresh
+    drops it; an update that removes an edge first removes the stale
+    triangles still on it, which the first test run found refusing the
+    edge's removal.
+  \item \emph{Overlaps are found.} Two winners that shared a triangle (a
+    competitor not announced, a bug) would both remove it and make a
+    valid complex with a junction, which no invariant check catches. So a
+    process keeps the triangles it removed in a round, sorted as global-id
+    tuples; an update from another that removes one of them is an
+    overlap, and \fn{hm\_split\_long} returns $-1$ on every process.
+\end{enumerate}
+
+The test (\fn{tests/test\_part\_remesh.c}, 2D and 3D, 1 to 4 processes of
+libb-amr's forked stand-in, sanitizers): a circle or a sphere made on the
+whole tree, with a field linear in position; partitioned, distributed;
+split to $0.6$ of the mean edge length, a step of \fn{hm\_part\_advect},
+split again; the cut checked to be real (a tree of one level is one
+family of leaves, which the partition never cuts: in 3D the tree is two
+levels deep, the sphere smaller). Each time: the same count on every
+process; every owned edge
+within $l_{\max}$; \fn{hm\_check}; the linear field exact at the new
+midpoints; the whole mesh gathered, every point's position and every top
+as its points' positions, bit for bit those of one process; the held set
+by brute force from the gathered mesh and the gathered leaf boxes (owners
+by box, the min rule, the grown box, the closure), with the owners and
+the coface counts. 2D: 8878 edges after the splits; 3D: 379828
+triangles.
+
+% (the table of deliberate bugs in the splits: to come)
+
+\subsection{Smoothing and projection, as built}
+\label{sec:part-moves-built}
+
+Built (3 December 2026): \fn{hm\_smooth} and \fn{hm\_project} on a
+partitioned mesh, one engine for both (\fn{part\_moves} in
+\fn{hmesh-remesh.c}).
+
+\begin{enumerate}
+  \item \emph{Targets from the old positions.} Each process takes the
+    targets of the points it owns: smoothing's Jacobi step (the
+    area-weighted centroid of the point's triangles, in its tangent
+    plane, with the one-process test that no triangle turns), the
+    projection's closest point on a reference each process builds from
+    the top simplices it holds (an owned point's closest point lies in
+    its star, held).
+  \item \emph{Moves in rounds of independent points.} On one process the
+    moves are made in the order of the ids, each seeing the ones before
+    (the volume's gradient plane, the cells' bound): an order no
+    partition can share. So the moves are made in rounds: a point moves
+    when its key, a hash of its position, is below every candidate
+    neighbour's, the candidates announced to the owners of the
+    neighbours (peers). No two neighbours move in one round, and a
+    move reads only its star: the round's moves commute. Each is taken
+    again just before it (smoothing: in the plane of the volume's
+    gradient on the mesh as it then is, so it changes the volume by
+    nothing, exactly; no triangle turned), then made by
+    \fn{hm\_vertex\_move} (the box, the cells).
+  \item \emph{The new positions out.} To the peers whose leaves touch
+    the point's old leaf, the rule of S2: its new owner is among them (the
+    moves are within the margin, proposition~\ref{prop:migrate}), and so
+    are the owners of its neighbours, who move next to it (a neighbour is
+    less than a stretched edge away, so its leaf touches the point's,
+    lemma~\ref{lem:span}). A first version also sent to the neighbours'
+    owners by name; redundant by the lemma, so a break of either route
+    alone could not show, and it went. Then owners (S3) and one refresh.
+  \item \emph{Canonical sums.} A centroid, a normal, a volume gradient sum
+    over a point's triangles; taken in the order of the twin cycle, which
+    depends on the ids and so on each process's history, the last bits
+    differed between processes. The triangles are summed in a canonical
+    order, sorted by their points' positions. On a curve the sums are
+    symmetric in their two terms, and the 2D test passed without it; the
+    3D test found it.
+  \item \emph{Closest-point ties.} A point projecting onto an edge shared
+    by two triangles is exactly as near to both, and which was seen
+    first depended on the bins of the process's own reference. Of two as
+    near, the smaller position wins, and no candidate as near as the best
+    is passed over.
+\end{enumerate}
+
+Tested in \fn{tests/test\_part\_remesh.c} after the splits: three
+passes of smoothing (\fn{hm\_smooth} with $\lambda = \frac12$), points
+required to change hands (318 in 3D on 3 processes: one pass moved too
+little for the new owner's path to be exercised), then the projection onto
+the mesh as before the smoothing; each time the same count on every process,
+\fn{hm\_check}, the whole mesh bit for bit that of one process, the held
+sets, owners and coface counts by brute force; the enclosed volume (an
+area in 2D) kept by the smoothing to $10^{-12}$ relative. And, in 3D
+before the partition, the closest points of two references of the same
+triangles in opposite orders, queried just off every shared edge along the
+mean normal: the same bits.
+
+% (the table of deliberate bugs in the moves: to come)
+
+\subsection{The flips, as built}
+\label{sec:part-flips-built}
+
+Built (3 December 2026): \fn{hm\_flip\_valence} on a partitioned mesh.
+\begin{enumerate}
+  \item \emph{Conflicts by points.} A flip of $e = pq$ in the quad $p, q,
+    c, d$ takes an edge from $p$ and $q$ and gives one to $c$ and $d$. Two
+    flips conflict if their quads share a point, not only a triangle: then
+    each flip of a round sees valences no other flip of the round changes,
+    so each lowers the sum $\sum (\mathrm{valence} - \mathrm{target})^2$
+    (target 6 inside, 4 on a boundary), and the rounds end. The serial
+    sweep's order (the ids) is not one a partition can share; the rounds
+    give their own result, the same on any number of processes.
+  \item \emph{The valences and kinds of the whole mesh.} A ghost point's
+    held edges are not all its edges. The owners count their points'
+    (they hold the stars) and send them to the peers touching each
+    point's leaf, once, then after each round where they changed. A
+    first version let the deciding process update its copies at once;
+    an owner then compared its fresh counts with copies already changed,
+    found no change and sent none: the counts drifted from round 1, and
+    the test (138941 flips on 3 processes, 138040 on one) found it.
+  \item \emph{Winners by tags on points} (\fn{collapse-batch.tex}): each
+    point keeps the least key of the candidates whose quads hold it; the
+    minima are taken with the peers touching its leaf; a flip wins if it
+    holds the tags of its four points. A competitor whose quad shares
+    point $c$ is found though the deciding process may not hold its edge:
+    its tag at $c$ comes, and $c$ is held. The key: a hash of the edge's
+    points' positions (no length order: the sum alone decides which flips
+    are wanted).
+  \item \emph{The rest as the splits'}: the changes to the owners of the
+    quad's points (the stale ghosts on a removed edge first), owners again,
+    a refresh at the end. A refused flip is not tried again by the call;
+    \fn{sweeps} caps the rounds at $4\,\mathit{sweeps}$.
+\end{enumerate}
+Tested (3D): \fn{hm\_flip\_valence (M, 10)} after the projection: 138040
+flips on 1 to 4 processes, one process's mesh bit for bit, the held sets,
+owners and coface counts by brute force, the sum of $(\mathrm{valence} -
+6)^2$ from 663740 to 71482; 22 rounds, 90\,\% of the flips by round 10.
+
+% (the table of deliberate bugs in the flips: to come)
+
+\subsection{Rounds and messages: measured, and ways to fewer (to discuss)}
+\label{sec:part-rounds-cost}
+
+\textbf{Rounds measured} (\fn{tests/test\_part\_remesh.c}, an instrumented
+copy; the same rounds, candidates and winners on 1 and 3 processes, as the
+decisions are). The counts include the last round, empty, that finds no
+candidate left anywhere.
+
+\begin{center}
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{2D curve, 8878 edges} & \multicolumn{2}{c}{3D sphere,
+    380 thousand triangles} \\
+  call & rounds & 90\,\% by & rounds & 90\,\% by \\
+  \midrule
+  \fn{hm\_split\_long}, to $0.6$ of the mean length & 4 & 2 & 15 & 7 \\
+  \fn{hm\_split\_long}, again (few) & 2 & 1 & 5 & 1 \\
+  \fn{hm\_smooth}, each of three passes & 8--9 & 3 & 18--19 & 9 \\
+  \fn{hm\_project} & 8 & 3 & 18 & 9 \\
+  \fn{hm\_flip\_valence} & -- & -- & 22 & 10 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+On a curve no two splits compete, so the rounds count the halvings of the
+longest edge. On a surface a split makes edges to the opposite corners,
+some still long: the winners a round grow before they fall (9570, 13493,
+20797, 27517, 29279, \ldots). Smoothing and projection have every point a
+candidate, and about one point in $\mathrm{valence} + 1$ wins a round, as
+in Luby's analysis: 15\,\% in 3D (28825 of 189795 in the first), a third on
+a curve.
+
+\textbf{A colouring made once, for smoothing and projection.} Neither
+changes the connectivity, so their conflict graph (neighbours) stays the
+same through a pass, and through the passes of one iteration of the loop:
+unlike collapses, a colouring of the points made once does not go stale.
+A greedy distance-1 colouring of a valence-6 surface needs about 7
+colours, a curve 3. Made once in each iteration of the loop (after the
+flips, the last change to the edges) and used by its three smoothing
+passes and its projection, in 3D:
+
+\begin{center}
+\begin{tabular}{@{}l r r@{}}
+  \toprule
+  an iteration, four passes & rounds now & a colouring, used four times \\
+  \midrule
+  peer exchanges & $4 \times 18 \times 2 \approx 144$ & $18 + 4 \times 7 =
+    46$ \\
+  reductions over all processes & $4 \times 18 = 72$ & about 18 \\
+  candidates looked at & $4 \times 6.7\,n \approx 27\,n$ & $6.7\,n + 4\,n
+    \approx 11\,n$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+(A point is looked at $1/0.15 \approx 6.7$ times a pass in rounds, once a
+pass with colours; the colouring itself, by Jones and Plassmann, costs about
+one pass of rounds.) An estimate, not a measurement: the runs here are of
+the forked stand-in under the sanitizers. Two points of a colour are not
+neighbours, so each move still sees its neighbours as they are (the volume
+exact, the cells' bound the same); colours from position-hash keys taken
+when the colouring is made keep the result that of one process. For one
+call of \fn{hm\_smooth} alone the colouring costs as much as the rounds
+it saves: it belongs in \fn{hm\_remesh}, which keeps it for the iteration.
+
+\textbf{Messages a round, and their overlap.} A round now has five
+blocking waits: the announcements (sizes, then bytes), the updates (sizes,
+then bytes), and the reduction that decides another round. With the rounds
+above, some 90 waits a pass in 3D, each as long as the slowest peer: on
+many processes the rounds cost latency more than arithmetic. Ways to fewer,
+none changing a decision (the result is still that of one process):
+\begin{enumerate}
+  \item \emph{One message an exchange}: the size with the bytes (received
+    by \fn{MPI\_Probe} and \fn{MPI\_Get\_count}, or into a buffer of an
+    agreed largest size); half the waits of an exchange.
+  \item \emph{Updates and announcements together}: after its winners a
+    process knows its next candidates (those that did not win), so round
+    $r$'s updates and round $r + 1$'s announcements go in one message, and
+    the receiver applies the updates before it decides; one exchange a
+    round.
+  \item \emph{The interior while the messages travel}: the \fn{Isend}s and
+    \fn{Irecv}s posted at the start of a round; then decided and made, the
+    candidates whose neighbours are all this process's (most of them: only
+    the band at the cut waits on a peer); then the wait; then the
+    candidates at the cut. Every key is taken from the positions at the
+    start of the round, before any interior move, so the decisions at the
+    cut see the keys one process would.
+  \item \emph{No reduction a round}: a flag in each message, nothing left
+    here; a process stops when it and all its peers have said so, a test
+    among neighbours. (Or \fn{MPI\_Iallreduce} started a round and read
+    the next, one empty round more; the forked stand-in of libb-amr's tests
+    has no \fn{MPI\_Iallreduce}.)
+\end{enumerate}
+From five blocking waits a round to one, mostly behind the interior's
+work; with the colouring, some 90 waits a pass in 3D become about 7. The
+same holds for splits, collapses and flips.
+
 
 \subsection{Volume fractions from scratch}
 

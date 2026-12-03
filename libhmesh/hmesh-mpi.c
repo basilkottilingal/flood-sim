@@ -546,10 +546,7 @@ static int compact_owned (HmPart * P)
 
 /* -------- stage 2: a step -------- */
 
-typedef struct {
-  unsigned char * p;
-  size_t n, cap, at;               /* at: the reading position */
-} Buf;
+typedef HmBuf Buf;                 /* hmesh-mpi-impl.h */
 
 static void put (Buf * b, const void * x, size_t n)
 {
@@ -1295,6 +1292,60 @@ int hm_part_advect (HmPart * P, face_vector uf, scalar c, double dt,
     return -3;
   }
   return (int) reduce_sum (own_long);
+}
+
+/* -------- for hmesh-remesh.c: the rounds on a partitioned mesh -------- */
+
+void hm_part_put (HmBuf * b, const void * x, size_t n)
+{
+  put (b, x, n);
+}
+
+void hm_part_get (HmBuf * b, void * x, size_t n)
+{
+  get (b, x, n);
+}
+
+int hm_part_peers (const int ** peers)
+{
+  return peers_of (peers);
+}
+
+void hm_part_exchange (int np, const int * peers, HmBuf * send,
+                       HmBuf * recv, int tag)
+{
+  exchange (np, peers, send, recv, tag);
+}
+
+long hm_part_reduce_sum (long x)
+{
+  return reduce_sum (x);
+}
+
+void hm_part_set_owners (HmPart * P)
+{
+  set_owners (P);
+}
+
+void hm_part_put_closure (const HmPart * P, HmBuf * b, int k, uint32_t s)
+{
+  put_closure (P, b, k, s);
+}
+
+int hm_part_insert (HmPart * P, int nb, HmBuf * recv)
+{
+  return insert_entries (P, nb, recv, NULL);
+}
+
+int hm_part_refresh (HmPart * P)
+{
+  return refresh (P);
+}
+
+int hm_part_box_meets_rank (const HmPart * P, int rank, const double * lo,
+                            const double * hi)
+{
+  return box_meets_rank (P, rank, lo, hi);
 }
 
 #endif

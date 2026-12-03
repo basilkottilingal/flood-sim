@@ -24,6 +24,10 @@
 #                  (hm_output (), hm_restart () with a partition): the
 #                  bytes of one process on any number, the restart's
 #                  held set, a step after it, refusals; 1-4 processes
+#   test_part_remesh.c  remeshing a partitioned mesh in rounds
+#                  (hm_split_long () so far): the same as one process,
+#                  bit for bit by positions; held sets, owners, cofaces by
+#                  brute force; 1-4 processes
 #   test_part.c    the partitioned mesh (hmesh-mpi.h): held sets, owners,
 #                  cofaces against brute force; then steps
 #                  (hm_part_advect ()) against one process's: positions
@@ -79,7 +83,9 @@ for d in ${DIMS:-1 2 3}; do
   run "quality, EULERIAN_LAGRANGIAN" $d tests/test_quality.c "$src $lib/hmesh-quality.c" $warn $san -DEULERIAN_LAGRANGIAN
   run "remesh, double, sanitizers" $d tests/test_remesh.c "$csrc $lib/hmesh-remesh.c" $warn $san
   run "remesh, float, sanitizers" $d tests/test_remesh.c "$csrc $lib/hmesh-remesh.c" $warn $san -DBAMR_SINGLE
-  run "remesh, EULERIAN_LAGRANGIAN" $d tests/test_remesh.c "$csrc $lib/hmesh-remesh.c" $warn $san -DEULERIAN_LAGRANGIAN
+  # with -DEULERIAN_LAGRANGIAN hmesh-remesh.c holds the rounds on a
+  # partitioned mesh: the tree and hmesh-mpi.c linked, libb-amr's warnings
+  run "remesh, EULERIAN_LAGRANGIAN" $d tests/test_remesh.c "$tsrc $amr/tree-mpi.c $lib/hmesh-mpi.c $lib/hmesh-remesh.c" -Wall -Wextra -Wno-unused-parameter -I$amr $san -DEULERIAN_LAGRANGIAN
   run "output, double, sanitizers" $d tests/test_output.c "$msrc $lib/hmesh-output.c" $warn $san
   run "output, float, sanitizers" $d tests/test_output.c "$msrc $lib/hmesh-output.c" $warn $san -DBAMR_SINGLE
   # with -DEULERIAN_LAGRANGIAN hmesh-output.c holds the partitioned
@@ -106,7 +112,7 @@ for d in ${DIMS:-1 2 3}; do
   fi
 done
 # the partitioned mesh: on 1 to 4 processes forked by libb-amr's stand-in
-psrc="$tsrc $amr/tree-mpi.c $amr/tests/mpi-fork/mpi.c $lib/hmesh-mpi.c $lib/hmesh-output.c"
+psrc="$tsrc $amr/tree-mpi.c $amr/tests/mpi-fork/mpi.c $lib/hmesh-mpi.c $lib/hmesh-output.c $lib/hmesh-remesh.c"
 for d in 2 3; do
   case " ${DIMS:-1 2 3} " in *" $d "*) ;; *) continue ;; esac
   for np in 1 2 3 4; do
@@ -116,6 +122,10 @@ for d in 2 3; do
   for np in 1 2 3 4; do
     runenv="MPI_FORK_NP=$np HM_OUT_REF=$dir/outref-${d}D"   # 1 process writes it
     run "partitioned output, $np processes" $d tests/test_part_output.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
+  done
+  for np in 1 2 3 4; do
+    runenv="MPI_FORK_NP=$np HM_REF=$dir/remeshref-${d}D"   # 1 process writes it
+    run "partitioned remesh, $np processes" $d tests/test_part_remesh.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
   done
   runenv=
 done

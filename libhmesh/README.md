@@ -823,6 +823,197 @@ Not yet: points on a boundary, junction or feature collapsed onto them
 not given back), the rounds for threads, a GPU and MPI (a flip's give-back reaches `c`'s and
 `d`'s stars: its region for conflicts grows to them).
 
+### On a partitioned mesh: rounds (written so far: splits, smoothing, projection, flips, collapses)
+
+With a partition (`hm_part_new ()` sets `M->part`) the same calls are
+collective and run in **rounds**, the same on any number of processes and
+on one (the design: `doc/hmesh.tex`, "Remeshing in rounds";
+`doc/collapse-batch.tex`). Written: `hm_split_long ()`, `hm_smooth ()`,
+`hm_project ()`, `hm_flip_valence ()`, `hm_collapse_short ()`. Not yet,
+refused on a partitioned mesh (-1 or `HM_NONE`, nothing changed):
+`hm_remesh ()`, and one process's `hm_split ()`, `hm_collapse ()`,
+`hm_flip ()`. The code as built, step by step, its messages and waits:
+`doc/part-remesh.tex`.
+
+A round of splits:
+
+| step | what | messages |
+|---|---|---|
+| 1 | each process takes the long edges it owns (the min rule), not refused before | |
+| A | those near the cut announced to the owners of their regions' points | peers, global ids |
+| 2 | an edge wins if no candidate on one of its triangles comes first | |
+| 3 | each process splits its winners; a new point named by its counter | |
+| B | what went (global ids) and what came (entries with their faces) to the owners of the regions' points and of the new points, who make the same change | peers |
+| 4 | owners again (S3); another round while any process has a candidate | a sum |
+
+then one refresh (the owners recount `n_f` and send each simplex to the
+peers that must hold it; S5, S6).
+
+- **The key** that orders candidates: the length class (two a factor of
+  two, the longer first), then a hash of the edge's points' positions,
+  then the positions. Not the global ids: a new point's carries the rank
+  that made it, so an order by ids would change with the number of
+  processes. An exact tie (two edges on the same two positions) waits.
+- **Disjoint regions**: two winners never share a triangle, so the round's
+  splits commute. A process remembers the triangles it removed; if an
+  update from another removes one of them, two winners overlapped (a bug):
+  `hm_split_long ()` returns -1 on every process.
+- **Why to the owners**: a triangle on a split edge may be owned by a lower
+  rank than the edge (`ϱ(t) ≤ ϱ(e)`); split by the edge's owner alone, its
+  owner would send it back at the next refresh.
+- **Stale ghosts between rounds**: updates go to owners only, so a process
+  that holds a triangle as a ghost, owning none of its points, may keep an
+  old copy until the refresh. It never decides on it (a decider owns a
+  point of its edge and is sent every change at that point), never owns
+  it, and the refresh drops it; an update removing an edge removes the
+  stale triangles still on it first.
+
+**Smoothing and projection.** Each process takes the targets of the
+points it owns from the positions as they are (smoothing's Jacobi step;
+the projection's closest point on a reference each process builds from
+what it holds). The moves are made in rounds of points no two of which
+are neighbours: a point moves when its key (a hash of its position) is
+below every candidate neighbour's, the candidates announced to the owners
+of the neighbours. Each move is taken again just before it, as on one
+process (smoothing: in the plane of the volume's gradient at that moment,
+so the volume is kept exactly), then made by `hm_vertex_move ()`; its new
+position goes to the peers whose leaves touch its old leaf, as in S2: its
+new owner is among them, and so are the owners of its neighbours, who
+move next to it (a neighbour is less than a stretched edge away, so its
+leaf touches the point's: lemma "span"). Then owners and a refresh.
+
+- **Canonical sums**: the centroid, normal and volume gradient sum over a
+  point's triangles; in the order of its twin cycles they depend on the
+  ids and the history, which differ between processes, and the last bits
+  with them. The triangles are summed in a canonical order (sorted by
+  their points' positions). On a curve the sums are symmetric in their
+  two terms: the 2D test passed without it, the 3D one did not.
+- **Closest-point ties**: a point projecting onto an edge shared by two
+  triangles is as near to both; which is seen first depended on the bins
+  of each process's reference. Of two as near, the smaller position wins,
+  and no candidate as near as the best is passed over.
+
+**Flips** (`hm_flip_valence ()`, surfaces). A flip changes the valences
+of its quad's four points, so two flips conflict if their quads share a
+point (not only a triangle): each flip of a round then sees valences no
+other flip changes, lowers the sum of `(valence - target)^2`, and the
+rounds end. The candidates: the inside edges a process owns whose flip
+lowers that sum, with the valences and kinds of the whole mesh, sent by
+the points' owners (who hold their stars) once, then again after each
+round where they changed. The winners by **tags on the points**
+(`doc/collapse-batch.tex`): each point the least key of the candidates at
+it, the minima taken with the peers touching its leaf; a flip wins if it
+holds its four points' tags, which finds competitors a process does not
+even hold. The key: a hash of the edge's points' positions. A refused flip
+is not tried again by the call; `sweeps` caps the rounds at `4 sweeps`.
+The changes go as the splits' (owners, stale ghosts, a refresh at the end).
+
+**Collapses** (`hm_collapse_short ()`). The one-process tests read both
+ends' stars and the edges at the opposite points `c`, `d` (the link
+condition, valences, no turn, lengths after); the decider owns one end
+and holds its star whole, not the others'. So each round it first
+**fetches** the stars of the ends and of `c`, `d` it does not own from
+their owners (the copies here of what it does not own at those points
+dropped first: they may be stale), then tests. Two collapses conflict if
+their regions `N[a] ∪ N[b]` share a point (distance two in
+`doc/collapse-batch.tex`): tags on those points as for the flips, the key
+the length class (the shorter first) and a hash of the positions. A
+winner sends what went at `b` and the closures of the tops at the moved
+`a` to the owners of the region's points and of the midpoint; a removed
+point's stale star goes with it on the receivers. The least candidate of
+all always wins, so the rounds end. A collapse rebuilds `a`'s fields
+between `a`'s and `b`'s, the partition's global id among them: the rounds
+put `a`'s id back (found by the test: a receiver's entries named a dead
+point). With each collapse the receivers also reset `a`'s star (drop
+what they hold at `a`, then take the star sent): the move can make one of
+them `a`'s new owner while it holds an old copy of the star, with stale
+triangles from collapses it was not told of (found by the benchmark on 4
+and 8 processes; the test's second, heavier collapse call now catches it
+on 3).
+
+**Tested** (`test_part_remesh.c`, 2D and 3D, 1 to 4 processes, ASan and
+UBSan): a circle or a sphere made on the whole tree, a field linear in
+position on the points; the tree partitioned, the mesh distributed; split
+to 0.6 of the mean edge length, a step of `hm_part_advect ()`, split again,
+smoothed (`hm_smooth (M, 0.5, NULL)`), projected onto the mesh as it was
+before the smoothing; flipped (3D); collapsed below `0.8 L` with `lmax`
+`4L/3` (`L` the mean length).
+
+| Check | How |
+|---|---|
+| the count | the same on every process |
+| the result | every owned edge within `lmax`; `hm_check ()`; the linear field exact at the new midpoints (1e-12) |
+| one process | the whole mesh gathered: every point's position and every top as its points' positions, bit for bit those of one process |
+| held sets | by brute force from the gathered mesh and leaf boxes: each point's owner by its box, each simplex's by the min rule, held if owned or its box grown by half the largest cell meets a leaf here, closed under faces; the sets, the owners, the coface counts |
+| after a step | the held sets again; the second splits compared again |
+| smoothing | three passes; points must change hands (318 in 3D on 3 processes); the same count, one process's mesh bit for bit, the held sets, the enclosed volume (an area in 2D) kept to 1e-12 |
+| projection | the same count, one process's mesh bit for bit, the held sets |
+| flips (3D) | `hm_flip_valence (M, 10)`: the same count (138040), one process's mesh bit for bit, the held sets, the sum of `(valence - 6)^2` down (663740 to 71482) |
+| closest-point ties | (3D, before the partition) two references of the same triangles in opposite orders, queried just off every shared edge along the mean normal: the same bits |
+| collapses again | below `L`, `lmax` `2L` (3D 94056): as above; without the star reset it fails on 3 processes |
+| collapses | 2D 439, 3D 15257: the same count, one process's mesh bit for bit, the held sets, no more edges above `4L/3` than before |
+| refusals | `hm_remesh ()`, one process's split |
+
+The cut is checked to be real (two processes or more own top simplices,
+some straddle): in 3D the tree is two levels deep with a smaller sphere,
+as a tree of one level is one family of leaves, which the partition never
+cuts (the first version of the test ran every process's mesh on one
+process, and saw nothing). Sizes: 2D 8878 edges after the splits; 3D
+379828 triangles, about 30 s a run under the sanitizers.
+
+**Weak scaling** (`tests/bench_part_remesh.sh`, real MPI, `-O2`; tables,
+plot and profile in `doc/part-remesh.tex`, "Weak scaling, measured"): about
+300 thousand triangles a process on 1, 2, 4, 8 processes of a laptop i9.
+The efficiency on 8 is 0.45 for a step, 0.17 to 0.37 a remeshing call
+(by the time an operation made); 11 to 19 % of the time in MPI, 5 % more
+triangles held than owned, the balance within 17 %: the rest is
+computation that grows with the peers, mostly the box tests of the
+refresh and of the tags (a tree walk for each simplex and peer), and the
+collapses' candidates tested again every round.
+
+**Deliberate bugs** (checks failed on 1 / 3 processes; "crash": a
+sanitizer or the MPI stand-in stopped):
+
+| call | bug (one line, in a copy) | 2D | 3D |
+|---|---|---|---|
+| splits | A never sent | 0 / 0 (a curve: no competition) | 0 / 69348 |
+|  | B not to the new point's owner | 0 / 0 | 0 / 0 (never arises) |
+|  | key from global ids | 0 / 1 | 0 / 6 |
+|  | no closing refresh | 0 / 121 | 582086 / crash |
+|  | removals skipped | 0 / 16 | 0 / 2898 |
+|  | stale ghosts kept | 0 / 0 | 0 / 14 |
+|  | owners not again | 0 / crash | 0 / crash |
+| moves | not to the old leaf's peers | 0 / crash | 0 / crash |
+|  | neighbours together | 0 / 3 | 0 / 7 |
+|  | smoothing sums not canonical | 0 / 0 (a curve) | 0 / 4 |
+|  | closest: ties not broken | 0 / 0 | 0 / 0 (never decides) |
+|  | no gradient plane | 1 / 3 | 1 / 5 |
+|  | no refresh after | 0 / 15 | 0 / 5326 |
+| flips | tags not exchanged | -- | 0 / crash |
+|  | valences not again | -- | 1 / 3 |
+|  | `c` and `d`'s tags not read | -- | 0 / 0 (see below) |
+|  | first valences not shared | -- | 0 / 5 |
+|  | the local valences changed | -- | 0 / 2 |
+| collapses | stars not fetched | 0 / 0 | 0 / 3544 |
+|  | stale copies kept at fetched points | 0 / 0 | 0 / 1 |
+|  | tags not exchanged | 0 / crash | 0 / crash |
+|  | only the ends' tags read | 0 / 0 | 0 / 4 |
+|  | not to the midpoint's owner | 0 / 0 | 0 / 0 (never arises) |
+|  | `a`'s global id not kept | 0 / 0 | 0 / crash |
+|  | the moved point's star not reset | | 0 / fails (3D, the second collapse call) |
+|  | a removed point's star kept | 0 / 0 | 0 / 3 |
+|  | key without the hash | 0 / 0 | 0 / 0 (not a fault) |
+
+Not caught, and why: an update to a new point's owner who owns none of
+the region's points (splits: the new point; collapses: the midpoint) does
+not arise, as it lies between the edge's points; the closest-point tie
+rule decides nothing on these meshes; reading only `p` and `q`'s tags lets
+flips sharing `c` or `d` win together, the same way on any number of
+processes (it guards the argument that the rounds end, not the
+agreement); a key without its hash still orders by the length class and
+the positions. A curve's 2D runs rarely meet competition across the cut:
+the 3D runs are the test.
+
 ## Mesh quality (hmesh-quality.h)
 
 Shape measures of each simplex, and their statistics over the mesh: to
@@ -974,7 +1165,8 @@ neither is (a mesh whole on one process). Everything is in
   Each process sorts the points it owns (checked against its key range:
   owners out of date are refused), places them by `MPI_Exscan`, asks the
   owners of its simplices' other points for their file indices (by global
-  id, one exchange), sorts the simplices it owns, places them, and writes
+  id, from its peers only: libb-amr's plan, point to point, no
+  `MPI_Alltoall`), sorts the simplices it owns, places them, and writes
   its runs by MPI-IO; the first process writes the header. On a tree not
   partitioned yet, the first process writes everything.
 - `hm_restart ()`, on any number of processes (the program makes the tree,
@@ -1068,12 +1260,14 @@ each a function of positions.
 | refusals | another box, point indices out of range along the top level, a file cut short: -1 on every process, the mesh's generation and counts the same; a partition's field written; owners out of date (a point moved into another process's keys) |
 
 Deliberate bugs in the partitioned paths of `hmesh-output.c`, each caught
-on 3 processes (checks failed; on one process most cannot show):
+on 3 processes (checks failed; on one process most cannot show; "abort":
+the forked stand-in stops on a message never sent):
 
 | Bug | 2D, 1 | 2D, 3 | 3D, 1 | 3D, 3 |
 |---|---|---|---|---|
 | restart: key shift one bit more | 16 | 57 | 0 | 51 |
 | write: owners not checked | 0 | 3 | 0 | 3 |
+| write: every request to the first peer | 0 | abort | - | - |
 | write: a ghost point one place off | 0 | 36 | 0 | 96 |
 | write: every run at 0 | 0 | 62 | 0 | 96 |
 | restart: a run one key short | 0 | 4 | 0 | 4 |
@@ -1081,6 +1275,82 @@ on 3 processes (checks failed; on one process most cannot show):
 | restart: gids local | 0 | 24 | 0 | 30 |
 | restart: not distributed | 6 | 41 | 10 | 63 |
 | restart: the layer not read | 0 | 36 | 0 | 53 |
+
+## The program's calls (nothing in the library makes them)
+
+34 of libhmesh's 107 public functions have no caller inside the library,
+only in the tests (a scan of the headers against the library's `.c` files,
+2026-12-01). Most are tools a program uses as it likes; some are calls it
+**owes**: nothing makes them for it, and forgetting one goes unnoticed.
+
+**Calls the program owes**, in the order of a run:
+
+| Call | When | If forgotten |
+|---|---|---|
+| `manifold (dim)` ... `manifold_free ()` | first and last (or `hmesh_new`, `hmesh_free` for a mesh of one's own) | no mesh; a leak |
+| `hm_tree_from_function (M, f)` or `hm_tree_clip (M)` | to make the mesh in the tree, or cut one made elsewhere to its box; both bind it (`hm_tree_bind ()`) | no box: `hm_output ()` refuses, `manifold_advect ()` cannot run (-2) |
+| `hm_vof (M, c)` | once, before the first step: `c` from scratch | `manifold_advect ()` updates a `c` that is not this mesh's: wrong fractions, silently |
+| `manifold_advect (M, uf, c, dt, uf_prev, dt_prev)` | each step, one process | (the step) |
+| `hm_remesh (M, L, ...)` (or `hm_split_long`, `hm_collapse_short`, `hm_flip_valence`, `hm_smooth`, `hm_project` by hand) | after a step that returned edges longer than their cells | the next steps run with edges longer than their cells, which `c`'s update assumes away (an element then reaches cells beyond its neighbours): `manifold_advect ()` only reports them, in its return value |
+| `hm_part_new (M)`, then `hm_part_distribute (P)` ... `hm_part_free (P)` | after `tree_mpi_partition ()`; the new sets `M->part` | no partition: each process keeps the whole mesh; `hm_output ()` and `hm_restart ()` stay one-process |
+| `hm_part_advect (P, uf, c, dt, uf_prev, dt_prev)` | each step, on every process (collective) | (the step) |
+| **`hm_part_tree_changed (P)`** | after every `adapt_wavelet ()`, `tree_mpi_refine ()`, `tree_mpi_coarsen ()`, `tree_mpi_repartition ()`, on every process | **owners, ghosts and margins still those of the old leaves: wrong held sets and wrong owners, silently**. libb-amr cannot call back into libhmesh. A guard is proposed, not made: `HmPart` keeping `tree_generation` at each refresh, the partitioned entry points comparing it |
+| `hm_output (M, ...)` / `hm_restart (M, path)` | to write, to restart (after `tree_restart ()`, binding, `hm_part_new ()`) | (no file) |
+| `hm_compact_morton (M, remap)` | when wanted: ids along the curve, for memory locality | nothing wrong; slower loops |
+
+**Diagnostics**, for tests and debugging, O(size), not for every step:
+`hm_check (M)` (every invariant), `hm_long_edges (M)` (edges longer than
+their cells), `hm_quality (M, &Q)` and `hm_quality_print (fp, &Q)`,
+`hm_part_owned (P, k)`, `hm_part_cofaces (P, k, f)`,
+`hm_part_half_cut (P, k, h)`, `hm_dense (M, k)`.
+
+**Accessors and helpers**, no obligation: `hm_val`, `hm_x`,
+`hm_half_sign`, `hm_half_vertex`, `hm_half_origin`, `hm_half_on_domain`,
+`hm_centroid`, `hm_volume_signed`, `hm_scalar_new`, `hm_vector_new`.
+
+A run on one process:
+
+```c
+tree (depth, blockdepth);           /* libb-amr */
+manifold (D - 1);
+hm_tree_from_function (hmesh, f);   /* bound to the tree */
+hm_vof (hmesh, c);
+for (step ...) {
+  if (manifold_advect (hmesh, uf, c, dt, uf_prev, dt_prev) > 0)
+    hm_remesh (hmesh, L, 3, 1, NULL);
+  if (adapt) adapt_wavelet (...);   /* one process: nothing to tell */
+}
+hm_output (hmesh, "end", fields, n);
+manifold_free ();
+```
+
+On several (`-DEULERIAN_LAGRANGIAN -D_MPI`):
+
+```c
+tree_replicated (depth, blockdepth); /* the mesh made on the whole tree */
+manifold (D - 1);
+hm_tree_from_function (hmesh, f);
+hm_vof (hmesh, c);
+tree_mpi_partition (NULL);
+HmPart * P = hm_part_new (hmesh);
+hm_part_distribute (P);
+for (step ...) {
+  hm_part_advect (P, uf, c, dt, uf_prev, dt_prev);
+  if (adapt) {
+    adapt_wavelet (...);
+    hm_part_tree_changed (P);       /* owed: nothing else makes it */
+  }
+  /* no remeshing yet on a partitioned mesh: designed in doc/hmesh.tex
+     (remeshing in rounds), not written */
+}
+hm_output (hmesh, "end", fields, n);  /* collective */
+hm_part_free (P);
+manifold_free ();
+```
+
+A restart replaces the making of the mesh: `tree (...)`,
+`tree_restart (path)`, `manifold (D - 1)`, `hm_tree_bind (hmesh)`, the
+fields, `hm_part_new (hmesh)`, `hm_restart (hmesh, path)`.
 
 ## Tests
 
@@ -1166,6 +1436,13 @@ else in memory.
 
 ## Next
 
+- **Remeshing a partitioned mesh, the rest** (the splits are built;
+  decided: one API, the same as one process bit for bit, candidates
+  announced, keys of length classes and position hashes):
+  - collapses: both stars held whole or wait, competitors to distance two
+    (`doc/collapse-batch.tex`), a cap on the rounds;
+  - `hm_remesh ()` on a partitioned mesh, with the volume option (the
+    projection's give-backs summed in the order of global ids).
 - **A restart's reads.** `hm_restart ()` of a partitioned mesh reads the points of whole
   leaves of the layer about a process's own; a few cells would do (edges
   are shorter than the cells). Runs of keys of the layer leaves' children

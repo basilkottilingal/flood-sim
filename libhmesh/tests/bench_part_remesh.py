@@ -1,0 +1,64 @@
+"""Tables of a weak-scaling run of bench_part_remesh (bench_part_remesh.sh):
+python3 tests/bench_part_remesh.py <output directory>. The median of the
+repeats; E = T(1) / T(npe) on the time, and on the time per operation made
+a process (the work a process is not exactly the same on every npe)."""
+import sys, os, re, glob, statistics as st
+
+d = sys.argv[1]
+def parse(f):
+  rows = {}
+  for line in open(f):
+    kv = dict(re.findall(r'(\w+)=(\S+)', line))
+    if 'op' in kv:
+      rows[kv['op']] = kv
+    elif 'setup' in kv:
+      rows['_setup'] = kv
+  return rows
+
+runs = {}
+for f in glob.glob(os.path.join(d, 'np*-*.txt')):
+  np_ = int(re.search(r'np(\d+)-', f).group(1))
+  runs.setdefault(np_, []).append(parse(f))
+ctrl = {}
+for f in glob.glob(os.path.join(d, 'control*-*.txt')):
+  np_ = int(re.search(r'control(\d+)-', f).group(1))
+  r = parse(f)
+  for op, kv in r.items():
+    if op != '_setup':
+      ctrl.setdefault(np_, {}).setdefault(op, []).append(float(kv['time']))
+nps = sorted(runs)
+ops = ['advect', 'split', 'collapse', 'flip', 'smooth', 'project']
+
+def med(np_, op, key):
+  return st.median(float(r[op][key]) for r in runs[np_] if op in r)
+
+print('setup:')
+for n in nps:
+  s = runs[n][0]['_setup']
+  print('  npe %d: L %s, triangles %s (%.0f a process), setup %s s' % (
+    n, s['L'], s['tops'], int(s['tops']) / n, s['setup']))
+print()
+for op in ops:
+  print('== %s' % op)
+  print('%4s %9s %8s %8s %6s %10s %8s %6s %7s %9s %8s %6s %6s' % (
+    'npe', 'time s', 'E', 'mpi', 'mpi%', 'made', 'us/op', 'E/op', 'rounds',
+    'MB sent', 'imbal', 'ctrl s', 'spread'))
+  t1 = med(nps[0], op, 'time')
+  u1 = None
+  for n in nps:
+    t = med(n, op, 'time')
+    m = med(n, op, 'mpi_mean')
+    made = med(n, op, 'made')
+    per = made / n if made > 0 else 0
+    us = t / per * 1e6 if per else float('nan')
+    if u1 is None:
+      u1 = us
+    times = sorted(float(r[op]['time']) for r in runs[n] if op in r)
+    spread = (times[-1] - times[0]) / st.median(times) if len(times) > 1 else 0
+    c = ctrl.get(n, {}).get(op)
+    cs = '%6.2f' % st.median(c) if c else '     -'
+    print('%4d %9.3f %8.2f %8.3f %5.0f%% %10.0f %8.2f %6.2f %7.0f %9.1f %8.3f %s %5.0f%%' % (
+      n, t, t1 / t, m, 100 * m / t, made, us, u1 / us if us == us else 0,
+      med(n, op, 'sums'), med(n, op, 'bytes') / 1e6, med(n, op, 'imbalance'),
+      cs, 100 * spread))
+  print()

@@ -1033,41 +1033,69 @@ static void buf_get (Buf * b, void * x, size_t n)
   b->at += n;
 }
 
-/* send[r] to process r, recv[r] from it: the counts by MPI_Alltoall, then
-   the bytes point to point; npe entries each */
-static void exchange (Buf * send, Buf * recv, int npe, int tag)
+/* the peers: libb-amr's plan, the ranks of N () of this process's nodes
+   (tree-mpi.h), sorted; none on one process or on a tree not partitioned.
+   Every point a process holds is its own or a peer's (doc/hmesh.tex,
+   proposition "locality"), so a peer is all a request needs */
+static int peers (const int ** peer)
 {
 #ifdef _MPI
-  long long * ns = grab ((size_t) npe, sizeof (long long));
-  long long * nr = grab ((size_t) npe, sizeof (long long));
-  MPI_Request * rq = grab (2 * (size_t) npe, sizeof (MPI_Request));
-  for (int r = 0; r < npe; r++)
-    ns[r] = (long long) send[r].n;
-  MPI_Alltoall (ns, 1, MPI_LONG_LONG, nr, 1, MPI_LONG_LONG,
-                MPI_COMM_WORLD);
-  int nq = 0, me = tree_rank ();
-  for (int r = 0; r < npe; r++) {
-    recv[r].n = recv[r].cap = (size_t) nr[r], recv[r].at = 0;
-    recv[r].p = grab ((size_t) nr[r] + 1, 1);
-    if (r == me) {
-      if (send[r].n)
-        memcpy (recv[r].p, send[r].p, send[r].n);
-      continue;
-    }
-    if (nr[r])
-      MPI_Irecv (recv[r].p, (int) nr[r], MPI_BYTE, r, tag, MPI_COMM_WORLD,
-                 &rq[nq++]);
-    if (ns[r])
-      MPI_Isend (send[r].p, (int) ns[r], MPI_BYTE, r, tag, MPI_COMM_WORLD,
-                 &rq[nq++]);
+  const TreeMpiPlan * plan = tree_mpi_plan ();
+  if (plan) {
+    *peer = plan->peers;
+    return plan->npeers;
+  }
+#endif
+  *peer = NULL;
+  return 0;
+}
+
+/* r's place among the peers, or -1 */
+static int peer_slot (const int * peer, int np, int r)
+{
+  int lo = 0, hi = np;
+  while (lo < hi) {
+    int c = (lo + hi) / 2;
+    if (peer[c] < r)
+      lo = c + 1;
+    else
+      hi = c;
+  }
+  return lo < np && peer[lo] == r ? lo : -1;
+}
+
+/* send[i] to peer[i], recv[i] from it: the sizes, then the bytes, point to
+   point (the relation is symmetric: every peer sends to this process, an
+   empty message included) */
+static void exchange (const int * peer, int np, Buf * send, Buf * recv,
+                      int tag)
+{
+#ifdef _MPI
+  uint64_t * ns = grab ((size_t) np, sizeof (uint64_t));
+  uint64_t * nr = grab ((size_t) np, sizeof (uint64_t));
+  MPI_Request * rq = grab (2 * (size_t) np, sizeof (MPI_Request));
+  for (int i = 0; i < np; i++) {
+    ns[i] = send[i].n;
+    MPI_Irecv (&nr[i], 8, MPI_BYTE, peer[i], tag, MPI_COMM_WORLD, &rq[i]);
+    MPI_Isend (&ns[i], 8, MPI_BYTE, peer[i], tag, MPI_COMM_WORLD,
+               &rq[np + i]);
+  }
+  MPI_Waitall (2 * np, rq, MPI_STATUSES_IGNORE);
+  int nq = 0;
+  for (int i = 0; i < np; i++) {
+    recv[i].n = recv[i].cap = (size_t) nr[i], recv[i].at = 0;
+    recv[i].p = grab ((size_t) nr[i] + 1, 1);
+    if (nr[i])
+      MPI_Irecv (recv[i].p, (int) nr[i], MPI_BYTE, peer[i], tag + 1,
+                 MPI_COMM_WORLD, &rq[nq++]);
+    if (ns[i])
+      MPI_Isend (send[i].p, (int) ns[i], MPI_BYTE, peer[i], tag + 1,
+                 MPI_COMM_WORLD, &rq[nq++]);
   }
   MPI_Waitall (nq, rq, MPI_STATUSES_IGNORE);
   free (ns), free (nr), free (rq);
 #else
-  (void) npe, (void) tag;
-  recv[0] = send[0];
-  recv[0].at = 0;
-  send[0].p = NULL, send[0].n = send[0].cap = 0;
+  (void) peer, (void) np, (void) send, (void) recv, (void) tag;
 #endif
 }
 
@@ -1107,7 +1135,8 @@ static int tree_box (const Hmesh * M, double * o, double * h)
 .. Each process writes what it owns: its points (checked against its key
 .. range: hm_part_point_owner () of the position), sorted, placed by
 .. MPI_Exscan; the indices of its simplices' points owned elsewhere, asked
-.. of their owners by global id (one exchange, one reply); its simplices,
+.. of their owners by global id, its peers (one exchange with them, one
+.. reply, point to point; no MPI_Alltoall); its simplices,
 .. sorted, placed; then MPI-IO. On a tree not partitioned yet the first
 .. process writes everything.
 */
@@ -1115,7 +1144,7 @@ static int part_output (HmPart * P, const char * name, const int * fields,
                         int n)
 {
   Hmesh * M = P->M;
-  int m = M->dim, rank = tree_rank (), npe = tree_npe ();
+  int m = M->dim, rank = tree_rank ();
   double o[HM_DIMENSION], h = 1.;
   int bad = !name || !fields_ok (M, fields, n) || tree_box (M, o, &h);
   int pf[2 * HM_LEVELS + 1], npf = part_fields (P, pf);
@@ -1158,11 +1187,13 @@ static int part_output (HmPart * P, const char * name, const int * fields,
     index[id[0][a]] = (uint32_t) (first[0] + a);
 
   /* the simplices it owns; their points owned elsewhere asked of their
-     owners */
-  Buf * send = grab ((size_t) npe, sizeof (Buf));
-  Buf * recv = grab ((size_t) npe, sizeof (Buf));
-  Buf * asked = grab ((size_t) npe, sizeof (Buf));
-  Buf * reply = grab ((size_t) npe, sizeof (Buf));
+     owners, all peers */
+  const int * peer;
+  int np = peers (&peer);
+  Buf * send = grab ((size_t) np, sizeof (Buf));
+  Buf * recv = grab ((size_t) np, sizeof (Buf));
+  Buf * asked = grab ((size_t) np, sizeof (Buf));
+  Buf * reply = grab ((size_t) np, sizeof (Buf));
   char * seen = grab (end0, 1);
   for (int k = 1; k <= m; k++) {
     id[k] = grab (hm_count (M, k), sizeof (uint32_t));
@@ -1175,40 +1206,40 @@ static int part_output (HmPart * P, const char * name, const int * fields,
         if (index[v] != HM_NONE || seen[v])
           continue;
         seen[v] = 1;
-        int r = T ? hm_part_owner (P, 0, v) : 0;
-        if (r < 0 || r >= npe) {
+        int slot = T ? peer_slot (peer, np, hm_part_owner (P, 0, v)) : -1;
+        if (slot < 0) {                /* not a peer's: a bug */
           bad = 1;
           continue;
         }
-        buf_put (&send[r], &gid[v], sizeof (uint64_t));
-        buf_put (&asked[r], &v, sizeof (uint32_t));
+        buf_put (&send[slot], &gid[v], sizeof (uint64_t));
+        buf_put (&asked[slot], &v, sizeof (uint32_t));
       }
     }
   }
-  exchange (send, recv, npe, 600);
-  for (int r = 0; r < npe; r++) {
-    while (recv[r].at < recv[r].n) {
+  exchange (peer, np, send, recv, 600);
+  for (int i = 0; i < np; i++) {
+    while (recv[i].at < recv[i].n) {
       uint64_t g;
-      buf_get (&recv[r], &g, sizeof (g));
+      buf_get (&recv[i], &g, sizeof (g));
       uint32_t u = hm_part_local (P, g);
-      uint32_t i = u == HM_NONE ? HM_NONE : index[u];
-      buf_put (&reply[r], &i, sizeof (i));
+      uint32_t x = u == HM_NONE ? HM_NONE : index[u];
+      buf_put (&reply[i], &x, sizeof (x));
     }
-    free (send[r].p), free (recv[r].p);
-    send[r].p = recv[r].p = NULL;
+    free (send[i].p), free (recv[i].p);
+    send[i].p = recv[i].p = NULL;
   }
-  exchange (reply, recv, npe, 610);
-  for (int r = 0; r < npe; r++) {
-    if (recv[r].n != asked[r].n)
+  exchange (peer, np, reply, recv, 610);
+  for (int i = 0; i < np; i++) {
+    if (recv[i].n != asked[i].n)
       bad = 1;
-    while (!bad && recv[r].at < recv[r].n) {
-      uint32_t i, v;
-      buf_get (&recv[r], &i, sizeof (i));
-      buf_get (&asked[r], &v, sizeof (v));
-      bad |= i == HM_NONE;
-      index[v] = i;
+    while (!bad && recv[i].at < recv[i].n) {
+      uint32_t x, v;
+      buf_get (&recv[i], &x, sizeof (x));
+      buf_get (&asked[i], &v, sizeof (v));
+      bad |= x == HM_NONE;
+      index[v] = x;
     }
-    free (reply[r].p), free (recv[r].p), free (asked[r].p);
+    free (reply[i].p), free (recv[i].p), free (asked[i].p);
   }
   free (send), free (recv), free (reply), free (asked), free (seen);
 

@@ -1,0 +1,862 @@
+% collapse-batch.tex: batching edge collapses so that no two in a batch
+% race, on threads, a GPU and many processes: an edge colouring. A
+% discussion, not implemented. Build with make (two pdflatex passes); the
+% PDF is not kept in git.
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, calc, positioning, decorations.pathreplacing}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\algrenewcommand\algorithmiccomment[1]{\hfill{\footnotesize\color{black!60}\(\triangleright\) #1}}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlist{nosep, leftmargin=1.4em}
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\setlength{\emergencystretch}{2em}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\newtheorem{remark}{Remark}
+\newtheorem{corollary}{Corollary}
+
+% Okabe-Ito colours, safe for colour blindness (as in hmesh.tex)
+\definecolor{c0}{HTML}{0072B2}
+\definecolor{c1}{HTML}{E69F00}
+\definecolor{c2}{HTML}{009E73}
+\definecolor{c3}{HTML}{CC79A7}
+\definecolor{c4}{HTML}{D55E00}
+
+\newcommand{\fn}[1]{\texttt{#1}}
+\newcommand{\St}{\operatorname{St}}
+\newcommand{\Lk}{\operatorname{Lk}}
+
+\tikzset{
+  pt/.style={circle, fill=black, inner sep=1.1pt},
+  vpt/.style={circle, draw=c4, line width=1.1pt, inner sep=2.2pt},
+  edge/.style={line width=0.6pt},
+  thick edge/.style={line width=1.8pt, c0},
+  thick edge2/.style={line width=1.8pt, c1},
+  region/.style={fill=c0!16},
+  region2/.style={fill=c1!26},
+  shared/.style={circle, draw=c3, line width=2pt, inner sep=3.5pt},
+  arr/.style={-{Stealth[length=5pt]}, line width=0.7pt},
+  lat/.style={black!22, line width=0.4pt},
+}
+
+% the triangular lattice: point (i, j) at (i + j/2, j sqrt(3)/2)
+\newcommand{\Pt}[2]{({(#1)+0.5*(#2)},{0.866*(#2)})}
+% the lattice in a clipped window [x0, x1] x [y0, y1]
+\newcommand{\lattice}[4]{%
+  \begin{scope}
+    \clip (#1,#3) rectangle (#2,#4);
+    \foreach \j in {-6,...,6}
+      \draw[lat] (-12,{0.866*\j}) -- (12,{0.866*\j});
+    \foreach \i in {-14,...,14} {
+      \draw[lat] ({\i-3.5},{-6.062}) -- ({\i+3.5},{6.062});
+      \draw[lat] ({\i+3.5},{-6.062}) -- ({\i-3.5},{6.062});
+    }
+    \foreach \i in {-12,...,12}
+      \foreach \j in {-5,...,5}
+        \node[pt] at \Pt{\i}{\j} {};
+  \end{scope}}
+% the hexagon of the star of point (i, j)
+\newcommand{\hexat}[3]{%
+  \fill[#3] \Pt{#1+1}{#2} -- \Pt{#1}{#2+1} -- \Pt{#1-1}{#2+1} --
+    \Pt{#1-1}{#2} -- \Pt{#1}{#2-1} -- \Pt{#1+1}{#2-1} -- cycle;}
+% the closed 1-ring of point (i, j), circled
+\newcommand{\ringat}[3]{%
+  \foreach \di/\dj in {0/0, 1/0, 0/1, -1/1, -1/0, 0/-1, 1/-1}
+    \node[#3] at \Pt{#1+\di}{#2+\dj} {};}
+
+\title{Batching collapses without races\\[2pt]
+  \large an edge colouring, its rounds, and the cut between processes}
+\author{libhmesh notes}
+\date{1 December 2026}
+
+\begin{document}
+\maketitle
+
+\noindent
+Many collapses at once, on threads, on a GPU or on many processes, must
+not touch each other: two collapses that write the same cycle at the same
+time corrupt it. This note asks which collapses may share a batch, shows
+that the answer is an edge colouring of the mesh's graph (a distance-3
+one), why a colouring made once goes stale and rounds are needed instead,
+how a minimum over a ball, the idea we started from, has to be taken so
+that it is exact, and how the batches cross the cut between processes
+with messages to peers only. It is a discussion; nothing here is
+implemented. The setting is \fn{remesh.tex} (the operations, the
+conflicts of strength (R), (F), (P)) and \fn{hmesh.tex} (the partition,
+the min rule, the propositions ``band'', ``region'' and ``remeshing talks
+to peers only''); the literature is gathered in
+section~\ref{sec:lit}.
+
+\tableofcontents
+
+% ======================================================================
+\section{What a collapse reads and writes}
+\label{sec:rw}
+
+The mesh is a simplicial complex stored as libhmesh stores it
+(\fn{hmesh.h}): every simplex of every level once, each with its halves;
+each half on a facet linked into the \emph{twin cycle} of that facet (the
+cofaces about it); each simplex below the top keeping one half on it,
+its \fn{use}, the entry to its cycle. Write $G = (\mathcal{V},
+\mathcal{E})$ for the graph of points and edges, $d(u, v)$ for the
+distance in $G$ (the fewest edges between $u$ and $v$), $N[v]$ for the
+closed one-ring ($v$ and the points next to it) and $\St(v)$ for the star
+of $v$.
+
+The collapse of $e = \{a, b\}$ (\fn{hm\_collapse}) removes $\St(a) \cup
+\St(b)$, puts $a$ at the new point $x^*$, and adds the triangles from
+$x^*$ to the link. To decide it, it reads the two stars (the link
+condition, no triangle turned, no edge longer than $\tfrac43 L$, the
+volume's point \fn{hm\_collapse\_point}); to make it, it writes:
+\begin{itemize}
+  \item the triangles and edges of the stars (removed, added);
+  \item the cycle of every edge on the rim (a link edge $vw$ loses the
+    triangle $avw$ or $bvw$ and gains $x^*vw$);
+  \item the cycle of every point $v$ of the link: the edges at $v$ lose
+    $av$, $bv$ and gain $x^*v$; and $v$'s \fn{use} if it was one of them;
+  \item the position of $a$.
+\end{itemize}
+
+\begin{definition}[the region of a collapse]
+  \label{def:V}
+  $V(e) = N[a] \cup N[b]$, the points of the closed region $C(e)$ (the
+  closure of $\St(a) \cup \St(b)$). The collapse reads and writes only
+  simplices of $C(e)$, and only simplices whose points are all in $V(e)$.
+\end{definition}
+
+On the regular triangulation (every point of valence 6) $|V(e)| = 10$.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \begin{scope}
+    \clip (-3.2,-1.9) rectangle (4.2,1.9);
+    \hexat{0}{0}{region}
+    \hexat{1}{0}{region}
+  \end{scope}
+  \lattice{-3.2}{4.2}{-1.9}{1.9}
+  \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+  \ringat{0}{0}{vpt}
+  \ringat{1}{0}{vpt}
+  \node[font=\small, below left] at \Pt{0}{0} {$a$};
+  \node[font=\small, below right] at \Pt{1}{0} {$b$};
+  \path \Pt{-1}{1} coordinate (v);
+  \node[shared] at (v) {};
+  \node[font=\small, above left] at (v) {$v$};
+  \draw[arr, c3] (-3.4,1.5) node[anchor=east, font=\scriptsize,
+    align=right] {the cycle of the\\ edges at $v$:\\ written} --
+    ($(v)+(-0.2,0.12)$);
+  \node[font=\small, align=left, anchor=west] at (4.5,0.4) {$e = ab$
+    (blue), $\St(a) \cup \St(b)$ shaded;\\ $V(e) = N[a] \cup N[b]$
+    circled: 10 points;\\ every circled point has its cycle (and
+    maybe\\ its \fn{use}) rewritten by the collapse};
+\end{tikzpicture}
+\caption{What the collapse of $e = ab$ touches. Not only the triangles
+  of the two stars: the cycle of the edges at each link point $v$ changes
+  too, as the edges $av$, $bv$ become $x^*v$.}
+\label{fig:region}
+\end{figure}
+
+% ======================================================================
+\section{When two collapses race}
+\label{sec:race}
+
+Two collapses \emph{race} when one writes what the other reads or
+writes. By definition~\ref{def:V}, they race exactly when their regions
+share a point; sharing a triangle (strength (R) of \fn{remesh.tex}) or an
+edge (F) is a special case. Applied in place, with plain stores and no
+sort of the splices, a batch needs (P): no point in common.
+
+\begin{definition}[distance between edges, balls]
+  \label{def:dist}
+  For edges $e = \{a, b\}$, $e' = \{a', b'\}$: $d(e, e') = \min \{ d(u,
+  u') : u \in e, u' \in e' \}$, and $B_r(e) = \{ u : d(u, a) \le r \text{
+  or } d(u, b) \le r \}$, the ball of radius $r$ about $e$.
+\end{definition}
+
+\begin{lemma}[the radius is two]
+  \label{lem:two}
+  $V(e) \cap V(e') \ne \emptyset \iff d(e, e') \le 2 \iff$ an endpoint of
+  $e'$ is in $B_2(e)$.
+\end{lemma}
+\begin{proof}
+  A point $x$ of both regions is in $N[u]$ and $N[u']$ for some $u \in
+  e$, $u' \in e'$: $d(u, x) \le 1$ and $d(x, u') \le 1$, so $d(e, e') \le
+  2$. Conversely, take $u \in e$, $u' \in e'$ with $d(u, u') \le 2$ and a
+  shortest path between them: if its length is 0 or 1, $u$ or $u'$ is in
+  both regions; if 2, its middle point is. The last equivalence is the
+  definition of $B_2$.
+\end{proof}
+
+So an edge \emph{looks} two rings out for its competitors, but
+\emph{writes} only one ring out. Locking the whole $B_2(e)$ would be too
+much: two locked 2-balls are disjoint only if $d(e, e') \ge 5$, so the
+batches would be far smaller than they need to be.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.62]
+  % (a) d = 1
+  \begin{scope}
+    \begin{scope}
+      \clip (-3.4,-1.9) rectangle (3.4,1.9);
+      \hexat{0}{0}{region} \hexat{1}{0}{region}
+      \hexat{-2}{0}{region2} \hexat{-1}{0}{region2}
+      \fill[c3!45] \Pt{-1}{0} -- \Pt{0}{0} -- \Pt{-1}{1} -- cycle;
+      \fill[c3!45] \Pt{-1}{0} -- \Pt{0}{0} -- \Pt{0}{-1} -- cycle;
+    \end{scope}
+    \lattice{-3.4}{3.4}{-1.9}{1.9}
+    \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+    \draw[thick edge2] \Pt{-2}{0} -- \Pt{-1}{0};
+    \node[font=\small] at (0,-2.4) {(a) $d = 1$: race};
+  \end{scope}
+  % (b) d = 2
+  \begin{scope}[xshift=8cm]
+    \begin{scope}
+      \clip (-3.9,-1.9) rectangle (3.4,1.9);
+      \hexat{0}{0}{region} \hexat{1}{0}{region}
+      \hexat{-3}{0}{region2} \hexat{-2}{0}{region2}
+    \end{scope}
+    \lattice{-3.9}{3.4}{-1.9}{1.9}
+    \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+    \draw[thick edge2] \Pt{-3}{0} -- \Pt{-2}{0};
+    \node[shared] at \Pt{-1}{0} {};
+    \node[font=\small] at (-0.3,-2.4) {(b) $d = 2$: race at the
+      circled point};
+  \end{scope}
+  % (c) d = 3
+  \begin{scope}[xshift=16.6cm]
+    \begin{scope}
+      \clip (-4.4,-1.9) rectangle (3.4,1.9);
+      \hexat{0}{0}{region} \hexat{1}{0}{region}
+      \hexat{-4}{0}{region2} \hexat{-3}{0}{region2}
+    \end{scope}
+    \lattice{-4.4}{3.4}{-1.9}{1.9}
+    \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+    \draw[thick edge2] \Pt{-4}{0} -- \Pt{-3}{0};
+    \node[font=\small] at (-0.5,-2.4) {(c) $d = 3$: independent};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two collapses, blue and orange, their stars shaded. (a) The
+  stars share the two triangles on the edge between them (pink). (b) The
+  stars only touch, at one point: no triangle in common (independent
+  under (R)), but both regions $V$ hold the circled point, whose cycle
+  both rewrite: a race. (c)
+  One more ring between them: no point in common, so they may run
+  together.}
+\label{fig:distances}
+\end{figure}
+
+\begin{definition}[the conflict graph]
+  \label{def:H}
+  $H$ has the candidate edges (those whose collapse is wanted and
+  allowed) for nodes, two joined when $d(e, e') \le 2$. A \emph{batch} is
+  a set of candidates made at the same time.
+\end{definition}
+
+\begin{proposition}[race-free batches]
+  \label{prop:batch}
+  A batch is free of races if and only if it is an independent set of
+  $H$. Its collapses then commute: the mesh after the batch does not
+  depend on their order, nor on whether they ran one after another or
+  together.
+\end{proposition}
+\begin{proof}
+  By lemma~\ref{lem:two}, independent in $H$ means pairwise disjoint
+  regions $V$; each collapse reads and writes only simplices with all
+  their points in its own $V$ (definition~\ref{def:V}), so no location is
+  touched by two of them, and each sees the mesh as if it ran alone.
+  Conversely, two members at $d \le 2$ share a point whose cycle both
+  write.
+\end{proof}
+
+% ======================================================================
+\section{It is an edge colouring}
+\label{sec:edgecol}
+
+A partition of the candidates into batches is a colouring of $H$, and the
+nodes of $H$ are edges of the mesh: we colour \emph{edges} of $G$, two
+edges getting different colours when they are close. How close is what
+names the colouring. In the line graph $L(G)$ (a node per edge of $G$, two
+joined when they share a point) the distance is one more than ours:
+$d_{L}(e, e') = d(e, e') + 1$ for $e \ne e'$. So:
+
+\begin{center}
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  colouring of the edges of $G$ & same colour only if & a vertex colouring
+    of \\
+  \midrule
+  proper (Vizing) & no common point, $d_L \ge 2$ & $L(G)$ \\
+  strong (an induced matching a colour) & $d_L \ge 3$ & $L(G)^2$ \\
+  \textbf{ours (collapses in place)} & $d \ge 3$, $d_L \ge 4$ & $L(G)^3$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+It is a \emph{distance edge colouring}, of the family Kaiser and Kang
+\cite{kaiserkang} study as the distance-$t$ chromatic index (how $t$ is
+counted differs by one between authors; the condition here is $d_L \ge
+4$, $d \ge 3$), restricted to the candidates: a vertex colouring of the
+subgraph of $L(G)^3$ they induce. It is one step stronger than a strong edge colouring
+\cite{fouquet, erdos, molloyreed}: there, two edges of one colour may
+have their ends two apart; here they may not, because the point between
+them is in both one-rings.
+
+\textbf{How many colours.} On the regular triangulation, with every edge a
+candidate (computed exactly on a patch of the lattice):
+\begin{itemize}
+  \item $|B_2(e)| = 24$ points, and 88 other edges within $d \le 2$: the
+    degree of $H$, so a greedy colouring needs at most 89 colours;
+  \item every two edges touching $N[v]$ are within $d \le 2$ (their ends
+    in $N[v]$ are two apart at most): a clique of 30 edges
+    (figure~\ref{fig:clique}), so at least 30 colours;
+  \item a greedy colouring of a patch used 38.
+\end{itemize}
+On a curve (valence 2) an edge conflicts with the three next on each
+side, and four colours repeated along it are enough. Only candidates are
+coloured, though: with a fraction $f$ of the edges short, the degree of
+$H$ is about $88 f$, some 4 to 9 for $f$ = 5 to 10 \%.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \lattice{-3.2}{3.2}{-2.6}{2.6}
+  \foreach \di/\dj in {0/0, 1/0, 0/1, -1/1, -1/0, 0/-1, 1/-1}
+    \foreach \ei/\ej in {1/0, 0/1, -1/1, -1/0, 0/-1, 1/-1}
+      \draw[line width=1.5pt, c2] \Pt{\di}{\dj} -- \Pt{\di+\ei}{\dj+\ej};
+  \ringat{0}{0}{vpt}
+  \node[font=\small, below left] at \Pt{0}{0} {$v$};
+  \node[font=\small, align=left, anchor=west] at (3.5,0.3) {the 30 edges
+    touching $N[v]$ (green):\\ any two have ends in $N[v]$, at most
+    two apart,\\ so they conflict pairwise: a clique of $H$};
+\end{tikzpicture}
+\caption{A clique of 30 in the conflict graph of the regular
+  triangulation: no batch holds two of these edges, so a colouring of all
+  the edges needs 30 colours at least.}
+\label{fig:clique}
+\end{figure}
+
+% ======================================================================
+\section{The minimum over a ball, taken exactly}
+\label{sec:min}
+
+The idea we started from: give every point a rank and let $e$ join the
+batch when the smallest rank in $B_2(e)$ is that of one of its ends. The
+radius is right (lemma~\ref{lem:two}), but a minimum over \emph{points}
+does not separate edges.
+
+\begin{proposition}[points are not enough]
+  \label{prop:counter}
+  The rule ``$e$ joins if an end of $e$ has the smallest rank in
+  $B_2(e)$'' can put two racing collapses in one batch.
+\end{proposition}
+\begin{proof}
+  The path $b' - a' - x - a - b$ of figure~\ref{fig:counter}, with $e =
+  ab$ and $e' = a'b'$: $d(a, a') = 2$, so they race at $x$. $b'$ is three
+  from $a$, outside $B_2(e)$; $b$ is outside $B_2(e')$. With rank$(b') =
+  0$, rank$(a) = 1$ and the other ranks larger, $a$ has the smallest rank
+  in $B_2(e)$ and $b'$ the smallest in $B_2(e')$: both join.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.6cm]
+  \foreach \x/\n/\r in {0/b'/0, 1/a'/5, 2/x/4, 3/a/1, 4/b/3}
+    \node[pt, label={[font=\small]below:$\n$}, label={[font=\scriptsize,
+      c4]above:$\r$}] (p\x) at (\x,0) {};
+  \draw[edge] (p0) -- (p1) -- (p2) -- (p3) -- (p4);
+  \draw[thick edge] (p3) -- (p4);
+  \draw[thick edge2] (p0) -- (p1);
+  \node[shared] at (p2) {};
+  \draw[decorate, decoration={brace, amplitude=5pt, mirror}, c0]
+    (1,-0.55) -- node[below=4pt, font=\scriptsize] {$B_2(e)$: $a'$, $x$,
+    $a$, $b$} (4,-0.55);
+  \draw[decorate, decoration={brace, amplitude=5pt}, c1]
+    (0,0.55) -- node[above=4pt, font=\scriptsize] {$B_2(e')$: $b'$, $a'$,
+    $x$, $a$} (3,0.55);
+\end{tikzpicture}
+\caption{The counterexample: ranks in orange. The least rank of
+  $B_2(e)$ is $a$'s (1), that of $B_2(e')$ is $b'$'s (0): each edge sees
+  itself as the local minimum, and both rewrite the cycle at $x$.}
+\label{fig:counter}
+\end{figure}
+
+Two exact forms:
+
+\begin{proposition}[the minimum over candidates]
+  \label{prop:luby}
+  Give every candidate a priority $\pi(e)$, a strict order (ties broken
+  by the global ids). If $e$ joins exactly when $\pi(e) < \pi(e')$ for
+  every candidate $e'$ with an end in $B_2(e)$, the batch is race-free,
+  and the candidate of least $\pi$ always joins.
+\end{proposition}
+\begin{proof}
+  The relation ``an end of $e'$ in $B_2(e)$'' is $d(e, e') \le 2$,
+  symmetric. Two members at $d \le 2$ would each have the smaller $\pi$.
+  The least has nothing below it.
+\end{proof}
+
+This is Luby's rule \cite{luby} on $H$: a batch is a set of local minima,
+an independent set of $H$, not a maximal one, but the global minimum is
+always in it, so the rounds end.
+
+\begin{proposition}[the minimum over points, at radius four]
+  \label{prop:radius4}
+  With ranks on points, let $m$ be \emph{selected} when its rank is the
+  least of $B_4(m) = \{u : d(u, m) \le 4\}$ among the points that end a
+  candidate, and let each selected point collapse one candidate at it.
+  The batch is race-free.
+\end{proposition}
+\begin{proof}
+  Two selected points are more than 4 apart (each would be below the
+  other). Their edges $e \ni m$, $e' \ni m'$ have $d(e, e') \ge d(m, m')
+  - 2 \ge 3$.
+\end{proof}
+
+The second is a distance-4 independent set of points: it leaves out more
+than the first, so its batches are smaller. The first is the one to use;
+the second shows how far a minimum over points has to look.
+
+% ======================================================================
+\section{Why a colouring made once goes stale}
+\label{sec:stale}
+
+A colouring of $H$ made before any collapse cannot be run colour after
+colour: collapses change the distances.
+
+\begin{lemma}[contraction]
+  \label{lem:contract}
+  Collapsing an edge shortens no distance by more than one along a path
+  through it, but it does shorten some: two edges at $d = 3$ may be at $d
+  = 2$ after another collapse between them.
+\end{lemma}
+\begin{proof}
+  A collapse contracts $e$: a shortest path through both its ends loses
+  that edge. The path $a - x - y - a'$ of figure~\ref{fig:stale} becomes
+  $a - z - a'$ when $xy$ is collapsed to $z$.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.3cm]
+  \begin{scope}
+    \foreach \x/\n in {0/b, 1/a, 2/x, 3/y, 4/a', 5/b'}
+      \node[pt, label={[font=\small]below:$\n$}] (p\x) at (\x,0) {};
+    \draw[edge] (p0) -- (p1) -- (p2) -- (p3) -- (p4) -- (p5);
+    \draw[thick edge] (p0) -- (p1);
+    \draw[thick edge2] (p4) -- (p5);
+    \draw[line width=1.8pt, c2] (p2) -- (p3);
+    \node[font=\scriptsize, align=center] at (2.5,0.65) {colour 1
+      (green), then colour 2 (blue, orange):\\ $d(ab, a'b') = 3$, one
+      batch};
+  \end{scope}
+  \draw[arr] (5.4,0) -- (6.1,0);
+  \begin{scope}[xshift=8.6cm]
+    \foreach \k/\x/\n in {0/0/b, 1/1/a, 2/2.5/z, 3/4/a', 4/5/b'}
+      \node[pt, label={[font=\small]below:$\n$}] (q\k) at (\x,0) {};
+    \draw[edge] (q0) -- (q1) -- (q2) -- (q3) -- (q4);
+    \draw[thick edge] (q0) -- (q1);
+    \draw[thick edge2] (q3) -- (q4);
+    \node[shared] at (q2) {};
+    \node[font=\scriptsize, align=center] at (2.5,0.65) {after $xy \to
+      z$: $d = 2$,\\ they race at $z$};
+  \end{scope}
+\end{tikzpicture}
+\caption{A colouring goes stale. Blue and orange had one colour, three
+  apart; the green collapse of the colour before brings them to two
+  apart, and they would race.}
+\label{fig:stale}
+\end{figure}
+
+So either the batches are found on the mesh as it is, one at a time
+(rounds, the next section), or a colouring is made once and each colour
+checked before it runs, its members that now conflict moved to a later
+batch: the speculative colourings of Gebremedhin and Manne
+\cite{gebremedhinmanne} and Rokos et al.\ \cite{rokos} do that check.
+Both come to the same: a round \emph{is} one colour, found on the current
+graph. A colouring made once is fine for operations that do not move the
+graph's distances, as smoothing (the points move, the graph does not).
+
+% ======================================================================
+\section{Rounds by tags on points}
+\label{sec:tags}
+
+Proposition~\ref{prop:luby} without building $H$: the minimum over the
+competitors is taken through the points, as each competitor's region is
+a set of points (lemma~\ref{lem:two}).
+
+\begin{algorithm}[H]
+  \caption{\textsc{CollapseRounds}, on threads or a GPU}
+  \label{alg:tags}
+  \begin{algorithmic}[1]
+    \Repeat
+      \State $C \gets$ the candidates (short, allowed), each with
+        $\pi(e)$
+      \State $\mathrm{tag}[v] \gets \infty$ for $v \in \bigcup_{e \in C}
+        V(e)$
+      \ForAll{$e \in C$ \textbf{in parallel}} \Comment{pass 1}
+        \ForAll{$v \in V(e)$} \State $\mathrm{tag}[v] \gets \min(\mathrm
+          {tag}[v], \pi(e))$ \Comment{an atomic min} \EndFor
+      \EndFor
+      \State $W \gets \{ e \in C : \mathrm{tag}[v] = \pi(e) \text{ for
+        every } v \in V(e) \}$ \Comment{pass 2, in parallel}
+      \State collapse every $e \in W$, in parallel, in place
+    \Until{$C = \emptyset$, or a cap on the rounds}
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[tags]
+  \label{prop:tags}
+  $W$ is the batch of proposition~\ref{prop:luby}: race-free, holding
+  the least candidate; it does not depend on the order of the atomic
+  operations, nor on the number of threads.
+\end{proposition}
+\begin{proof}
+  If $e$ and $e'$ in $W$ shared a point $v$, $\mathrm{tag}[v] = \pi(e) =
+  \pi(e')$, so $e = e'$. If $d(e, e') \le 2$, they share a point
+  (lemma~\ref{lem:two}) and the larger of the two sees the smaller's
+  priority there: it is not in $W$. The final tags are minima, whatever
+  the order of the updates.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.05cm]
+  \foreach \x in {0,...,10}
+    \node[pt] (p\x) at (\x,0) {};
+  \draw[edge] (p0) -- (p10);
+  \draw[thick edge] (p1) -- (p2);
+  \draw[line width=1.8pt, black!45] (p4) -- (p5);
+  \draw[thick edge2] (p7) -- (p8);
+  \node[font=\small, c0] at (1.5,0.5) {$\pi = 3$};
+  \node[font=\small, black!60] at (4.5,0.5) {$\pi = 7$};
+  \node[font=\small, c1] at (7.5,0.5) {$\pi = 5$};
+  \foreach \x/\t in {0/3, 1/3, 2/3, 3/3, 4/7, 5/7, 6/5, 7/5, 8/5, 9/5}
+    \node[font=\scriptsize, below=3pt] at (p\x) {\t};
+  \node[shared] at (p3) {}; \node[shared] at (p6) {};
+  \node[font=\scriptsize, anchor=west] at (10.3,-0.35) {tags};
+  \node[font=\small, align=center, text width=10cm] at (5,-1.35) {blue
+    wins (all its tags 3), orange wins (all 5); grey loses: at the circled
+    points it sees 3 and 5};
+\end{tikzpicture}
+\caption{Tags on a curve, where $V(e)$ is the edge's ends and their two
+  neighbours. Grey shares a point with each of the others, which do not
+  share any: one round makes blue and orange; grey waits for the next.}
+\label{fig:tags}
+\end{figure}
+
+\textbf{Cost.} A round is two passes over $\sum_{e \in C} |V(e)|$, about
+10 points a candidate, an atomic min each in the first; no adjacency
+list, no colour array, nothing sorted. On a GPU the atomic min on 64 bits
+(a priority and the id below it) is native.
+
+\textbf{The priority.} Two choices, and the rounds they cost:
+\begin{itemize}
+  \item \emph{A hash of the global ids}: random in effect, so Luby's
+    analysis \cite{luby, abi} applies: each round removes, in
+    expectation, a constant fraction of the conflicts, and $O(\log n)$
+    rounds are expected.
+  \item \emph{The length, shortest first}: the order of the serial loop
+    (Botsch and Kobbelt), better meshes; but a chain of candidates of
+    increasing lengths gives one winner a round along it, $\Theta(n)$
+    rounds for a chain of $n$.
+  \item A compromise: the length rounded to a few classes (say
+    $\lfloor \log_{2} \rfloor$ of it, or tenths of $L$), then the hash:
+    shortest classes first, random within a class.
+\end{itemize}
+
+\textbf{Determinism.} $\pi$ is a function of positions and global ids, so
+the winners are those of one thread, whatever the threads or processes
+(proposition ``rounds'' of \fn{hmesh.tex}).
+
+% ======================================================================
+\section{Across processes}
+\label{sec:mpi}
+
+Under the min rule a process owns the points of its leaves; a collapse's
+region $V(e)$ may have one owner or several.
+
+\begin{definition}[interior and band collapses]
+  \label{def:band}
+  $e$ is \emph{interior} to process $r$ if every point of $V(e)$ is
+  owned by $r$, and in the \emph{band} otherwise. A band collapse is
+  \emph{decided} by $\delta(e) = \min \{ \rho(u) : u \in V(e) \}$, the
+  least owner in its region.
+\end{definition}
+
+The radius of the minimum is one, not two: the decider needs to own a
+point of what is written, and every competitor is caught by the colouring
+below, not by the minimum.
+
+\begin{proposition}[interior collapses need nothing]
+  \label{prop:interior}
+  Interior collapses of different processes never race.
+\end{proposition}
+\begin{proof}
+  Their regions are owned by different processes, so they are disjoint;
+  lemma~\ref{lem:two}.
+\end{proof}
+
+\begin{proposition}[racing band collapses have peer deciders]
+  \label{prop:peer}
+  Under (A1) of \fn{hmesh.tex} (edges shorter than $h_{\min}$; it holds
+  for collapses, which run after the splits), if band collapses $e$,
+  $e'$ race, $\delta(e)$ and $\delta(e')$ are equal or peers.
+\end{proposition}
+\begin{proof}
+  They share a point $x$. $\delta(e)$ owns a point $p \in V(e)$, three
+  edges at most from $x$ (from $N[a]$ to $N[b]$ through $a$ and $b$);
+  likewise $\delta(e')$ a point $p' \in V(e')$. So $|x_p - x_{p'}|_2 < 6
+  h_{\min} \le 6 h(q) < w(q)/2$,
+  $q$ the leaf of $p$ ($m \ge 16$), and by the lemma ``band'' of
+  \fn{hmesh.tex} $p'$ is in a leaf touching $q$: its owner is $\delta(e)$
+  or a peer of it.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  % ranks A 0, D 1, C 2, B 3, F 4, E 5; greedy colours in rank order:
+  % A 1, D 2, C 1, B 3, F 2, E 4 (fill: colour 1 c0, 2 c2, 3 c1, 4 c3)
+  \foreach \x/\y/\c in {0/0/c0, 2.6/0/c1, 5.2/0/c0, 0/2.2/c2,
+    2.6/2.2/c3, 5.2/2.2/c2}
+    \fill[\c!18] (\x,\y) rectangle ++(2.6,2.2);
+  \foreach \x in {0,2.6,5.2,7.8} \draw[black!40] (\x,0) -- (\x,4.4);
+  \foreach \y in {0,2.2,4.4} \draw[black!40] (0,\y) -- (7.8,\y);
+  \foreach \x/\y/\n/\r/\k in {1.3/1.1/A/0/1, 3.9/1.1/B/3/3,
+    6.5/1.1/C/2/1, 1.3/3.3/D/1/2, 3.9/3.3/E/5/4, 6.5/3.3/F/4/2}
+    \node[circle, draw, fill=white, inner sep=1.2pt, font=\scriptsize,
+      align=center] (\n) at (\x,\y) {$\n$\\[-3pt]{\tiny r\r\,c\k}};
+  \foreach \u/\v in {A/B, B/C, D/E, E/F, A/D, B/E, C/F, A/E, B/D, B/F,
+    C/E}
+    \draw[black!55, line width=0.6pt] (\u) -- (\v);
+  % band collapses: blue on the cut A | B (decided by A, rank 0), orange
+  % on the cut B | C (decided by C, rank 2): both colour 1
+  \draw[thick edge] (2.35,0.55) -- (2.85,0.7);
+  \draw[thick edge] (2.4,1.75) -- (2.8,1.55);
+  \draw[thick edge2] (4.95,0.5) -- (5.45,0.7);
+  \node[font=\small, align=left, anchor=west] at (8.1,2.2) {six processes
+    ($r$ the rank, $c$ the colour, the fill),\\ the peer graph
+    (touching parts, corners\\ included), coloured greedily in rank
+    order:\\ 4 colours ($A$ and $C$, $D$ and $F$ are not peers).\\
+    Sub-phase 1: $A$ makes the blue band\\ collapses ($\delta = 0$),
+    $C$ the orange ones\\ ($\delta = \min(3, 2) = 2$), at the same
+    time};
+\end{tikzpicture}
+\caption{Band collapses scheduled by a colouring of the processes. Two
+  deciders of one colour are not peers, so by
+  proposition~\ref{prop:peer} their collapses cannot race.}
+\label{fig:procs}
+\end{figure}
+
+\begin{algorithm}[H]
+  \caption{\textsc{CollapseByPhases} on process $me$}
+  \label{alg:mpi}
+  \begin{algorithmic}[1]
+    \State colour the peer graph once a partition (greedy, by rank:
+      $\chi_P \le$ the most peers $+ 1$) \Comment{peers only}
+    \Repeat
+      \State \textbf{phase 0}: \textsc{CollapseRounds} on the interior
+        candidates \Comment{no message}
+      \State send the updates (message B) to the peers holding what
+        changed
+      \For{$c = 1, \ldots, \chi_P$}
+        \If{the colour of $me$ is $c$}
+          \State \textsc{CollapseRounds} on the band candidates with
+            $\delta(e) = me$
+        \EndIf
+        \State exchange the updates with the peers
+          \Comment{every process, every sub-phase}
+      \EndFor
+    \Until{$\textsc{Allreduce}_{\max}$(a candidate left) $= 0$, or a cap}
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{What it removes.} No announcement of candidates across the cut
+(message A of \fn{hmesh.tex}), no per-round handshake between processes:
+a decider knows its competitors cannot act at the same time. The price:
+$\chi_P$ sub-phases a pass, each a peer exchange, with most processes
+idle in each. A peer graph of a 3D partition has some 10 to 26 peers a
+process, so $\chi_P$ of that order; with surfaces only a few processes
+have band collapses at all.
+
+\textbf{The other way: tags across the cut.} Keep algorithm~\ref{alg:tags}
+for the band too: after pass 1, the tags of the points held by several
+processes are reduced by min with the peers (a ghost update with min for
+an operation), then pass 2. One peer exchange a round, no process
+colouring, every process busy; but a round trip a round, and rounds are
+$O(\log n)$. By proposition ``region'' of \fn{hmesh.tex} every point
+involved is a peer's, so both ways stay within peers, and neither needs
+\fn{MPI\_Alltoall}.
+
+\textbf{What both need.} The decider must hold $C(e)$ whole, both stars
+and their link. The held set of \fn{hmesh.tex} does not promise it (its
+remark ``held is not whole''): ghosts should reach two rings about every
+owned point, not the box grown by half a cell. Until then a band collapse
+whose stars are not held whole waits (as \fn{hmesh.tex}'s algorithm does).
+
+\begin{figure}[H]
+\centering
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  & process colouring & tags across the cut \\
+  \midrule
+  messages a round & updates only & tags (min) and updates \\
+  sub-phases a pass & $1 + \chi_P$ & 1 \\
+  processes busy & one colour at a time & all \\
+  needs & a colouring of the peer graph & a min-reduce of halo tags \\
+  \bottomrule
+\end{tabular}
+\caption*{The two ways across the cut.}
+\end{figure}
+
+% ======================================================================
+\section{The literature}
+\label{sec:lit}
+
+\textbf{Independent sets by local minima.} Luby \cite{luby} gives the
+parallel maximal independent set: every node draws a random number, the
+local minima (or maxima) join, they and their neighbours leave, repeat;
+$O(\log n)$ rounds are expected, as each round removes in expectation
+a constant fraction of the edges. Alon, Babai and Itai \cite{abi} give the same idea with
+fewer random bits. Proposition~\ref{prop:luby} is one round of it on $H$,
+and algorithm~\ref{alg:tags} the rounds; we stop after one independent
+set a round (not a maximal one) because the graph changes after every
+batch. Linial \cite{linial} shows that some rounds cannot be avoided: a
+deterministic colouring of even a ring with $O(1)$ colours needs $\Omega
+(\log^* n)$ rounds of messages, so the locality of the problem, not the
+algorithm, sets the floor.
+
+\textbf{Colourings from priorities.} Jones and Plassmann \cite{jp} colour
+by random weights: a node takes the least colour unused by its
+neighbours once all its neighbours of larger weight are coloured; the
+rounds are $O(\log n / \log\log n)$ in expectation for graphs of bounded
+degree, and at most $\Delta + 1$ colours. On a static graph it is the
+whole colouring at once; ours is its first colour, made again on the new
+graph each round (section~\ref{sec:stale}). Freitag, Jones and Plassmann
+\cite{freitag} use such independent sets to smooth meshes in parallel: no
+two neighbouring points move at once (a distance-1 colouring of the
+points), enough for smoothing, which writes one point and reads its ring;
+a collapse writes a ring and so needs the distance-2 rule of
+lemma~\ref{lem:two}.
+
+\textbf{Speculative colouring.} Gebremedhin and Manne \cite{gebremedhinmanne}
+colour in parallel without locks, then find the edges whose ends got one
+colour and colour those again; few passes in practice, good on shared
+memory. Rokos, Gorman and Kelly \cite{rokos} make it fast on multi- and
+many-core processors (from the work on thread-parallel mesh adaptation).
+Bozdağ et al.\ \cite{bozdag} carry it to distributed memory: interior
+nodes coloured locally, boundary nodes in supersteps with messages to
+neighbouring processes: the interior and band split of
+section~\ref{sec:mpi}. Gebremedhin, Manne and Pothen \cite{gmp} survey
+distance-2 colourings (for sparse Jacobians and Hessians), the vertex
+analogue of ours.
+
+\textbf{Strong and distance-$t$ edge colourings.} Fouquet and Jolivet
+\cite{fouquet} define the strong edge colouring (each colour an induced
+matching); Erdős and Nešetřil \cite{erdos} conjectured that $\frac54
+\Delta^2$ colours always suffice; Molloy and Reed \cite{molloyreed} proved
+$(2 - \epsilon) \Delta^2$. Kaiser and Kang \cite{kaiserkang} study the
+distance-$t$ chromatic index, of which ours (the condition of
+section~\ref{sec:edgecol}) is a member: colours of the order of
+$\Delta^t$ suffice and are needed in general, and our bounds on the triangulation (30 to 38 for all
+edges) are what that order gives for $\Delta = 6$ with the geometry's
+sparsity.
+
+\textbf{Parallel mesh adaptation.} De Cougny and Shephard
+\cite{decougny} refine and coarsen tetrahedral meshes in parallel,
+working on the part's interior and moving the partition so that what was
+on the boundary becomes interior. ParMmg \cite{parmmg} does the same
+iteratively: remesh each part with its boundary frozen, repartition so
+that the frozen band moves inside, repeat. That is a third way across the
+cut, with no colouring at all: freeze the band, let a repartition (a
+change of the key intervals, \fn{tree\_mpi\_repartition}) bring it
+inside. It costs a migration instead of sub-phases; with a surface
+carried by the flow the cut moves anyway, so a band collapse that waits
+is often done a few steps later.
+
+% ======================================================================
+\section{To decide}
+\label{sec:decide}
+
+\begin{enumerate}
+  \item The batch rule: tags (algorithm~\ref{alg:tags}), recommended; a
+    colouring made once only with a check of every colour.
+  \item The priority: a hash of the global ids, the length, or length
+    classes then the hash.
+  \item Across processes: a colouring of the peer graph
+    (algorithm~\ref{alg:mpi}), tags reduced with the peers, or freezing
+    the band and letting the partition move (ParMmg).
+  \item The ghost depth: two rings about owned points, so that band
+    collapses need not wait.
+  \item In \fn{remesh.tex}, collapses applied in place need (P), the
+    distance-2 rule here, not (R): its section on conflicts says so; the
+    definition of regions in \fn{hmesh.tex} (a top simplex in common) is
+    (R), enough to decide in order, not to apply in place.
+\end{enumerate}
+
+\begin{thebibliography}{99}
+\bibitem{luby} M.~Luby, A simple parallel algorithm for the maximal
+  independent set problem, SIAM J.\ Comput.\ 15(4) (1986) 1036--1053.
+\bibitem{abi} N.~Alon, L.~Babai, A.~Itai, A fast and simple randomized
+  parallel algorithm for the maximal independent set problem, J.\
+  Algorithms 7(4) (1986) 567--583.
+\bibitem{linial} N.~Linial, Locality in distributed graph algorithms,
+  SIAM J.\ Comput.\ 21(1) (1992) 193--201.
+\bibitem{jp} M.~T.~Jones, P.~E.~Plassmann, A parallel graph coloring
+  heuristic, SIAM J.\ Sci.\ Comput.\ 14(3) (1993) 654--669.
+\bibitem{freitag} L.~A.~Freitag, M.~T.~Jones, P.~E.~Plassmann, A parallel
+  algorithm for mesh smoothing, SIAM J.\ Sci.\ Comput.\ 20(6) (1999)
+  2023--2040.
+\bibitem{gebremedhinmanne} A.~H.~Gebremedhin, F.~Manne, Scalable parallel
+  graph coloring algorithms, Concurrency: Pract.\ Exper.\ 12(12) (2000)
+  1131--1146.
+\bibitem{rokos} G.~Rokos, G.~Gorman, P.~H.~J.~Kelly, A fast and scalable
+  graph coloring algorithm for multi-core and many-core architectures,
+  Euro-Par 2015, LNCS 9233 (2015) 414--425.
+\bibitem{bozdag} D.~Bozdağ, A.~H.~Gebremedhin, F.~Manne, E.~G.~Boman,
+  Ü.~V.~Çatalyürek, A framework for scalable greedy coloring on
+  distributed-memory parallel computers, J.\ Parallel Distrib.\ Comput.\
+  68(4) (2008) 515--535.
+\bibitem{gmp} A.~H.~Gebremedhin, F.~Manne, A.~Pothen, What color is your
+  Jacobian? Graph coloring for computing derivatives, SIAM Rev.\ 47(4)
+  (2005) 629--705.
+\bibitem{fouquet} J.-L.~Fouquet, J.-L.~Jolivet, Strong edge colorings of
+  graphs and applications to multi-$k$-gons, Ars Combin.\ 16-A (1983)
+  141--150.
+\bibitem{erdos} P.~Erdős, Problems and results in combinatorial analysis
+  and graph theory, Discrete Math.\ 72 (1988) 81--92.
+\bibitem{molloyreed} M.~Molloy, B.~Reed, A bound on the strong chromatic
+  index of a graph, J.\ Combin.\ Theory Ser.\ B 69(2) (1997) 103--109.
+\bibitem{kaiserkang} R.~Kaiser, R.~J.~Kang, The distance-$t$ chromatic
+  index of graphs, Combin.\ Probab.\ Comput.\ 23(1) (2014) 90--101.
+\bibitem{decougny} H.~L.~de~Cougny, M.~S.~Shephard, Parallel refinement
+  and coarsening of tetrahedral meshes, Int.\ J.\ Numer.\ Meth.\ Engng.\
+  46(7) (1999) 1101--1125.
+\bibitem{parmmg} L.~Cirrottola, A.~Froehly, Parallel unstructured mesh
+  adaptation using iterative remeshing and repartitioning, Inria Research
+  Report 9307 (2019).
+\end{thebibliography}
+
+\end{document}

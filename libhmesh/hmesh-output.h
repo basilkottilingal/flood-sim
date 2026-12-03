@@ -71,7 +71,9 @@
   ..                  points, checked against its key range (owners out of
   ..                  date: -1), sorted, placed by MPI_Exscan; the indices
   ..                  of its simplices' points owned elsewhere asked of
-  ..                  their owners by global id (one exchange); its
+  ..                  their owners by global id: its peers in libb-amr's
+  ..                  plan (doc/hmesh.tex, proposition "locality"), point
+  ..                  to point, no MPI_Alltoall; its
   ..                  simplices (min rule), sorted, placed; MPI-IO. The
   ..                  same bytes as from one process. The partition's own
   ..                  fields (global ids, owners, cofaces) are refused. On
