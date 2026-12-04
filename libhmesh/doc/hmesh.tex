@@ -2482,7 +2482,8 @@ partitioned mesh, one engine for both (\fn{part\_moves} in
     \fn{hm\_vertex\_move} (the box, the cells).
   \item \emph{The new positions out.} To the peers whose leaves touch
     the point's old leaf, the rule of S2: its new owner is among them (the
-    moves are within the margin, proposition~\ref{prop:migrate}), and so
+    moves are within the margin, propositions~\ref{prop:migrate},
+    \ref{prop:smooth-near} and~\ref{prop:project-near}), and so
     are the owners of its neighbours, who move next to it (a neighbour is
     less than a stretched edge away, so its leaf touches the point's,
     lemma~\ref{lem:span}). A first version also sent to the neighbours'
@@ -2501,6 +2502,170 @@ partitioned mesh, one engine for both (\fn{part\_moves} in
     near, the smaller position wins, and no candidate as near as the best
     is passed over.
 \end{enumerate}
+
+Item 3 needs the smoothed point to stay near the leaves of the process
+that moves it. The move is short: at most a fraction of the edges at the
+point, and orthogonal projections only shorten it.
+
+\begin{proposition}[a smoothed point stays within two ghost cells]
+  \label{prop:smooth-near}
+  Let $\rho(v) = me$, $q = \mathrm{leaf}(x_v) \in \mathcal{L}_{me}$, and
+  let $y$ be the position \fn{hm\_smooth} gives $v$ with $0 < \lambda \le
+  1$: the target $x_v + \lambda\,\delta$ of \fn{smooth\_target}, then the
+  correction of \fn{smooth\_adjust}; $y = x_v$ if the move is refused.
+  Write $c_m = \tfrac23$ on a surface ($m = 2$) and $c_m = 1$ on a curve
+  ($m = 1$). Under (A1):
+  \begin{enumerate}[label=(\alph*)]
+    \item $|y - x_v|_2 < c_m \lambda\, h_{\min} \le c_m \lambda\, h(q)
+      \le h(q)$;
+    \item $\mathrm{dist}_\infty(y, \Omega_{me}) \le
+      \mathrm{dist}_\infty(y, \Omega(q)) < h(q)$: $y$ lies in
+      $\Omega_{me}$ or, if it leaves it, in a peer's leaf within one cell of
+      size $h(q)$ of $\Omega(q)$, so within the two ghost layers of $q$'s
+      block (libb-amr's \fn{GHOSTS} $= 2$);
+    \item $y \in U(q)$: $\mathrm{leaf}(y) \in \mathcal{N}_L(q)$, so $v$'s
+      new owner is $me$ or a peer in $Q_{me}$, and it is one of the peers
+      whose leaves touch $q$, to which the new position is sent (item 3,
+      tag 740);
+    \item the bound holds for every point of every round of
+      \fn{part\_moves}, whatever moved before it.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  Let $u_1, \ldots, u_k$ be the neighbours of $v$, $x = x_v$. By (A1),
+  $|x_{u_i} - x|_2 < h_{\min}$ for every $i$, and $h_{\min} \le h(q)$ as
+  $h_{\min}$ is the cell size at the deepest level.
+
+  \emph{The raw displacement.} On a surface, $g = \sum_t a_t c_t / \sum_t
+  a_t$ over the triangles $t = (v, a, b)$ at $v$, with $c_t = (x + x_a +
+  x_b)/3$, so $c_t - x = \big((x_a - x) + (x_b - x)\big)/3$ and $|c_t -
+  x|_2 < \tfrac23 h_{\min}$. $g - x$ is a convex combination of the $c_t -
+  x$ (weights $a_t / \sum a_t \ge 0$), and the 2-norm is convex: $|g -
+  x|_2 < \tfrac23 h_{\min}$. On a curve, $g = (x_u + x_w)/2$ for the two
+  neighbours, and $|g - x|_2 < h_{\min}$. So $|g - x|_2 < c_m h_{\min}$.
+
+  \emph{The projections.} \fn{smooth\_target} keeps the part of $g - x$
+  in the tangent plane ($\delta = (g - x) - ((g - x)\cdot n)\,n$, $|n| = 1$)
+  on a surface, or along the chord $x_w - x_u$ on a curve; either is an
+  orthogonal projection $P$, and $|P z|_2 \le |z|_2$. The target is $x +
+  \lambda \delta$. \fn{smooth\_adjust} replaces the displacement $d =
+  \lambda\delta$ by $d - \frac{d \cdot \nabla V}{|\nabla V|^2} \nabla V$,
+  again an orthogonal projection (onto the plane orthogonal to the volume
+  gradient), so it does not lengthen $d$. Hence $|y - x|_2 \le \lambda |g
+  - x|_2 < c_m \lambda h_{\min}$: (a).
+
+  (b) $\mathrm{dist}_\infty(y, \Omega(q)) \le |y - x|_\infty \le |y -
+  x|_2 < h(q)$, since $x \in \Omega(q)$; and $\Omega(q) \subseteq
+  \Omega_{me}$. A ghost layer of $q$'s block is the cells of size $h(q)$
+  within $2 h(q)$ of $\Omega(q)$ (proof of
+  proposition~\ref{prop:region}), and $y$ is within one.
+
+  (c) $h(q) < w(q)/2 = \tfrac{m}{2} h(q)$ as $m \ge 16$ (A3), so $y \in
+  U(q)$, and $\mathrm{leaf}(y) \in \mathcal{N}_L(q)$
+  (lemma~\ref{lem:band-open}); those leaves are $me$'s or its peers'
+  (proof of proposition~\ref{prop:local}). The position goes to every
+  peer with a leaf meeting $\Omega(q)$'s box, which holds every leaf of
+  $\mathcal{N}_L(q)$, $\mathrm{leaf}(y)$ among them.
+
+  (d) The targets are taken from the positions at the start of the call
+  (a Jacobi step), where (A1) holds; the bound on $g - x$ uses those
+  positions only. A later round changes $d$ only through
+  \fn{smooth\_adjust}, a projection, so $|y - x|_2$ is still below the
+  bound. A refused move leaves $y = x \in \Omega(q)$.
+\end{proof}
+
+\textbf{Under (A1$'$)} (smoothing before the splits, on edges stretched
+by the step) the same argument, with $|x_{u_i} - x|_\infty < 2h(q)$ and
+$|z|_2 \le \sqrt{D}\,|z|_\infty$ to pass to the 2-norm the projections
+need, gives $|y - x|_\infty \le |y - x|_2 < \lambda\, c_m \sqrt{D}\,
+2h(q)$: $1.15\,h(q)$ on a surface in 3D and $1.41\,h(q)$ on a curve in 2D
+with $\lambda = \tfrac12$ (\fn{hm\_remesh}'s value), still within the two
+ghost cells; with $\lambda = 1$, $2.31\,h(q)$ on a surface, beyond them,
+though still in $U(q)$ ($< w(q)/2 = 8h(q)$), so the owners are still peers.
+
+The projection (\fn{hm\_project}) moves a point to its closest point on a
+reference, so its move is the point's distance to the reference: no edge
+bounds it by itself, but a point of the reference near the moved point
+does.
+
+\begin{proposition}[a projected point stays within two ghost cells]
+  \label{prop:project-near}
+  Let $\rho(v) = me$, $q = \mathrm{leaf}(x_v) \in \mathcal{L}_{me}$, $x =
+  x_v$, and $R$ the reference \fn{hm\_project} is given (on a partitioned
+  mesh, the one $me$ built, \fn{hm\_ref\_new}, from the top simplices it
+  held then). Let $y$ be the position the projection gives $v$: $p$, the
+  closest point of $R$ to $x$ (\fn{hm\_ref\_closest}), or $x$ if the move
+  is refused, $v$ is kept or $v$ is on a face of the box. Then
+  \begin{enumerate}[label=(\alph*)]
+    \item $|y - x|_2 \le |x - z|_2$ for every point $z$ of $R$ (of its
+      simplices, not only its vertices);
+    \item under (A1), if $v$ or a neighbour $u$ of $v$ lies on $R$ (a
+      vertex of $R$ not moved since, or any point of its simplices):
+      $|y - x|_2 < h_{\min} \le h(q)$;
+    \item under (A1), if $v$ was a vertex of $R$, at $x^0$, and has moved
+      since by $n$ passes of \fn{hm\_smooth} only: $|y - x|_2 \le |x -
+      x^0|_2 < n\, c_m \lambda\, h_{\min}$
+      (proposition~\ref{prop:smooth-near}), below $h(q)$ when $n c_m
+      \lambda \le 1$ and below $2h(q)$ when $n c_m \lambda \le 2$;
+    \item whenever $|y - x|_2 < 2h(q)$: $y$ lies in $\Omega_{me}$ or
+      within two cells of size $h(q)$ of $\Omega(q)$, inside the two ghost
+      layers of $q$'s block; $y \in U(q)$, so $v$'s new owner is $me$ or
+      a peer whose leaves touch $q$, which the new position is sent to
+      (tag 740); within one cell when $|y - x|_2 < h(q)$.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) $p$ is the closest point of $R$: \fn{hm\_ref\_closest} examines
+  shells of bins until no element it has not seen can be nearer than the
+  best, and computes each element's closest point exactly (by its Voronoi
+  regions), so $|p - x|_2 = \mathrm{dist}_2(x, R) \le |x - z|_2$ for every
+  $z \in R$. If $y = x$ the move is 0.
+
+  (b) Take $z = x_v$ (the move is 0) or $z = x_u$: by (A1), $|x_u - x|_2 <
+  h_{\min}$, and $h_{\min} \le h(q)$.
+
+  (c) Take $z = x^0$, a vertex of $R$. Each pass moves $v$ by less than
+  $c_m \lambda h_{\min}$ (proposition~\ref{prop:smooth-near}(a), (A1)
+  holding at the start of each pass: smoothing moves points but makes no
+  edge), and the triangle inequality adds the passes.
+
+  (d) $\mathrm{dist}_\infty(y, \Omega(q)) \le |y - x|_\infty \le |y -
+  x|_2$, as $x \in \Omega(q)$. Two cells: $2h(q) < w(q)/2 = \tfrac{m}{2}
+  h(q)$ ($m \ge 16$, (A3)), so $y \in U(q)$ and $\mathrm{leaf}(y) \in
+  \mathcal{N}_L(q)$ (lemma~\ref{lem:band-open}), a leaf of $me$ or of a
+  peer, meeting $\Omega(q)$'s box; the rest as in
+  proposition~\ref{prop:smooth-near}(b), (c).
+\end{proof}
+
+\emph{Remarks.}
+\begin{itemize}
+  \item \emph{The test's sequence} (\fn{tests/test\_part\_remesh.c}): the
+    reference taken, three passes of smoothing with $\lambda = \tfrac12$,
+    then the projection: (c) with $n c_m \lambda = 3 \cdot \tfrac23 \cdot
+    \tfrac12 = 1$ on a surface, so $|y - x|_2 < h_{\min}$, within one cell;
+    on a curve $\tfrac32$, within two.
+  \item \emph{(A1) in (c).} Smoothing does not make edges, but it may
+    lengthen one: (A1) at the start of a later pass is assumed, not
+    implied. \fn{hm\_vertex\_move} keeps each edge shorter than its cells
+    ($|\cdot|_2 < \min(h(a), h(b))$, (A1) with the leaves' sizes in place
+    of $h_{\min}$). With that form, each pass's bound holds with the cell
+    size at the point's leaf at that pass in place of $h_{\min}$: $h(q)$
+    while it stays in $q$, at most $2h(q)$ in a leaf touching $q$ (A3).
+  \item \emph{A partitioned reference.} (a) holds for $R_{me}$, the
+    reference $me$ built from what it held. (b) and (c) need their $z$ to
+    be a point of $R_{me}$: $v$ or its neighbour, or $x^0$, held by $me$
+    when $R_{me}$ was built (for instance, owned by $me$ then:
+    proposition~\ref{prop:star}). Otherwise the closest point of $R_{me}$
+    may be farther than that of the whole reference, and these bounds do
+    not apply.
+  \item \emph{Under (A1$'$)} (b) gives $|y - x|_\infty \le |y - x|_2 <
+    \sqrt{D}\, 2h(q)$, $3.46\,h(q)$ in 3D: beyond the two ghost cells,
+    still in $U(q)$ ($< 8h(q)$), so the owners are still peers.
+  \item \emph{Keeping the volume.} \fn{project\_keep\_volume} (one
+    process, \fn{hm\_remesh}) then moves each point again along its
+    volume gradient by its share of the change; that second move is not
+    bounded here.
+\end{itemize}
 
 Tested in \fn{tests/test\_part\_remesh.c} after the splits: three
 passes of smoothing (\fn{hm\_smooth} with $\lambda = \frac12$), points

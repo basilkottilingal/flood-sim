@@ -475,13 +475,77 @@ removals on tags 710/711, the entries on 720/721), then:
 \subsection{Canonical sums and closest-point ties}
 \label{sec:canon}
 
-A centroid, a normal or a volume gradient sums over a point's triangles.
-In the order of the twin cycles, which follows the ids and so each
-process's history, the last bits differ between processes. So
-\fn{smooth\_target} and \fn{hm\_volume\_gradient} sort the triangles at a
-point by their points' positions first (\fn{canonical}). On a curve the
-sums are symmetric in their two terms, and the 2D test passed without it;
-the 3D test did not.
+\paragraph{The problem.} Floating-point addition is not associative:
+$(a + b) + c$ and $a + (b + c)$ may differ in the last bit. Three sums run
+over the triangles of a point's star $T(v)$ (\fn{triangles\_at}):
+\begin{itemize}
+  \item the smoothing target (\fn{smooth\_target}): the area-weighted
+    centroid $g = \sum_t a_t c_t / \sum_t a_t$ and the normal
+    $n = \sum_t n_t$, $n_t = (q_1 - q_0) \times (q_2 - q_0)$;
+  \item the volume gradient (\fn{hm\_volume\_gradient}, used to keep the
+    volume): $\nabla V = \frac16 \sum_t (a - x) \times (b - x)$, $a$, $b$
+    the other two points of $t$ in its order.
+\end{itemize}
+\fn{triangles\_at} gives $T(v)$ in the order of the twin cycles, from
+\fn{hm\_use}: that order follows the local ids, the stack of freed ids
+and which half \fn{use} points to, so each process's history. The same
+star, held by two processes, comes out in two orders; the sums differ in
+the last bits; the moved point does; and the rule of results (the same
+mesh bit for bit on any number of processes) fails.
+
+\paragraph{The rule.} Before summing, the star is sorted by a key from
+positions alone (\fn{canonical (M, 2, \&T)}, \fn{hmesh-remesh.c}):
+
+\begin{algorithm}[H]
+  \caption{\fn{canonical (M, k, T)}: the $k$-simplices in $T$ in an order
+    from positions}
+  \begin{algorithmic}[1]
+    \Statex \emph{the key of a simplex $s$ (\fn{canon\_points})}
+    \State $Q(s) \gets$ its $k + 1$ points $(x, y, z)$, sorted
+      lexicographically (an insertion sort: $k + 1 \le 4$)
+    \Statex \emph{two simplices compared (\fn{canon\_cmp})}
+    \State compare $Q(s)$ and $Q(s')$ component by component: $Q_0$'s $x$,
+      $y$, $z$, then $Q_1$'s, \ldots; the first that differs decides
+    \Statex \emph{the sort}
+    \State \fn{qsort} $T$ with that comparison
+  \end{algorithmic}
+\end{algorithm}
+
+\paragraph{Why it is enough.}
+\begin{itemize}
+  \item \emph{The same everywhere.} The key reads positions only, and a
+    held point's position is the same bits on every process that holds
+    it (positions are what the rounds send). Ids, ranks and histories do
+    not enter.
+  \item \emph{A total order.} Two distinct triangles of a mesh never have
+    the same three points, so no two keys are equal, and \fn{qsort}'s
+    instability does not matter.
+  \item \emph{Inside a triangle} the order of its points also changes
+    bits ($n_t$, $q_0 + q_1 + q_2$). The sort does not fix it: it relies
+    on a triangle's vertex order being the same on every process, which
+    holds because an entry carries its vertices' global ids in their order
+    and is added in that order (\fn{hm\_add (M, k, v)},
+    section~\ref{sec:entries}). The bit-for-bit
+    tests check both together.
+  \item \emph{On a curve} each sum has two terms, $a + b = b + a$ exactly,
+    so no sort is needed: the 2D test passed without it, the 3D test did
+    not (the deliberate bug ``smoothing sums not canonical'',
+    section~\ref{sec:tests}: in 3D no check fails on one process, four
+    on three).
+\end{itemize}
+
+\paragraph{Cost and limits.} A star has about six triangles; the
+comparison reads the positions again each time, $O(n \log n)$ reads of
+three points, small beside the sums. The one-process code sorts too (so
+one process and many agree: one API, one result). \fn{qsort} passes no
+context, so the mesh and $k$ go through two static variables
+(\fn{canon\_M}, \fn{canon\_k}): not thread-safe. Threads or a GPU
+kernel would sort the keys in a small fixed array of their own instead
+(a sorting network on six to twelve keys), with no globals.
+
+The same principle elsewhere: winners by keys from positions
+(section~\ref{sec:keys}), never global ids; closest-point ties by
+position, below.
 
 \fn{hm\_ref\_closest}: of two elements as near, the one whose closest point
 is the smaller by position; no element as near as the best is passed over.
@@ -601,7 +665,18 @@ reference \fn{R} (built by each process from what it holds), then the moves
 with no adjustment.
 
 Why the old leaf's peers suffice: its new owner is among them (a move is
-within the margin), and so are the owners of its neighbours, who move next
+within the margin: for smoothing, proposition ``a smoothed point stays
+within two ghost cells'' of \fn{hmesh.tex}: under (A1), $|y - x_v|_2 <
+\tfrac23 \lambda h_{\min}$ on a surface and $\lambda h_{\min}$ on a
+curve, as the centroid is within $\tfrac23$ of an edge and the tangent
+and volume projections only shorten the move; so the point stays in the
+owner's leaves or within one cell, inside the two ghost layers, of its old
+leaf, whose touching leaves are peers'; for the projection, proposition ``a
+projected point stays within two ghost cells'': the move is the distance to
+the reference, below one edge if the point or a neighbour lies on it, below
+the smoothing passes' total drift if the point was a vertex of it; within
+one cell after the test's three passes with $\lambda = \frac12$), and so
+are the owners of its neighbours, who move next
 to it (a neighbour is less than a stretched edge away, so its leaf touches
 this one, lemma ``span'' of \fn{hmesh.tex}). A first version also sent to
 the neighbours' owners by name: redundant, so a break of either route
@@ -659,21 +734,65 @@ they change.
 A collapse of $e = ab$ removes $b$ and everything at it, moves $a$ to the
 midpoint $\bar x$ and makes again on $a$ the triangles (a surface) or edges
 (a curve) that were at $b$, but those on $e$. The one-process tests
-(\fn{collapse\_allowed}) read more than the edge's star:
-\begin{itemize}
-  \item both points inside the domain, $\bar x$ inside;
-  \item (a surface) $e$ has two triangles, with distinct opposite points
-    $c$ and $d$; the \emph{link condition}: the common neighbours of $a$
-    and $b$ are exactly $c$ and $d$; $c$ and $d$ keep three edges (four
-    before); $a$ and $b$ have seven edges or more together; no triangle of
-    $\St(a) \cup \St(b)$ but those on $e$ turns (its normal before and
-    after, $a$ and $b$ at $\bar x$);
-  \item (a curve) the other neighbours $u$ of $b$ and $w$ of $a$ differ,
-    and $u$ is not a neighbour of $a$;
-  \item every edge at $a$ after, to each neighbour of $a$ or $b$, of length
-    $\le l_{\max}$ (when $l_{\max} > 0$) and fitting its cells
-    (\fn{-DEULERIAN\_LAGRANGIAN}).
-\end{itemize}
+(\fn{collapse\_allowed (M, e, a, b, }$\bar x$\fn{, lmax)}, \fn{hmesh-remesh.c},
+called by \fn{collapse\_core}) read more than the edge's star. All run on
+the mesh as it is, before anything changes; one failing refuses the
+collapse, and the mesh is left bit for bit.
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l X X@{}}
+  \toprule
+  & condition & why \\
+  \midrule
+  0 & (\fn{collapse\_core}) $m = 1$ or $2$; $e$ alive; $\bar x$ in the
+    domain's box (\fn{hm\_inside})
+    & the point must stay in the tree \\
+  1 & $a$ and $b$ are inner points (\fn{inside\_point}): a surface, three
+    edges or more, each with exactly two triangles; a curve, exactly two
+    edges
+    & no boundary (after a clip), junction or open star is collapsed onto
+    or away \\
+  \midrule
+  \multicolumn{3}{@{}l}{\emph{a surface ($m = 2$): $e$ in the triangles
+    $(a, b, c)$ and $(b, a, d)$}} \\
+  2 & $e$ has exactly two triangles, and $c \ne d$
+    & a manifold edge \\
+  3 & the \emph{link condition}: the neighbours common to $a$ and $b$ are
+    exactly $c$ and $d$ (two of them)
+    & a third, $u$, would leave the edge $(a, u)$ twice: a fold, a
+    non-manifold \\
+  4 & $c$ and $d$ have four edges or more each
+    & each loses one ($cb$ joins $ca$): three are left \\
+  5 & $|E(a)| + |E(b)| \ge 7$
+    & $a$ has $|E(a)| + |E(b)| - 4$ edges after ($e$ counted twice,
+    $cb$, $db$ joined): three at least \\
+  6 & no triangle turns: each triangle of $\St(a) \cup \St(b)$ but the two
+    on $e$, with $a$ and $b$ at $\bar x$, keeps its normal within
+    \fn{HM\_REMESH\_TURN} (a cosine, $0.5$: $60^\circ$) of before and is
+    not flat (\fn{turns}; one flat before is let be)
+    & no fold or inverted triangle \\
+  \midrule
+  \multicolumn{3}{@{}l}{\emph{a curve ($m = 1$): $u$ the other neighbour
+    of $b$, $w$ of $a$}} \\
+  7 & $u \ne w$; $u \ne a$; $u$ not a neighbour of $a$
+    & no closed curve of three edges (to two edges on the same points),
+    of two, nor an edge $(a, u)$ twice \\
+  \midrule
+  8 & each edge at $a$ after, $(\bar x, u)$ for every neighbour $u$ of
+    $a$ or $b$: $|\bar x - x_u| \le l_{\max}$ (when $l_{\max} > 0$), and
+    it fits its cells (\fn{fits}: \fn{hm\_edge\_fits} under
+    \fn{-DEULERIAN\_LAGRANGIAN}, else true)
+    & no edge the splits would split again; edges shorter than their
+    cells \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+Not tested here: the volume (\fn{hm\_remesh} keeping it moves $\bar x$
+after); the triangles' shape but their turning (angles, aspect); and
+conflicts with other collapses, the rounds' business (tags on $V(e)$,
+below): \fn{collapse\_allowed} says whether one collapse, alone, is valid.
 So the decider needs $\St(a)$, $\St(b)$ and the edges at $c$ and $d$, whole.
 It owns one of $a$, $b$ (the min rule), whose star it holds whole; the other
 end and $c$, $d$ may be ghosts here with stars held in part, or stale. Each
