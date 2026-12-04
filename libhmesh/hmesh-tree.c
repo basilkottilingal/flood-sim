@@ -10,18 +10,8 @@
 #include "tree.h"
 #include "block-ghosts.h"
 #include "hmesh-tree.h"
+#include "hmesh-utils.h"
 
-#define D HM_DIMENSION
-
-static void * grow (void * p, size_t n, size_t e)
-{
-  void * q = realloc (p, (n ? n : 1) * e);
-  if (!q) {
-    fprintf (stderr, "hmesh: out of memory\n");
-    abort ();
-  }
-  return q;
-}
 
 static void cache_free (void * p)
 {

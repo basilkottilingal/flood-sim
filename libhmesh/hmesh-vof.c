@@ -29,18 +29,8 @@
 #include "hmesh-vof.h"
 #include "hmesh-morton.h"
 #include "hmesh-tree.h"
+#include "hmesh-utils.h"
 
-#define D HM_DIMENSION
-
-static void * grow (void * p, size_t n, size_t e)
-{
-  void * q = realloc (p, (n ? n : 1) * e);
-  if (!q) {
-    fprintf (stderr, "hmesh: out of memory\n");
-    abort ();
-  }
-  return q;
-}
 
 /* -------- the pieces of the elements in a box -------- */
 
@@ -384,11 +374,6 @@ double hm_vof_face (const Hmesh * M, const double * lo, double h,
 }
 
 /* -------- Algorithm 4: the side of the closest element -------- */
-
-static double dot3 (const double * a, const double * b)
-{
-  return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
-}
 
 /* the point of the segment ab closest to p */
 static void closest_segment (const double * p, const double * a,

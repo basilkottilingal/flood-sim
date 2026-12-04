@@ -11,7 +11,8 @@ lib=$(cd "$(dirname "$0")/.." && pwd); amr=$lib/../libb-amr
 out=${1:-${TMPDIR:-/tmp}/bench-part-remesh}; mkdir -p "$out"
 cwrap=$lib/../libc-pp/build/cwrap
 [ -x "$cwrap" ] || cwrap=cwrap
-src="$lib/hmesh.c $lib/../libutils/bits.c $lib/hmesh-clip.c \
+src="$lib/hmesh.c $lib/../libutils/bits.c $lib/../libutils/heap.c \
+  $lib/hmesh-clip.c \
   $lib/hmesh-morton.c $lib/hmesh-tree.c $lib/hmesh-vof.c \
   $lib/hmesh-implicit.c $lib/hmesh-mpi.c $lib/hmesh-output.c \
   $lib/hmesh-remesh.c $amr/tree.c $amr/grid-scalar.c $amr/memindex.c \

@@ -1,5 +1,6 @@
 #!/bin/sh
 # libutils' tests. Run from anywhere:  sh tests/run.sh
+# heap.h against a brute force, C99 to C2x, strict, ASan and UBSan.
 # bits.h in every C standard gcc knows, strict ISO (-pedantic-errors) and
 # GNU, with the builtins and with the de Bruijn fallback, all warnings as
 # errors, and once each under UBSan and ASan. profile.h: on one process
@@ -47,6 +48,24 @@ for fb in "" "-DBITS_NO_BUILTINS"; do
     echo "skip -m32 -std=c11 $fb: no 32 bit headers here"
   fi
 done
+
+# heap.h: against a brute force, in each standard from C99, strict ISO,
+# all warnings as errors; then under ASan and UBSan
+heap () {   # label, flags...
+  label=$1; shift
+  if $cc $warn "$@" -I"$lib" "$here/test_heap.c" "$lib/heap.c" -lm \
+       -o "$dir/h" 2> "$dir/log" && out=$("$dir/h"); then
+    echo "ok   heap $label: $out"
+  else
+    echo "FAIL heap $label"; cat "$dir/log"; echo "$out" | tail -5
+    fails=$((fails + 1))
+  fi
+}
+for std in c99 c11 c17 c2x gnu99 gnu11 gnu17; do
+  heap "-std=$std -O2" -std=$std -pedantic-errors -O2
+done
+heap "-std=c11 -O1 UBSan, ASan" -std=c11 -pedantic-errors -O1 -g \
+  -fsanitize=undefined,address -fno-sanitize-recover=all
 
 # profile.h, one process: the test, then its files
 pwarn="-Wall -Wextra -Werror -Wshadow -Wconversion"

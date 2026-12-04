@@ -14,8 +14,8 @@
 #include <math.h>
 
 #include "hmesh-implicit.h"
+#include "hmesh-utils.h"
 
-#define D HM_DIMENSION
 
 static double eval (HmFunction f, const double * x)
 {

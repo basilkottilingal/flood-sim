@@ -961,8 +961,8 @@ first, it would have been made). One thread may still choose a
 deterministic order:
 \begin{itemize}
   \item \emph{splits}, longest first: a priority queue on the edges longer
-    than $\tfrac43 L$ (a binary heap, $O(n_s \log n_s)$ for $n_s$
-    candidates). A split may leave new edges above $\tfrac43 L$: the
+    than $\tfrac43 L$ (a heap, $O(n_s \log n_s)$ for $n_s$ candidates;
+    as built, \fn{libutils/heap.h}: 4-ary, lazy, ties by edge id). A split may leave new edges above $\tfrac43 L$: the
     halves, $\ell/2$, when $\ell > \tfrac83 L$ (an edge of $3L$ in a coarse
     mesh), and an edge $p c$ to an opposite point, a median, as long as
     the longer of its triangle's other sides (proposition~\ref{prop:split}

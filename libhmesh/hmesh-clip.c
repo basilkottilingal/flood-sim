@@ -18,16 +18,7 @@
 #include <math.h>
 
 #include "hmesh.h"
-
-static void * grow (void * p, size_t n, size_t e)
-{
-  void * q = realloc (p, (n ? n : 1) * e);
-  if (!q) {
-    fprintf (stderr, "hmesh: out of memory\n");
-    abort ();
-  }
-  return q;
-}
+#include "hmesh-utils.h"
 
 /* a point of the part inside of a simplex: its id, and its barycentric
    coordinates in that simplex */

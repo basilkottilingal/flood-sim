@@ -16,26 +16,16 @@
 #include "hmesh-vof.h"
 #include "hmesh-morton.h"
 #include "hmesh-mpi-impl.h"
+#include "hmesh-utils.h"
 #ifdef _MPI
 #include <mpi.h>
 #endif
 
 #ifdef EULERIAN_LAGRANGIAN
 
-#define D HM_DIMENSION
 
 
 static void save_K (HmPart * P);
-
-static void * grab (size_t n, size_t e)
-{
-  void * p = calloc (n ? n : 1, e);
-  if (!p) {
-    fprintf (stderr, "hmesh-mpi: out of memory\n");
-    abort ();
-  }
-  return p;
-}
 
 static uint64_t * gids (const HmPart * P)
 {
@@ -50,12 +40,6 @@ static int32_t * owners (const HmPart * P, int k)
 static uint32_t * cofaces (const HmPart * P, int k)
 {
   return hm_field (P->M, P->nf[k], 0);
-}
-
-static void point_of (const Hmesh * M, uint32_t v, double * x)
-{
-  for (int d = 0; d < D; d++)
-    x[d] = M->x[d][v];
 }
 
 /* -------- the tree: indices, keys, the owners' ranges -------- */
@@ -729,24 +713,6 @@ static void put_closure (const HmPart * P, Buf * b, int k, uint32_t s)
   }
 }
 
-typedef struct {
-  uint32_t * id;
-  uint32_t   n, cap;
-} Ids;
-
-static void ids_push (Ids * L, uint32_t s)
-{
-  if (L->n == L->cap) {
-    L->cap = L->cap ? 2 * L->cap : 1024;
-    L->id = realloc (L->id, L->cap * sizeof (uint32_t));
-    if (!L->id) {
-      fprintf (stderr, "hmesh-mpi: out of memory\n");
-      abort ();
-    }
-  }
-  L->id[L->n++] = s;
-}
-
 /* every entry of the buffers, a level at a time (faces before cofaces,
    in the sender's orientation); seen[k] the local ids met. The number of
    entries that could not be placed */
@@ -885,13 +851,13 @@ static int refresh (HmPart * P)
   for (int k = m; k >= 0; k--) {
     char * keep = grab (hm_end (M, k), 1);
     for (uint32_t a = 0; a < seen[k].n; a++)
-      keep[seen[k].id[a]] = 1;
+      keep[seen[k].v[a]] = 1;
     const int32_t * o = owners (P, k);
     hm_foreach (M, k, s)
       if (o[s] != P->rank && !keep[s] && hm_remove (M, k, s))
         bad++;
     free (keep);
-    free (seen[k].id);
+    free (seen[k].v);
   }
   bad += compact_owned (P);
   return bad;

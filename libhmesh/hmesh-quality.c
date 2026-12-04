@@ -11,64 +11,34 @@
 #include <math.h>
 
 #include "hmesh-quality.h"
+#include "hmesh-utils.h"
 
-#define D HM_DIMENSION
 #define DEG (180. / 3.14159265358979323846)
-
-static void coords (const Hmesh * M, uint32_t v, double * p)
-{
-  p[0] = p[1] = p[2] = 0.;
-  for (int d = 0; d < D; d++)
-    p[d] = M->x[d][v];
-}
-
-static void sub (const double * a, const double * b, double * c)
-{
-  for (int d = 0; d < 3; d++)
-    c[d] = a[d] - b[d];
-}
-
-static double dot (const double * a, const double * b)
-{
-  return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
-}
-
-static void cross (const double * a, const double * b, double * c)
-{
-  c[0] = a[1]*b[2] - a[2]*b[1];
-  c[1] = a[2]*b[0] - a[0]*b[2];
-  c[2] = a[0]*b[1] - a[1]*b[0];
-}
-
-static double norm (const double * a)
-{
-  return sqrt (dot (a, a));
-}
 
 /* the angle between u and w, in degrees, by atan2 (|u x w|, u . w) */
 static double angle (const double * u, const double * w)
 {
   double c[3];
-  cross (u, w, c);
-  return atan2 (norm (c), dot (u, w)) * DEG;
+  cross3 (u, w, c);
+  return atan2 (norm3 (c), dot3 (u, w)) * DEG;
 }
 
 /* the angle at p between q and r */
 static double angle_at (const double * p, const double * q, const double * r)
 {
   double u[3], w[3];
-  sub (q, p, u);
-  sub (r, p, w);
+  sub3 (q, p, u);
+  sub3 (r, p, w);
   return angle (u, w);
 }
 
 static double tri_area (const double * a, const double * b, const double * c)
 {
   double u[3], w[3], n[3];
-  sub (b, a, u);
-  sub (c, a, w);
-  cross (u, w, n);
-  return 0.5 * norm (n);
+  sub3 (b, a, u);
+  sub3 (c, a, w);
+  cross3 (u, w, n);
+  return 0.5 * norm3 (n);
 }
 
 /* the dihedral angle along the edge ij of a tetrahedron, its other points
@@ -77,11 +47,11 @@ static double dihedral (const double * pi, const double * pj,
                         const double * pk, const double * pl)
 {
   double e[3], u[3], w[3], nu[3], nw[3];
-  sub (pj, pi, e);
-  sub (pk, pi, u);
-  sub (pl, pi, w);
-  cross (e, u, nu);
-  cross (e, w, nw);
+  sub3 (pj, pi, e);
+  sub3 (pk, pi, u);
+  sub3 (pl, pi, w);
+  cross3 (e, u, nu);
+  cross3 (e, w, nw);
   return angle (nu, nw);
 }
 
@@ -91,13 +61,13 @@ int hm_shape (const Hmesh * M, int k, uint32_t s, HmShape * q)
     return -1;
   double p[4][3], l[4][4];
   for (int i = 0; i <= k; i++)
-    coords (M, hm_vertex (M, k, s, i), p[i]);
+    point_of (M, hm_vertex (M, k, s, i), p[i]);
   q->lmin = INFINITY, q->lmax = 0.;
   for (int i = 0; i <= k; i++)
     for (int j = i + 1; j <= k; j++) {
       double e[3];
-      sub (p[j], p[i], e);
-      l[i][j] = l[j][i] = norm (e);
+      sub3 (p[j], p[i], e);
+      l[i][j] = l[j][i] = norm3 (e);
       q->lmin = fmin (q->lmin, l[i][j]);
       q->lmax = fmax (q->lmax, l[i][j]);
     }
@@ -126,11 +96,11 @@ int hm_shape (const Hmesh * M, int k, uint32_t s, HmShape * q)
   }
   /* k == 3 */
   double u[3], v[3], w[3], n[3];
-  sub (p[1], p[0], u);
-  sub (p[2], p[0], v);
-  sub (p[3], p[0], w);
-  cross (v, w, n);
-  double V = fabs (dot (u, n)) / 6.;
+  sub3 (p[1], p[0], u);
+  sub3 (p[2], p[0], v);
+  sub3 (p[3], p[0], w);
+  cross3 (v, w, n);
+  double V = fabs (dot3 (u, n)) / 6.;
   double S = tri_area (p[1], p[2], p[3]) + tri_area (p[0], p[2], p[3]) +
     tri_area (p[0], p[1], p[3]) + tri_area (p[0], p[1], p[2]);
   q->measure = V;
@@ -219,10 +189,10 @@ int hm_quality (const Hmesh * M, HmQuality * Q)
     hm_foreach (M, 1, e) {
       uint32_t v[2] = { hm_vertex (M, 1, e, 0), hm_vertex (M, 1, e, 1) };
       double pa[3], pb[3], d[3];
-      coords (M, v[0], pa);
-      coords (M, v[1], pb);
-      sub (pb, pa, d);
-      double len = norm (d);
+      point_of (M, v[0], pa);
+      point_of (M, v[1], pb);
+      sub3 (pb, pa, d);
+      double len = norm3 (d);
       acc_add (&a[EDGE], len, e);
 #ifdef EULERIAN_LAGRANGIAN
       if (M->cell_size) {
@@ -241,12 +211,12 @@ int hm_quality (const Hmesh * M, HmQuality * Q)
       acc_add (&a[VALENCE], (double) val[v], v);
       if (nb && val[v] == 2) {
         double p[3], q0[3], q1[3], u[3], w[3];
-        coords (M, v, p);
-        coords (M, nb[2 * (size_t) v], q0);
-        coords (M, nb[2 * (size_t) v + 1], q1);
-        sub (q0, p, u);
-        sub (q1, p, w);
-        double lu = norm (u), lw = norm (w);
+        point_of (M, v, p);
+        point_of (M, nb[2 * (size_t) v], q0);
+        point_of (M, nb[2 * (size_t) v + 1], q1);
+        sub3 (q0, p, u);
+        sub3 (q1, p, w);
+        double lu = norm3 (u), lw = norm3 (w);
         if (lu > 0. && lw > 0.) {
           acc_add (&a[EDGE_RATIO], fmax (lu, lw) / fmin (lu, lw), v);
           acc_add (&a[TURNING], 180. - angle (u, w), v);

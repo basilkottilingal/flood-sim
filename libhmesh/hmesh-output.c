@@ -123,7 +123,7 @@ static int little_endian (void)
   return *(const unsigned char *) &probe == 1;
 }
 
-static void * grab (size_t n, size_t e)
+static void * try_grab (size_t n, size_t e)
 {
   return calloc (n ? n : 1, e);
 }
@@ -162,8 +162,8 @@ static int point_before (const Hmesh * M, const uint64_t * tie, uint32_t a,
 static void sort_points (const Hmesh * M, uint32_t * id, uint32_t n,
                          const double * o, double h, const uint64_t * tie)
 {
-  uint64_t * key = grab (n, sizeof (uint64_t));
-  void * scratch = grab (hm_sort_scratch (n), 1);
+  uint64_t * key = try_grab (n, sizeof (uint64_t));
+  void * scratch = try_grab (hm_sort_scratch (n), 1);
   if (!key || !scratch) {
     fprintf (stderr, "hmesh-output: out of memory\n");
     abort ();
@@ -208,8 +208,8 @@ static void tuple (const Hmesh * M, int k, uint32_t s, const uint32_t * index,
 static int sort_simplices (const Hmesh * M, int k, uint32_t * id,
                            uint32_t n, const uint32_t * index)
 {
-  uint64_t * key = grab (n, sizeof (uint64_t));
-  void * scratch = grab (hm_sort_scratch (n), 1);
+  uint64_t * key = try_grab (n, sizeof (uint64_t));
+  void * scratch = try_grab (hm_sort_scratch (n), 1);
   if (!key || !scratch) {
     fprintf (stderr, "hmesh-output: out of memory\n");
     abort ();
@@ -247,7 +247,7 @@ static int layout (const Hmesh * M, const int * fields, int nf,
   for (int d = 0; d < 3; d++)
     h->origin[d] = d < HM_DIMENSION ? M->origin[d] : 0.;
   h->size = M->size;
-  h->field = grab ((size_t) nf, sizeof (HmFileField));
+  h->field = try_grab ((size_t) nf, sizeof (HmFileField));
   if (!h->field)
     return -1;
   uint64_t at = HEAD;
@@ -274,7 +274,7 @@ static int layout (const Hmesh * M, const int * fields, int nf,
 static unsigned char * header_bytes (const Hmesh * M, const int * fields,
                                      int nf, const HmFileHead * h)
 {
-  unsigned char * p = grab (h->H, 1);
+  unsigned char * p = try_grab (h->H, 1);
   if (!p)
     return NULL;
   memcpy (p, "HMESHMAN", 8);
@@ -398,11 +398,11 @@ static int whole_output (const Hmesh * M, const char * name,
   const int m = M->dim;
   uint32_t * id[HM_LEVELS] = { NULL }, cnt[HM_LEVELS] = { 0 };
   uint64_t N[HM_LEVELS] = { 0 }, first[HM_LEVELS] = { 0 };
-  uint32_t * index = grab (hm_end (M, 0), sizeof (uint32_t));
+  uint32_t * index = try_grab (hm_end (M, 0), sizeof (uint32_t));
   int bad = !index;
   for (int k = 0; k <= m && !bad; k++) {
     N[k] = cnt[k] = hm_count (M, k);
-    if (!(id[k] = grab (cnt[k], sizeof (uint32_t)))) {
+    if (!(id[k] = try_grab (cnt[k], sizeof (uint32_t)))) {
       bad = 1;
       break;
     }
@@ -472,7 +472,7 @@ static int read_head (HmIo * io, const Hmesh * M, HmFileHead * h,
   h->size = get_double (b + 88);
   if (!(h->size > 0.))
     return -1;
-  if (!(h->field = grab ((size_t) h->n, sizeof (HmFileField))))
+  if (!(h->field = try_grab ((size_t) h->n, sizeof (HmFileField))))
     return -1;
   uint64_t at = HEAD;
   for (int j = 0; j < h->n; j++) {
@@ -651,7 +651,7 @@ static int check_piece (const HmFileHead * h, const HmPiece * p,
   int bad = 0;
   for (int k = 1; k <= h->m && !bad; k++) {
     uint64_t n = p->ns[k];
-    Key * key = grab ((size_t) n, sizeof (Key));
+    Key * key = try_grab ((size_t) n, sizeof (Key));
     if (!key) {
       bad = 1;
       break;
@@ -691,18 +691,18 @@ static int read_fields (HmIo * io, const HmFileHead * h, HmPiece * p,
     const HmFileField * f = &h->field[j];
     if (f->to < 0 || f->level != level)
       continue;
-    if (!p->data[j] && !(p->data[j] = grab ((size_t) f->ncomp,
+    if (!p->data[j] && !(p->data[j] = try_grab ((size_t) f->ncomp,
                                             sizeof (void *))))
       return -1;
     uint64_t col = pad8 (f->esize * h->N[level]);
     for (int c = 0; c < f->ncomp; c++) {
-      char * to = p->data[j][c] = grab ((size_t) (n * f->esize), 1);
+      char * to = p->data[j][c] = try_grab ((size_t) (n * f->esize), 1);
       if (!to)
         return -1;
       uint64_t got = 0, seen = 0;
       for (int r = 0; r < nrun; r++) {
         uint64_t s0 = run[2 * r], s1 = run[2 * r + 1];
-        char * tmp = keep ? grab ((size_t) ((s1 - s0) * f->esize), 1) :
+        char * tmp = keep ? try_grab ((size_t) ((s1 - s0) * f->esize), 1) :
           to + got * f->esize;
         if (!tmp || io->read (io->ctx, f->at + (uint64_t) c * col +
                               s0 * f->esize, tmp, (s1 - s0) * f->esize)) {
@@ -828,13 +828,13 @@ static int whole_restart (Hmesh * M, const char * path)
   if (!bad) {
     p.np = h.N[0];
     for (int d = 0; d < HM_DIMENSION && !bad; d++)
-      bad = !(p.x[d] = grab ((size_t) p.np, 8)) ||
+      bad = !(p.x[d] = try_grab ((size_t) p.np, 8)) ||
         io.read (io.ctx, h.x + (uint64_t) d * pad8 (8 * h.N[0]),
                  p.x[d], 8 * p.np);
     for (int k = 1; k <= h.m && !bad; k++) {
       uint64_t a = (uint64_t) (k + 1) * h.N[k];
       p.ns[k] = h.N[k];
-      bad = !(p.fv[k] = grab ((size_t) a, 4)) ||
+      bad = !(p.fv[k] = try_grab ((size_t) a, 4)) ||
         io.read (io.ctx, h.v[k], p.fv[k], 4 * a);
       p.v[k] = p.fv[k];
     }
@@ -844,7 +844,7 @@ static int whole_restart (Hmesh * M, const char * path)
     o[d] = h.origin[d];
   bad = bad || check_piece (&h, &p, o, s);
   if (!bad) {
-    bad = !(p.data = grab ((size_t) h.n, sizeof (void **)));
+    bad = !(p.data = try_grab ((size_t) h.n, sizeof (void **)));
     for (int k = 0; k <= h.m && !bad; k++) {
       uint64_t run[2] = { 0, h.N[k] };
       bad = read_fields (&io, &h, &p, k, run, 1, NULL);
@@ -871,6 +871,7 @@ static int whole_restart (Hmesh * M, const char * path)
 #include "tree.h"
 #include "tree-mpi.h"
 #include "hmesh-mpi-impl.h"
+#include "hmesh-utils.h"
 #ifdef _MPI
   #include <mpi.h>
 #endif
@@ -1048,20 +1049,6 @@ static int peers (const int ** peer)
 #endif
   *peer = NULL;
   return 0;
-}
-
-/* r's place among the peers, or -1 */
-static int peer_slot (const int * peer, int np, int r)
-{
-  int lo = 0, hi = np;
-  while (lo < hi) {
-    int c = (lo + hi) / 2;
-    if (peer[c] < r)
-      lo = c + 1;
-    else
-      hi = c;
-  }
-  return lo < np && peer[lo] == r ? lo : -1;
 }
 
 /* send[i] to peer[i], recv[i] from it: the sizes, then the bytes, point to

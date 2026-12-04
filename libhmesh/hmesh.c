@@ -7,6 +7,7 @@
 #include <math.h>
 
 #include "hmesh.h"
+#include "hmesh-utils.h"
 
 const int HM_TAG (HM_DIMENSION) = HM_DIMENSION;
 const int HM_EL_TAG = 1;
@@ -35,18 +36,12 @@ int hm_edge_fits (const Hmesh * M, const double * a, const double * b)
   return sqrt (l) < HM_EDGE_FACTOR * h;
 }
 
-static void point_of (const Hmesh * M, uint32_t v, double * x)
-{
-  for (int d = 0; d < HM_DIMENSION; d++)
-    x[d] = M->x[d][v];
-}
-
 /* every edge of the simplex v [0 ... k] fits */
 static int edges_fit (const Hmesh * M, int k, const uint32_t * v)
 {
   for (int i = 0; i <= k; i++)
     for (int j = 0; j < i; j++) {
-      double a[HM_DIMENSION], b[HM_DIMENSION];
+      double a[3], b[3];          /* point_of (): 3, zero padded */
       point_of (M, v[i], a), point_of (M, v[j], b);
       if (!hm_edge_fits (M, a, b))
         return 0;
@@ -280,7 +275,7 @@ int hm_vertex_move (Hmesh * M, uint32_t v, const double * x)
   if (M->dim >= 1 && M->level[0].use[v] != HM_NONE) {
     uint32_t h0 = M->level[0].use[v], h = h0;
     do {
-      double b[HM_DIMENSION];
+      double b[3];
       point_of (M, M->level[1].vert[h], b);
       if (!hm_edge_fits (M, x, b))
         return -1;

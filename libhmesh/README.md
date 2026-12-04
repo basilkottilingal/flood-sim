@@ -684,6 +684,16 @@ what threads, a GPU and MPI add: `doc/remesh.tex`.
   `lmax` (no split makes an edge longer than its triangle's longest);
   `hm_collapse_short` makes no edge above `lmax`. A refused edge is not
   tried again by the same call.
+- **The loops' queue**: `libutils/heap.h`, a 4-ary min-heap of (key, edge
+  id) pairs packed in one array, ties by the smaller id. Lazy: nothing
+  leaves it but by a pop; a popped edge that is dead, or whose length is
+  no longer its key, is dropped (its new length was pushed when a split or
+  collapse made or moved its point). On the 491 thousand triangles of a
+  jittered sphere, the collapses' pops fell by a third when a redundant
+  push of the changed edges was dropped; the loops are 1 to 5 % faster
+  than with the binary heap before (2.36 s for 459 thousand splits, 10.1
+  s for 581 thousand collapses), the meshes bit for bit the same. The
+  heap is a small share: a collapse's 17 us go to its tests and remaking.
 - **Flip** `hm_flip (M, e)` (surfaces): `(p, q, c)`, `(q, p, d)` become
   `(p, d, c)`, `(q, c, d)`; `e` goes, `(c, d)` comes with `e`'s fields.
   Refused unless the two triangles are coherent, `c` and `d` differ and
@@ -822,6 +832,13 @@ Not yet: points on a boundary, junction or feature collapsed onto them
 (and the volume where a surface meets the box: its points there kept,
 not given back), the rounds for threads, a GPU and MPI (a flip's give-back reaches `c`'s and
 `d`'s stars: its region for conflicts grows to them).
+
+A future option for the loops' queue: an **indexed heap** (each edge's
+slot kept, so an entry is updated or deleted in place, O(log n)): no dead
+or stale entries, the pops as many as the edges tried (435 thousand
+instead of 3.2 million on the benchmark's setup), the order and so the
+meshes the same with ties by id. Not done: the heap is a small share of a
+loop now (a collapse's 17 us go to its tests and remaking).
 
 ### On a partitioned mesh: rounds (written so far: splits, smoothing, projection, flips, collapses)
 

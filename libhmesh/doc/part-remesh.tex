@@ -213,11 +213,79 @@ read by \fn{hm\_part\_get}.
 \fn{long}; one blocking wait over all processes.
 
 \subsection{Owners}
+\label{sec:owners}
 
-\fn{hm\_part\_set\_owners} (S3): every held point's owner from its
-position (the key of the node at the deepest level, searched in the
-partition's first keys), then every simplex's, the least of its points'.
-$O(\text{held simplices})$, no message.
+\fn{hm\_part\_set\_owners} (\fn{set\_owners} in \fn{hmesh-mpi.c}; S3):
+every held simplex's owner, stored in an \fn{int32} field a level
+(\fn{P->owner[k]}), computed here from the positions alone, no message.
+$K_0 \le K_1 \le \cdots \le K_{npe}$ are the partition's first keys
+(\fn{key\_first}, libb-amr's table, the same on every process): process
+$r$ owns the Morton keys in $[K_r, K_{r+1})$.
+
+\begin{algorithm}[H]
+  \caption{\fn{set\_owners (P)} on any process}
+  \begin{algorithmic}[1]
+    \Statex \emph{1. a point: the owner of the place it is at}
+    \ForAll{held points $v$, at $x$}
+      \State $i_d \gets \lfloor (x_d - o_d)\, 2^L / h_0 \rfloor$, clamped to
+        $[0, 2^L - 1]$ \Comment{$L$ the deepest level, $o$, $h_0$ the
+        domain}
+      \State $\kappa \gets$ the Morton key of the node $(L, i)$
+        \Comment{\fn{point\_key}}
+      \State $\varrho(v) \gets$ the $r$ with $K_r \le \kappa < K_{r+1}$
+        \Comment{\fn{key\_owner}: a binary search}
+    \EndFor
+    \Statex \emph{2. a simplex: the least of its points' owners (the min
+      rule)}
+    \For{$k = 1, \ldots, m$}
+      \ForAll{held $k$-simplices $s = (v_0, \ldots, v_k)$}
+        \State $\varrho(s) \gets \min_i \varrho(v_i)$
+      \EndFor
+    \EndFor
+  \end{algorithmic}
+\end{algorithm}
+\noindent Without a partitioned tree (\fn{tree\_get\_partition} null) every
+point is this process's.
+
+\textbf{Why so.}
+\begin{itemize}
+  \item \emph{No message, the same everywhere}: the positions are exact
+    copies on every process that holds a point, and the key table is the
+    same everywhere, so every process computes the same owners for what it
+    holds, ghosts included. A point of a fetched star or far beyond any
+    leaf here still has an owner: the key intervals cover the domain.
+  \item \emph{By the place, not by a leaf}: the key of the deepest-level
+    node, not a search of the tree's leaves, so it needs no leaf here
+    (what a process holds may reach past its own leaves and layer). The
+    key lies in exactly one interval, whatever the leaf there.
+  \item \emph{The min rule}: unique, and the owner of a simplex owns one of
+    its points, so it holds that point's star whole (proposition ``stars''
+    in \fn{hmesh.tex}): every coface of what it owns. The owners' copies
+    are therefore the true ones (section~\ref{sec:refresh}), and an owned
+    simplex's region lies within two ghost cells of its owner's leaves.
+  \item \emph{Ghosts too}: the rounds read the owners of held ghosts (the
+    receivers of a change, the candidates $\varrho(e) = me$, the stale
+    copies dropped at a fetched point), and the refresh compares them with
+    each peer.
+\end{itemize}
+
+\textbf{When.} Whenever positions or connections change: in
+\fn{hm\_part\_distribute}, the step (\fn{hm\_part\_advect}, S3), the
+refresh (after the insertions, before the drop), and every round: once in
+the splits, moves and flips, twice in the collapses (after the fetched
+stars, after the changes), and at the start of each call.
+
+\textbf{What it costs.} A point: $L$ levels of bit interleaving and $\log_2
+npe$ comparisons; a simplex: $k + 1$ reads. So $O(n_0 (L + \log npe) +
+\sum_k (k + 1)\, n_k)$ over the \emph{held} mesh, every call, though a round
+changes few positions: on the profile (section~\ref{sec:weak}) 93 calls,
+1.43 s on one process; 120 calls, 2.27 s on 8.
+
+\textbf{Savings the code shows} (not made): in a round only the moved
+points (a collapse's $a$, the moves) and the new ones (a split's) change
+owner, and only the simplices at them: their owners alone could be made
+again, from a list the round keeps; the point keys could be kept in a
+field and made again only for those points.
 
 \subsection{Entries and their insertion}
 \label{sec:entries}
@@ -237,23 +305,128 @@ entry's.
 \subsection{The refresh}
 \label{sec:refresh}
 
-\fn{hm\_part\_refresh} (S5, S6), the end of every partitioned call:
-\begin{enumerate}
-  \item for every held simplex and every peer, whether the peer must hold
-    it: it owns it, or its grown box meets one of the peer's leaves
-    (\fn{box\_meets\_rank}: a walk of the Morton tree from the root,
-    deciding a node by its box against the peer's key interval; no
-    lookup); a bit mask per simplex (at most 64 peers: more is refused),
-    closed under faces from the top down;
-  \item each owner recounts $n_f$ of what it owns from its own star, then
-    sends an entry of each simplex it owns to every peer whose bit is set;
-  \item each receiver inserts; owners again; every simplex it neither owns
-    nor was sent is removed (the stale ghosts go here);
-  \item the levels compacted owned first along the curve, the cache kept,
-    the id map rebuilt.
-\end{enumerate}
-One exchange; the masks cost $O(\text{held} \times \text{peers} \times
-\text{tree depth})$.
+\fn{hm\_part\_refresh} (\fn{refresh} in \fn{hmesh-mpi.c}; S5, S6), the end
+of every partitioned call: each process is made to hold exactly its set
+\begin{align*}
+  A_r = {} & \{\, s : \varrho(s) = r \,\} \\
+  {} \cup {} & \{\, s : \text{the box of } s \text{ grown by } \tfrac12
+    \max h \text{ at its points meets a leaf of } r \,\},
+\end{align*}
+closed under faces,
+with current copies, its own simplices first. Between rounds a process
+may keep stale ghosts (section~\ref{sec:data}); the refresh is what makes
+them harmless: the owners send the truth, and what is not sent goes.
+
+\begin{algorithm}[H]
+  \caption{\fn{refresh (P)} on process $me$, peers $p_0, \ldots, p_{n_p -
+    1}$ ($n_p \le 64$)}
+  \begin{algorithmic}[1]
+    \Statex \emph{1. who must hold each simplex: a bit a peer}
+    \For{$k = m, \ldots, 0$}
+      \ForAll{held $k$-simplices $s$} \Comment{owned or ghost}
+        \State $B \gets$ the box of $s$, grown by $\frac12$ the largest cell
+          at its points (\fn{grown\_box})
+        \For{$i = 0, \ldots, n_p - 1$}
+          \If{$\varrho(s) = p_i$ \textbf{or} $B$ meets a leaf of $p_i$
+            (\fn{box\_meets\_rank}: a tree walk)}
+            \State $\mathit{mask}_k[s] \gets \mathit{mask}_k[s] \mid 2^i$
+          \EndIf
+        \EndFor
+      \EndFor
+    \EndFor
+    \Statex \emph{2. closed under faces: who holds a simplex holds its faces}
+    \For{$k = m, \ldots, 1$}
+      \ForAll{held $k$-simplices $s$, each facet $f$ of $s$}
+        \State $\mathit{mask}_{k-1}[f] \gets \mathit{mask}_{k-1}[f] \mid
+          \mathit{mask}_k[s]$
+      \EndFor
+    \EndFor
+    \Statex \emph{3. each owner sends what it owns, current, to who must
+      hold it}
+    \For{$k = 0, \ldots, m$}
+      \ForAll{$k$-simplices $s$ with $\varrho(s) = me$}
+        \If{$k < m$} $n_f[s] \gets$ the cofaces of $s$ held here
+          \Comment{the owner holds its star}
+        \EndIf
+        \ForAll{peers $i$ with bit $i$ of $\mathit{mask}_k[s]$}
+          \State append $s$'s entry to $\mathit{send}_i$: level, its points'
+            global ids in its orientation (a point: its position), $n_f$,
+            fields
+        \EndFor
+      \EndFor
+    \EndFor
+    \State exchange with the peers (tag 300) \Comment{sizes, then bytes:
+      two waits}
+    \Statex \emph{4. the receivers add what they lack, faces first}
+    \For{$k = 0, \ldots, m$; every entry received}
+      \If{a point} known global id: its position overwritten; else
+        \fn{hm\_vertex\_add}, its id into the hash
+      \Else{} \fn{hm\_find} by its points, else \fn{hm\_add} (the edge
+        length not checked)
+      \EndIf
+      \State $n_f$ and fields set; $s$ marked \emph{seen}
+    \EndFor
+    \Statex \emph{5. owners again, then what is neither owned nor sent
+      goes}
+    \State \fn{set\_owners (P)} \Comment{S3: points by position, the rest
+      by the min rule}
+    \For{$k = m, \ldots, 0$} \Comment{tops first: a face loses its cofaces
+      first}
+      \ForAll{held $k$-simplices $s$ with $\varrho(s) \ne me$, not seen}
+        \State \fn{hm\_remove (M, k, s)}
+      \EndFor
+    \EndFor
+    \Statex \emph{6. order}
+    \State \fn{compact\_owned (P)}: owned simplices first, along the curve;
+      the id map rebuilt
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{Why each step.}
+\begin{itemize}
+  \item \emph{The owner's bit} (step 1): an owner holds its simplex even
+    where the box test would miss it.
+  \item \emph{The grown box} (step 1): the ghost criterion; a peer must
+    hold every simplex near its leaves for its cell-local work (the volume
+    fractions $c$ on its leaves and layer).
+  \item \emph{The closure} (step 2): a held triangle needs its edges and
+    points.
+  \item \emph{Only owners send} (step 3): the owner of a point holds its
+    whole star, and every change at a point is sent to its owner, so its
+    copies are the true ones, $n_f$ included; a ghost's may be stale or
+    partial. Ghost tops still matter in step 2, as cofaces of faces owned
+    here: the owner of a face holds every coface of it (it owns a point of
+    the face, the min rule), so their bits reach the face.
+  \item \emph{Overwritten} (step 4): positions and fields replaced, so an
+    existing ghost copy becomes current.
+  \item \emph{Not sent, dropped} (step 5): this removes the stale ghosts,
+    among them triangles whose points' owners never told this process of a
+    change. Tops first, as \fn{hm\_remove} refuses a face with cofaces.
+\end{itemize}
+
+\textbf{What it costs.}
+\begin{itemize}
+  \item \emph{The box tests}: one a held simplex, a peer and a level, each
+    a recursive walk from the root (\fn{meets}) that descends while a
+    node's key range is split between owners and the node meets the box:
+    $O(n_{\text{held}}\, n_p\, L\, 2^D)$ at worst. On 8 processes, 57.7 M
+    of the 85.8 M walks of the profile (section~\ref{sec:weak}): the
+    refresh 0.74 s on one process, 7.86 s on 8.
+  \item \emph{One exchange} (two waits); entries of 28 to 40 bytes and the
+    fields a simplex, to every peer that must hold it.
+\end{itemize}
+
+\textbf{Savings the code shows} (not made):
+\begin{itemize}
+  \item a simplex well inside the owned region meets no peer: a cheap test
+    of its distance to the cut, or the boxes of the peers' leaves near it
+    kept, would skip most walks;
+  \item masks are made for every held simplex, though only owners send:
+    the owned simplices and the stars of the owned points suffice (the
+    ghosts' bits matter only through faces owned here);
+  \item the walk starts again at the root for each peer: one walk giving
+    the set of ranks met would replace $n_p$ walks.
+\end{itemize}
 
 \subsection{Keys: the order of candidates}
 \label{sec:keys}

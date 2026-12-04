@@ -41,7 +41,7 @@ lib=$(pwd)
 amr=$lib/../libb-amr
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-src="$lib/hmesh.c $lib/../libutils/bits.c"
+src="$lib/hmesh.c $lib/../libutils/bits.c $lib/../libutils/heap.c"
 csrc="$src $lib/hmesh-clip.c"
 tsrc="$csrc $lib/hmesh-morton.c $lib/hmesh-tree.c $lib/hmesh-vof.c $lib/hmesh-implicit.c $amr/tree.c $amr/grid-scalar.c $amr/memindex.c $amr/voxel-memindex.c $amr/nano-vdb.c $amr/pool.c $amr/block-ghosts.c $amr/adapt.c"
 warn="-Wall -Wextra -Wshadow -Wconversion -Wsign-conversion -Wno-float-conversion"

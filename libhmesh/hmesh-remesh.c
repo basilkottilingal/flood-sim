@@ -14,23 +14,14 @@
 #include <math.h>
 
 #include "hmesh-remesh.h"
+#include "libutils/heap.h"
+#include "hmesh-utils.h"
 #ifdef EULERIAN_LAGRANGIAN               /* a partitioned mesh: rounds */
   #include "tree.h"
   #include "tree-mpi.h"
   #include "hmesh-mpi-impl.h"
 #endif
 
-#define D HM_DIMENSION
-
-static void * grow (void * p, size_t n, size_t e)
-{
-  void * q = realloc (p, (n ? n : 1) * e);
-  if (!q) {
-    fprintf (stderr, "hmesh-remesh: out of memory\n");
-    abort ();
-  }
-  return q;
-}
 
 /* an id hm_add () or hm_find () must give: the tests made sure of it */
 static uint32_t must (uint32_t s)
@@ -45,41 +36,7 @@ static uint32_t must (uint32_t s)
 
 /* -------- small lists of ids -------- */
 
-typedef struct {
-  uint32_t * v;
-  uint32_t   n, cap;
-} Ids;
-
-static void ids_push (Ids * L, uint32_t x)
-{
-  if (L->n == L->cap) {
-    L->cap = L->cap ? 2 * L->cap : 16;
-    L->v = grow (L->v, L->cap, sizeof (uint32_t));
-  }
-  L->v[L->n++] = x;
-}
-
-static int ids_has (const Ids * L, uint32_t x)
-{
-  for (uint32_t i = 0; i < L->n; i++)
-    if (L->v[i] == x)
-      return 1;
-  return 0;
-}
-
-static void ids_push_new (Ids * L, uint32_t x)
-{
-  if (!ids_has (L, x))
-    ids_push (L, x);
-}
-
 /* -------- the mesh about a simplex -------- */
-
-static void point_of (const Hmesh * M, uint32_t v, double * x)
-{
-  for (int d = 0; d < 3; d++)
-    x[d] = d < D ? M->x[d][v] : 0.;
-}
 
 /* the edges at point v, and their other ends */
 static void edges_at (const Hmesh * M, uint32_t v, Ids * E, Ids * N)
@@ -190,22 +147,6 @@ static int inside_point (const Hmesh * M, uint32_t v)
 
 /* -------- geometry -------- */
 
-static void normal (const double * p0, const double * p1, const double * p2,
-                    double * n)
-{
-  double u[3], w[3];
-  for (int d = 0; d < 3; d++)
-    u[d] = p1[d] - p0[d], w[d] = p2[d] - p0[d];
-  n[0] = u[1]*w[2] - u[2]*w[1];
-  n[1] = u[2]*w[0] - u[0]*w[2];
-  n[2] = u[0]*w[1] - u[1]*w[0];
-}
-
-static double dot3 (const double * u, const double * w)
-{
-  return u[0]*w[0] + u[1]*w[1] + u[2]*w[2];
-}
-
 /* the triangle turns: from the normal nb to na, an angle above
    HM_REMESH_TURN, or flat after (a flat triangle before is let be) */
 static int turns (const double * nb, const double * na)
@@ -216,14 +157,6 @@ static int turns (const double * nb, const double * na)
   if (bb == 0)
     return 0;
   return !(aa > 0) || ab < HM_REMESH_TURN * sqrt (aa * bb);
-}
-
-static double dist (const double * a, const double * b)
-{
-  double l = 0;
-  for (int d = 0; d < 3; d++)
-    l += (b[d] - a[d])*(b[d] - a[d]);
-  return sqrt (l);
 }
 
 /* the parameter of x on the segment a b, projected and clamped */
@@ -346,15 +279,15 @@ static uint32_t split_core (Hmesh * M, uint32_t e, const double * x)
       if (tri[i][j] != a && tri[i][j] != b)
         memcpy (xc, q[j], sizeof (xc));
     }
-    normal (q[0], q[1], q[2], nb);
+    normal3 (q[0], q[1], q[2], nb);
     double c1[3][3], c2[3][3];             /* b -> p, a -> p */
     for (int j = 0; j < 3; j++)
       for (int d = 0; d < 3; d++) {
         c1[j][d] = tri[i][j] == b ? xp[d] : q[j][d];
         c2[j][d] = tri[i][j] == a ? xp[d] : q[j][d];
       }
-    normal (c1[0], c1[1], c1[2], n1);
-    normal (c2[0], c2[1], c2[2], n2);
+    normal3 (c1[0], c1[1], c1[2], n1);
+    normal3 (c2[0], c2[1], c2[2], n2);
     ok = !turns (nb, n1) && !turns (nb, n2) && fits (M, xp, xc);
   }
   if (!ok) {
@@ -496,8 +429,8 @@ static int collapse_allowed (const Hmesh * M, uint32_t e, uint32_t a,
             point_of (M, v, q[j]);
             memcpy (r[j], v == a || v == b ? xx : q[j], sizeof (r[j]));
           }
-          normal (q[0], q[1], q[2], nb);
-          normal (r[0], r[1], r[2], na);
+          normal3 (q[0], q[1], q[2], nb);
+          normal3 (r[0], r[1], r[2], na);
           ok = !turns (nb, na);
         }
       }
@@ -517,7 +450,7 @@ static int collapse_allowed (const Hmesh * M, uint32_t e, uint32_t a,
         continue;
       double xu[3];
       point_of (M, u, xu);
-      ok = (lmax <= 0 || dist (xx, xu) <= lmax) && fits (M, xx, xu);
+      ok = (lmax <= 0 || dist3 (xx, xu) <= lmax) && fits (M, xx, xu);
     }
   }
   free (Ea.v), free (Na.v), free (Eb.v), free (Nb.v), free (T.v),
@@ -620,60 +553,13 @@ uint32_t hm_collapse (Hmesh * M, uint32_t e, const double * x, double lmax)
 
 /* -------- the loops -------- */
 
-/* a binary heap of (key, edge), the smallest key on top, ties by id */
-typedef struct {
-  double   * key;
-  uint32_t * id;
-  uint32_t   n, cap;
-} Heap;
-
-static int before (const Heap * H, uint32_t i, uint32_t j)
+/* the heap (libutils/heap.h: the smallest key first, ties by id): a push
+   refused for want of memory stops the program, as grow () does */
+static void push (Heap * H, double key, uint32_t e)
 {
-  return H->key[i] < H->key[j] ||
-    (H->key[i] == H->key[j] && H->id[i] < H->id[j]);
-}
-
-static void heap_swap (Heap * H, uint32_t i, uint32_t j)
-{
-  double k = H->key[i];
-  uint32_t s = H->id[i];
-  H->key[i] = H->key[j], H->id[i] = H->id[j];
-  H->key[j] = k, H->id[j] = s;
-}
-
-static void heap_push (Heap * H, double key, uint32_t id)
-{
-  if (H->n == H->cap) {
-    H->cap = H->cap ? 2 * H->cap : 1024;
-    H->key = grow (H->key, H->cap, sizeof (double));
-    H->id = grow (H->id, H->cap, sizeof (uint32_t));
-  }
-  uint32_t i = H->n++;
-  H->key[i] = key, H->id[i] = id;
-  while (i > 0 && before (H, i, (i - 1) / 2)) {
-    heap_swap (H, i, (i - 1) / 2);
-    i = (i - 1) / 2;
-  }
-}
-
-static void heap_pop (Heap * H, double * key, uint32_t * id)
-{
-  *key = H->key[0], *id = H->id[0];
-  H->n--;
-  if (!H->n)
-    return;
-  H->key[0] = H->key[H->n], H->id[0] = H->id[H->n];
-  uint32_t i = 0;
-  for (;;) {
-    uint32_t l = 2 * i + 1, r = l + 1, s = i;
-    if (l < H->n && before (H, l, s))
-      s = l;
-    if (r < H->n && before (H, r, s))
-      s = r;
-    if (s == i)
-      break;
-    heap_swap (H, i, s);
-    i = s;
+  if (heap_push (H, key, e)) {
+    fprintf (stderr, "hmesh-remesh: out of memory\n");
+    abort ();
   }
 }
 
@@ -682,7 +568,7 @@ static double edge_length (const Hmesh * M, uint32_t e)
   double a[3], b[3];
   point_of (M, hm_vertex (M, 1, e, 0), a);
   point_of (M, hm_vertex (M, 1, e, 1), b);
-  return dist (a, b);
+  return dist3 (a, b);
 }
 
 /* the edges at v that qualify, onto the heap (key sign: s) */
@@ -694,43 +580,42 @@ static void push_edges_at (const Hmesh * M, Heap * H, uint32_t v, double s,
   for (uint32_t i = 0; i < E.n; i++) {
     double l = edge_length (M, E.v[i]);
     if (s * l < s * bound)
-      heap_push (H, s * l, E.v[i]);
+      push (H, s * l, E.v[i]);
   }
   free (E.v);
 }
 
 /* splits (s = -1: the longest first, l > lmax) or collapses (s = 1: the
-   shortest first, l < lmin). A refused edge is marked with its length,
-   by its id (ids are reused: a new edge there has another length, or is
-   tested again): not tried again */
+   shortest first, l < lmin). The heap is lazy: nothing leaves it but by a
+   pop, and a popped edge that is dead, or whose length is not its key, is
+   dropped (an edge changes length only when a split or collapse made or
+   moved one of its points, and push_edges_at () pushed it then with its
+   new length). A refused edge is marked with its length, by its id (ids
+   are reused: a new edge there has another length, or is tested again):
+   not tried again */
 static long loop (Hmesh * M, int split, double bound, double lmax,
                   int volume)
 {
   if (M->dim < 1 || M->dim > 2 || !(bound > 0))
     return 0;
   double s = split ? -1 : 1;
-  Heap H = { NULL, NULL, 0, 0 };
+  Heap H = HEAP_EMPTY;
   hm_foreach (M, 1, e) {
     double l = edge_length (M, e);
     if (s * l < s * bound)
-      heap_push (&H, s * l, e);
+      push (&H, s * l, e);
   }
   double * refused = NULL;              /* by edge id, NaN: not refused */
   uint32_t rcap = 0;
   long made = 0;
-  while (H.n) {
-    double key;
-    uint32_t e;
-    heap_pop (&H, &key, &e);
+  double key;
+  uint32_t e;
+  while (heap_pop (&H, &key, &e) == 0) {
     if (!hm_alive (M, 1, e))
       continue;
     double l = edge_length (M, e);
-    if (s * l != key) {                  /* changed since: again, if it
-                                            still qualifies */
-      if (s * l < s * bound)
-        heap_push (&H, s * l, e);
+    if (s * l != key)                   /* changed since: pushed again then */
       continue;
-    }
     if (e < rcap && refused[e] == l)
       continue;
     uint32_t v;
@@ -757,7 +642,8 @@ static long loop (Hmesh * M, int split, double bound, double lmax,
     made++;
     push_edges_at (M, &H, v, s, bound);
   }
-  free (H.key), free (H.id), free (refused);
+  heap_free (&H);
+  free (refused);
   return made;
 }
 
@@ -834,11 +720,6 @@ static int oriented (const Hmesh * M, uint32_t t, uint32_t a, uint32_t b,
   return 0;
 }
 
-static double norm3 (const double * n)
-{
-  return sqrt (n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
-}
-
 /* every point's valence and kind (point_kind ()), by one pass over the
    edges: what a sweep of flips reads, kept up to date by it */
 static void valences_kinds (const Hmesh * M, uint32_t * val,
@@ -894,7 +775,7 @@ static uint32_t flip_core (Hmesh * M, uint32_t e, const uint32_t * val,
     double xp[3], xq[3], xc[3], xd[3], n1[3], n2[3], m1[3], m2[3], ns[3];
     point_of (M, p, xp), point_of (M, q, xq);
     point_of (M, c, xc), point_of (M, d, xd);
-    normal (xp, xq, xc, n1), normal (xq, xp, xd, n2);
+    normal3 (xp, xq, xc, n1), normal3 (xq, xp, xd, n2);
     double l1 = norm3 (n1), l2 = norm3 (n2);
     /* nearly flat: the quad's two normals within HM_FLIP_PLANAR */
     ok = l1 > 0 && l2 > 0 && n1[0]*n2[0] + n1[1]*n2[1] + n1[2]*n2[2] >=
@@ -902,7 +783,7 @@ static uint32_t flip_core (Hmesh * M, uint32_t e, const uint32_t * val,
     if (ok) {
       for (int k = 0; k < 3; k++)
         ns[k] = n1[k] / l1 + n2[k] / l2;
-      normal (xp, xd, xc, m1), normal (xq, xc, xd, m2);
+      normal3 (xp, xd, xc, m1), normal3 (xq, xc, xd, m2);
       ok = !turns (ns, m1) && !turns (ns, m2) && fits (M, xc, xd);
     }
   }
@@ -1034,7 +915,7 @@ int hm_volume_gradient (const Hmesh * M, uint32_t v, double * g)
       point_of (M, t[(k + 1) % 3], a), point_of (M, t[(k + 2) % 3], b);
       for (int d = 0; d < 3; d++)
         a[d] -= x[d], b[d] -= x[d];
-      normal (o, a, b, n);              /* (a - x) x (b - x) */
+      normal3 (o, a, b, n);              /* (a - x) x (b - x) */
       for (int d = 0; d < 3; d++)
         g[d] += n[d] / 6;
     }
@@ -1086,7 +967,7 @@ static int give_back (Hmesh * M, uint32_t v, double dv)
         point_of (M, u, q[j]);
         memcpy (r[j], u == v ? y : q[j], sizeof (r[j]));
       }
-      normal (q[0], q[1], q[2], nb), normal (r[0], r[1], r[2], na);
+      normal3 (q[0], q[1], q[2], nb), normal3 (r[0], r[1], r[2], na);
       ok = !turns (nb, na);
     }
     free (T.v);
@@ -1131,13 +1012,13 @@ int hm_collapse_point (const Hmesh * M, uint32_t e, double * x)
           q[j][d] -= mid[d];
       }
       double o0[3] = { 0, 0, 0 };
-      normal (o0, q[1], q[2], n);         /* det [q0, q1, q2] = q0 . n */
+      normal3 (o0, q[1], q[2], n);         /* det [q0, q1, q2] = q0 . n */
       dv0 -= dot3 (q[0], n) / 6;
       if (ids_has (&Te, U.v[i]))
         continue;                      /* gone with e */
       int k = t[0] == a || t[0] == b ? 0 : t[1] == a || t[1] == b ? 1 : 2;
       double o[3] = { 0, 0, 0 };
-      normal (o, q[(k + 1) % 3], q[(k + 2) % 3], n);
+      normal3 (o, q[(k + 1) % 3], q[(k + 2) % 3], n);
       for (int d = 0; d < 3; d++)
         N[d] += n[d] / 6;              /* the new triangle (y, u, w) */
     }
@@ -1225,7 +1106,7 @@ static uint32_t flip_keep_volume (Hmesh * M, uint32_t e,
         for (int dd = 0; dd < 3; dd++)
           tri[2 * s2 + k][j][dd] = (s2 ? new0 : old0)[k][j][dd] - xp[dd];
       double o0[3] = { 0, 0, 0 };
-      normal (o0, tri[2 * s2 + k][1], tri[2 * s2 + k][2], n);
+      normal3 (o0, tri[2 * s2 + k][1], tri[2 * s2 + k][2], n);
       dv += (s2 ? 1 : -1) * dot3 (tri[2 * s2 + k][0], n) / 6;
     }
   if (dv == 0 || give_back (M, c, dv) == 0 || give_back (M, d, dv) == 0) {
@@ -1277,7 +1158,7 @@ static int smooth_target (const Hmesh * M, uint32_t v, double lambda,
       double q[3][3], n[3];
       for (int j = 0; j < 3; j++)
         point_of (M, hm_vertex (M, 2, T->v[i], j), q[j]);
-      normal (q[0], q[1], q[2], n);
+      normal3 (q[0], q[1], q[2], n);
       double a = 0.5 * norm3 (n);
       for (int d = 0; d < 3; d++) {
         ns[d] += n[d];
@@ -1305,7 +1186,7 @@ static int smooth_target (const Hmesh * M, uint32_t v, double lambda,
       point_of (M, u, q[j]);
       memcpy (r[j], u == v ? to : q[j], sizeof (r[j]));
     }
-    normal (q[0], q[1], q[2], nb), normal (r[0], r[1], r[2], na);
+    normal3 (q[0], q[1], q[2], nb), normal3 (r[0], r[1], r[2], na);
     ok = !turns (nb, na);
   }
   return ok;
@@ -1340,7 +1221,7 @@ static int smooth_adjust (Hmesh * M, uint32_t v, double * to)
       point_of (M, u, q[j]);
       memcpy (r[j], u == v ? to : q[j], sizeof (r[j]));
     }
-    normal (q[0], q[1], q[2], nb), normal (r[0], r[1], r[2], na);
+    normal3 (q[0], q[1], q[2], nb), normal3 (r[0], r[1], r[2], na);
     ok = !turns (nb, na);
   }
   free (Tv.v);
@@ -1565,7 +1446,7 @@ static void closest_on_triangle (const double * p, const double * a,
     double q1[3], q2[3], q3[3];
     closest_on_segment (p, a, b, q1), closest_on_segment (p, b, c, q2);
     closest_on_segment (p, c, a, q3);
-    double e1 = dist (p, q1), e2 = dist (p, q2), e3 = dist (p, q3);
+    double e1 = dist3 (p, q1), e2 = dist3 (p, q2), e3 = dist3 (p, q3);
     const double * r = e1 <= e2 && e1 <= e3 ? q1 : e2 <= e3 ? q2 : q3;
     memcpy (q, r, 3 * sizeof (double));
     return;
@@ -1879,7 +1760,7 @@ static void edge_key (const Hmesh * M, uint32_t e, double lref, int sign,
     K->x[d] = swap ? b[d] : a[d];
     K->x[3 + d] = swap ? a[d] : b[d];
   }
-  double c = floor (2. * log2 (dist (a, b) / lref));
+  double c = floor (2. * log2 (dist3 (a, b) / lref));
   long cls = isfinite (c) ? (long) c : 0;
   cls = cls < -2047 ? -2047 : cls > 2047 ? 2047 : cls;
   uint64_t level = (uint64_t) (2048 - sign * cls);   /* smaller first */
@@ -1957,19 +1838,6 @@ static void tuples_push (Tuples * L, const HmPart * P, int k, uint32_t t)
     L->t = grow (L->t, L->cap, sizeof (Tuple));
   }
   L->t[L->n++] = tuple_of (g, k);
-}
-
-static int peer_slot (const int * peer, int np, int r)
-{
-  int lo = 0, hi = np;
-  while (lo < hi) {
-    int c = (lo + hi) / 2;
-    if (peer[c] < r)
-      lo = c + 1;
-    else
-      hi = c;
-  }
-  return lo < np && peer[lo] == r ? lo : -1;
 }
 
 static uint64_t * gid_of (const HmPart * P)
