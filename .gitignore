@@ -13,3 +13,5 @@ libb-amr/backup/
 libb-amr/*_ranks.csv
 libb-amr/*_nodes.csv
 libb-amr/*_latency.csv
+libhmesh/teachme/*
+.papers/*
