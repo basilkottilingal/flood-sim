@@ -30,6 +30,7 @@ never with the cells inside a block.
 \end{definition}
 
 \begin{definition}[parent, children, family, ancestors]
+  \label{def:children}
   For $\ell(p) > 0$ the parent is $\pi(p) = (\ell - 1, \lfloor \mathbf{i}/2
   \rfloor)$. For $\ell(p) < \ell_{\max}$ and $c \in \{0, \ldots, 2^D - 1\}$
   the child is $\chi_c(p) = (\ell + 1, 2\mathbf{i} + \beta(c))$. The
@@ -356,6 +357,7 @@ message about owners, and the next repartition puts back (V2).
 \end{proof}
 
 \begin{definition}[graphs, edge cut]
+  \label{def:graphs}
   The node graph is $G_N = (T, E_N)$, $E_N = \{\{p, x\} : x \in N(p)\}$,
   undirected by proposition~\ref{prop:sym}. The leaf graph is $G_L =
   (\mathcal{L}, E_L)$, $E_L = \{\{p, q\} \subseteq \mathcal{L} : p \ne q,\

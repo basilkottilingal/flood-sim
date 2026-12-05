@@ -1,0 +1,577 @@
+% morton-surface.tex: is the surface of a run of the Morton curve bounded
+% by its volume? Build with make (msurf computes the tab-*.tex and *.dat).
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlist{nosep, leftmargin=1.4em}
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+\newtheorem{theorem}{Theorem}
+
+\definecolor{r0}{HTML}{0072B2}
+\definecolor{r1}{HTML}{E69F00}
+\definecolor{r2}{HTML}{009E73}
+\definecolor{r3}{HTML}{CC79A7}
+
+\newcommand{\fn}[1]{\texttt{#1}}
+% a table's rows from a file: the primitive \input, as \input inside
+% a tabular breaks \bottomrule
+\makeatletter
+\newcommand{\rows}[1]{\@@input #1 }
+\makeatother
+\input{tab-counts.tex}
+
+\title{The surface of a run of the Morton curve\\[2pt]
+  \large bounded in volume, not in nodes}
+\author{libb-amr notes}
+\date{}
+
+\begin{document}
+\maketitle
+
+\noindent
+A rank of libb-amr owns a run of the Morton curve over the leaves of the
+tree (\fn{doc/partition}, definition of $\mathcal{L}_r$). What it
+exchanges grows with the surface of that run, what it computes with the
+volume. This note asks whether the surface is bounded by the volume as for
+a compact region, $A \le C\,V^{(D-1)/D}$, over \emph{every} run and
+\emph{every} tree. The answer has two parts:
+\begin{itemize}
+  \item \emph{in volume} (cells, geometric measure): yes, for every tree,
+    with no 2:1 balance needed (theorem~\ref{thm:geo}); the proven
+    constant is loose, and an exhaustive search over every run of grids
+    up to $2^{18}$ cells puts the true one at 1.84 times a cube's in 2D
+    and 1.51 in 3D (section~\ref{sec:uniform});
+  \item \emph{in nodes} (leaves, face contacts): no constant exists
+    (proposition~\ref{prop:nobound}), but for a reason that has nothing
+    to do with the curve: a cube's worth of leaves can be refined along
+    its own boundary. What the curve adds is bounded
+    (proposition~\ref{prop:nodes}). Measured against recursive
+    coordinate bisection (RCB) and the Hilbert curve on the same trees,
+    the Morton pieces cut up to 1.5 times RCB's faces on uniform grids,
+    up to 2.3 times on a front cut into few pieces, and as many or fewer
+    on a front cut into many (section~\ref{sec:parts}).
+\end{itemize}
+
+% ======================================================================
+\section{Setting and measures}
+
+The notation is that of \fn{doc/partition}: $D \in \{2, 3\}$, levels
+$0 \ldots L$ ($L$ the finest level of the tree), $\mathcal{I}$ the
+indices, $M$ the Morton key at level $L$, $J(p)$ the key interval of a
+node. A tree $T$ has leaves $\mathcal{L}$, sorted by key: the curve. A
+\emph{run} (or segment) is $S = \{q \in \mathcal{L} : \sigma(a) \le
+\sigma(q) \le \sigma(b)\}$ for two leaves $a, b$. Lengths are in finest
+cells.
+
+\begin{definition}[measures]
+  For a set $S$ of leaves, with $\Omega(S)$ the union of their boxes:
+  \begin{itemize}
+    \item $V(S) = |\Omega(S)|$, the volume, in finest cells; $k(S) =
+      |S|$, the number of leaves;
+    \item $A(S) = |\partial \Omega(S)|$, the area of its boundary, in
+      finest faces (the domain's boundary counted), and $A_i(S)$ the part
+      inside the domain;
+    \item $F(S)$, the face contacts across the boundary: the pairs $(p,
+      q)$, $p \in S$, $q \in \mathcal{L} \setminus S$, whose boxes share
+      a piece of a face of positive measure. It is the node count of the
+      boundary: the leaf-to-leaf ghost transfers of $S$.
+  \end{itemize}
+  The normalised surfaces are
+  \[
+    s(S) = \frac{A(S)}{2D\, V(S)^{(D-1)/D}}, \qquad
+    s_i(S) = \frac{A_i(S)}{2D\, V(S)^{(D-1)/D}}, \qquad
+    s_n(S) = \frac{F(S)}{2D\, k(S)^{(D-1)/D}},
+  \]
+  each 1 for a cube of a uniform grid in the middle of the domain.
+\end{definition}
+
+In a uniform grid at level $L$, $k = V$ and $F = A_i$, so $s_n = s_i \le
+s$. With leaves of several sizes the two counts part: a leaf of level
+$\ell$ has volume $2^{D(L - \ell)}$ but counts 1 in $k$.
+
+% ======================================================================
+\section{In volume: bounded, for every tree}
+\label{sec:geo}
+
+\begin{proposition}[a run is a key interval]
+  \label{prop:interval}
+  The region of a run of leaves $a \ldots b$ is the union of the finest
+  cells whose keys lie in $I = [M(a), M(b) + |J(b)|)$. The interval
+  $I$ is the disjoint union of the key intervals of a set $\mathfrak{B}$
+  of nodes (\emph{blocks}), at most $2(2^D - 1)$ of each level, the
+  largest of level $\ell^*$ and contained in the run.
+\end{proposition}
+
+\begin{proof}
+  The key intervals of the leaves follow each other along the curve and
+  partition the keys (\fn{doc/partition}, proposition~1), so those of $a
+  \ldots b$ make up $I$. Take for $\mathfrak{B}$ the maximal dyadic
+  intervals inside $I$ (the canonical decomposition). Let $C$ be the
+  smallest node with $J(C) \supseteq I$, and $a \preceq \chi_i(C)$, $b
+  \preceq \chi_j(C)$. Below $\chi_i(C)$, $I$ is a suffix: at each level
+  it holds at most the $2^D - 1$ later siblings of the node holding
+  $M(a)$. Below $\chi_j(C)$, a prefix: at most $2^D - 1$ earlier
+  siblings a level. Between them the children $\chi_c(C)$, $i < c < j$,
+  at most $2^D - 2$. So at most $2(2^D - 1)$ blocks a level.
+\end{proof}
+
+\begin{theorem}[bounded in volume]
+  \label{thm:geo}
+  For every tree, 2:1 balanced or not, and every run $S$,
+  \[
+    A(S) \le 2D\, c_D\, V(S)^{(D-1)/D}, \qquad
+    c_D = \frac{2(2^D - 1)\, 2^{D-1}}{2^{D-1} - 1}:
+  \]
+  $s(S) \le c_2 = 12$ in 2D and $s(S) \le c_3 = 56/3 \approx 18.7$ in 3D.
+\end{theorem}
+
+\begin{proof}
+  The boundary of a union is inside the union of the boundaries, so
+  $A(S) \le \sum_{B \in \mathfrak{B}} A(B)$. A block of level $\ell$ is a
+  cube of side $h_\ell = 2^{L - \ell}$, $A(B) = 2D\, h_\ell^{D-1}$. With
+  proposition~\ref{prop:interval}, writing $h^* = h_{\ell^*}$ for the
+  largest block,
+  \[
+    A(S) \le 2(2^D - 1)\, 2D \sum_{j \ge 0} \big(h^* 2^{-j}\big)^{D-1}
+      = 2(2^D - 1)\, 2D\, \frac{2^{D-1}}{2^{D-1} - 1}\, (h^*)^{D-1},
+  \]
+  and $(h^*)^D \le V(S)$ as that block is in the run.
+\end{proof}
+
+The bound does not see the tree: the region of a run depends only on the
+key interval $I$. So the largest $s$ over all runs of all trees with
+finest level $L$ is the largest over all key intervals at level $L$,
+that is over all runs of the \emph{uniform} grid of level $L$; and it can
+only grow with $L$ (a grid embeds in the next, scaled). The search of
+section~\ref{sec:uniform} computes it.
+
+% ======================================================================
+\section{In nodes: not bounded, and why}
+\label{sec:nodes}
+
+\begin{proposition}[what the curve adds]
+  \label{prop:nodes}
+  Let $T$ be a tree and $S$ a run with blocks $\mathfrak{B}$. Every block
+  is a node of $T$, and
+  \[
+    F(S) \le \sum_{B \in \mathfrak{B}} F(B),
+  \]
+  $F(B)$ the face contacts across the boundary of the leaves below $B$:
+  the surface of a run in nodes is at most that of at most $2(2^D - 1)$
+  subtrees a level.
+\end{proposition}
+
+\begin{proof}
+  A leaf $q \in S$ has $J(q) \subseteq I$, a dyadic interval inside $I$,
+  so inside one maximal one: $q$ lies below one block. A block $B$ is a
+  union of leaf intervals; were it strictly inside a leaf's interval,
+  that interval, dyadic and inside $I$, would contradict maximality. So
+  $B$ is a node of $T$ with its leaves in $S$. A contact $(p, q)$ across
+  $\partial \Omega(S)$ has $p$ below some block $B$ and $q \notin S$,
+  so outside $B$: it is a contact across $\partial \Omega(B)$.
+\end{proof}
+
+In a uniform grid $F(B) = A_i(B) \le 2D\, h^{D-1}$, and the sum is that of
+theorem~\ref{thm:geo}. In a tree with leaves of many sizes $F(B)$ counts
+the leaves on $\partial B$, and these need not be few.
+
+\begin{proposition}[no bound in nodes]
+  \label{prop:nobound}
+  There is no $C$ with $F(S) \le C\, k(S)^{(D-1)/D}$ for every run of
+  every 2:1 balanced tree: take the tree refined to level $L$ at the
+  boundary of $B = \chi_0(\mathrm{root})$ inside the domain (the
+  \emph{boxedge} trees), and $S$ the leaves below $B$, a run. Then $F(S)
+  / k(S)$ tends to a constant and $s_n(S)$ grows like $k^{1/D}$
+  (table~\ref{tab:boxedge}).
+\end{proposition}
+
+\begin{proof}
+  On each of the $D$ faces of $B$ inside the domain lie $(2^{L-1})^{D-1}$
+  finest faces, each a contact: $F(S) \ge D\, 2^{(L-1)(D-1)}$. Below $B$,
+  2:1 balance grades the leaves away from those faces: level $L - j$
+  takes a layer of a bounded number of leaves across, so $k(S) \le C'
+  \sum_j 2^{(L-1-j)(D-1)} \le C''\, 2^{(L-1)(D-1)}$. Hence $F/k \ge
+  D/C''$ and $s_n \ge c\, k^{1/D}$.
+\end{proof}
+
+$S$ is a cube in a corner of the domain, $s(S) = 1$ and $s_i(S) = 1/2$:
+the run is as compact as a region can be. The node count is large
+because the \emph{tree} put all its leaves on the boundary, and any
+partition with this piece, by any method, would pay the same. So the
+question for a partitioner in nodes is relative: how much more than
+another method on the same tree. Section~\ref{sec:parts} measures it.
+
+% ======================================================================
+\section{Every run of a uniform grid}
+\label{sec:uniform}
+
+By section~\ref{sec:geo}, the largest $s$ over every run of every tree
+with finest level $L$ is the largest over the runs of the uniform grid of
+level $L$. \fn{msurf.c} computes it exactly: for each start $a$ it adds
+the leaves $b = a, a + 1, \ldots$ one at a time, updating $A$, $V$ and $F$
+in $O(2D)$ from the neighbours already in the run (a neighbour $q$ is in
+$[a, b)$ iff its position is), $n(n+1)/2$ runs in all: $3.4 \cdot
+10^{10}$ for $n = 2^{18}$, on 16 threads.
+
+\begin{table}[h]
+  \centering\small
+  \begin{tabular}{@{}cr r ccc c@{}}
+    \toprule
+    & $L$ & $n$ & $\max s$ & $k$ at the max & $\max s$, $k \ge n/64$
+      & $\max s_i$, $k \ge n/64$ \\
+    \midrule
+    \rows{tab-uniform.tex}
+    \bottomrule
+  \end{tabular}
+  \caption{Every run of the uniform grid of level $L$. The bound of
+    theorem~\ref{thm:geo} is $c_2 = 12$, $c_3 = 18.7$. $s_i$ leaves out
+    the domain's boundary.}
+  \label{tab:uniform}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \begin{subfigure}[b]{0.40\textwidth}
+    \centering
+    \input{tab-worst.tex}
+    \begin{tikzpicture}[scale=0.85]\input{fig-worst.tex}\end{tikzpicture}
+    \caption{The run of largest $s$ at $L = \worstl$: $k = \worstk$
+      cells from position \worsta, $s = \worsts$. Thick lines: the
+      dyadic squares.}
+    \label{fig:worst}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.56\textwidth}
+    \centering
+    \begin{tikzpicture}
+      \begin{axis}[width=\textwidth, height=6.2cm, xmode=log,
+          log basis x=2, xlabel={$k$, the class $[k, 2k)$},
+          ylabel={largest $s$ in the class}, ymin=0.9, ymax=1.95,
+          legend pos=south east, legend style={font=\scriptsize},
+          tick label style={font=\scriptsize}, unbounded coords=jump]
+        \addplot[r0, thick, mark=*, mark size=1.2pt] table[x=k,
+          y expr={\thisrow{L} == 9 ? \thisrow{sigma} : nan}]
+          {bins-uniform-2d.dat};
+        \addplot[r1, thick, mark=square*, mark size=1.2pt] table[x=k,
+          y expr={\thisrow{L} == 6 ? \thisrow{sigma} : nan}]
+          {bins-uniform-3d.dat};
+        \addplot[r0, dashed] table[x=k,
+          y expr={\thisrow{L} == 9 ? \thisrow{inner} : nan}]
+          {bins-uniform-2d.dat};
+        \addplot[r1, dashed] table[x=k,
+          y expr={\thisrow{L} == 6 ? \thisrow{inner} : nan}]
+          {bins-uniform-3d.dat};
+        \legend{2D $L{=}9$, 3D $L{=}6$, 2D $s_i$, 3D $s_i$}
+      \end{axis}
+    \end{tikzpicture}
+    \caption{The largest $s$ (solid) and $s_i$ (dashed) among the runs of
+      $k$ to $2k - 1$ cells.}
+    \label{fig:bins}
+  \end{subfigure}
+  \caption{The worst runs of a uniform grid.}
+\end{figure}
+
+What the search shows (table~\ref{tab:uniform},
+figure~\ref{fig:bins}):
+\begin{itemize}
+  \item \emph{The supremum converges, and is small.} In 2D, $\max s$ is
+    1.414, 1.633, 1.732, 1.809, 1.830, 1.835, 1.837, 1.8370, 1.8371 for
+    $L = 1 \ldots 9$, the steps shrinking about four times a level: the
+    limit is $\sigma^*_2 \approx 1.837$. In 3D, 1.323, 1.448, 1.490,
+    1.507, 1.510, 1.511 for $L = 1 \ldots 6$, the steps shrinking 3 to 8
+    times a level: $\sigma^*_3 \approx 1.511$. So
+    no run of any tree has more than 1.84 (2D) or 1.52 (3D) times a
+    cube's boundary for its volume, 6.5 and 12 times below the proven
+    $c_D$.
+  \item \emph{It is reached by large runs.} The worst run has about $n/6$
+    cells in 2D (684 of 4\,096, 43\,692 of 262\,144), and the largest $s$
+    of each size class is near the limit from $k \approx 32$ up: it is
+    not a small-run effect. The classes oscillate with period $D$ in
+    $\log_2 k$, the highest at $k \in [2^{Dj + D - 1}, 2^{Dj + D})$ in
+    2D and $[2^{Dj+2}, 2^{Dj+3})$ in 3D; only the runs near the whole
+    grid fall, as they become the domain.
+  \item \emph{Its shape} (figure~\ref{fig:worst}, the first of several
+    runs that tie) is that of the proof of proposition~10 of
+    \fn{doc/partition}: a suffix of the root's child 0 and a prefix of
+    its child 1. The large blocks lie on either side of the face the two
+    children share; toward the ends of the run they shrink into
+    one-cell staircases, which carry much boundary for little volume. A
+    finer level adds blocks whose boundary shrinks geometrically, as in
+    the proof of theorem~\ref{thm:geo}, so a larger grid adds little:
+    the supremum converges.
+  \item \emph{Inside the domain} ($s_i$) the large runs do better, as part
+    of their boundary is the domain's.
+\end{itemize}
+
+% ======================================================================
+\section{Every run of adaptive trees}
+\label{sec:adaptive}
+
+Four kinds of 2:1 balanced trees, refined from level 2 to $L$ where a
+criterion holds (\fn{msurf.c}): \emph{sphere}, the leaves meeting a
+sphere of radius 0.3 (a front); \emph{points}, the leaves within one
+leaf of three points (singularities); \emph{random}, each leaf divided
+with probability 0.38, by a hash of its index; \emph{boxedge}, the leaves
+meeting the boundary of $B = \chi_0(\mathrm{root})$ inside the domain
+(proposition~\ref{prop:nobound}). Every run of trees up to 70\,000 leaves
+is searched, as in section~\ref{sec:uniform}.
+
+\begin{table}[h]
+  \centering\small
+  \begin{tabular}{@{}llr r cc r@{}}
+    \toprule
+    tree & & $L$ & $n$ & $\max s$ & $\max s_n$ & $k$ at $\max s_n$ \\
+    \midrule
+    \rows{tab-adaptive.tex}
+    \bottomrule
+  \end{tabular}
+  \caption{Every run of adaptive trees: the largest geometric and node
+    surfaces.}
+  \label{tab:adaptive}
+\end{table}
+
+\begin{table}[h]
+  \centering\small
+  \begin{tabular}{@{}cr rrr cc@{}}
+    \toprule
+    & $L$ & $n$ & $k(S)$ & $F(S)$ & $s_n(S)$ & $F/k$ \\
+    \midrule
+    \rows{tab-boxedge.tex}
+    \bottomrule
+  \end{tabular}
+  \caption{The run $S$ of the leaves below $B = \chi_0(\mathrm{root})$ in
+    the boxedge trees (proposition~\ref{prop:nobound}): $F/k$ tends to
+    $1/3$ in 2D and about $0.43$ in 3D, so $s_n$ grows like $k^{1/D}$.}
+  \label{tab:boxedge}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[width=0.62\textwidth, height=6cm, xmode=log,
+        log basis x=2, xlabel={$k$, the class $[k, 2k)$},
+        ylabel={largest $s_n$ in the class}, ymin=0, ymax=5.2,
+        legend pos=outer north east, legend style={font=\scriptsize},
+        tick label style={font=\scriptsize}, unbounded coords=jump]
+      \addplot[r0, thick, mark=*, mark size=1.2pt] table[x=k,
+        y expr={\thisrow{L} == 10 ? \thisrow{node} : nan}]
+        {bins-sphere-2d.dat};
+      \addplot[r1, thick, mark=square*, mark size=1.2pt] table[x=k,
+        y expr={\thisrow{L} == 6 ? \thisrow{node} : nan}]
+        {bins-sphere-3d.dat};
+      \addplot[r2, thick, mark=triangle*, mark size=1.4pt] table[x=k,
+        y expr={\thisrow{L} == 6 ? \thisrow{node} : nan}]
+        {bins-random-3d.dat};
+      \addplot[r3, thick, mark=diamond*, mark size=1.4pt] table[x=k,
+        y expr={\thisrow{L} == 10 ? \thisrow{node} : nan}]
+        {bins-boxedge-2d.dat};
+      \addplot[black!50, dashed, domain=1:16384, samples=2] {2};
+      \addplot[black!50, dotted, domain=1:16384, samples=2] {4};
+      \legend{sphere 2D $L{=}10$, sphere 3D $L{=}6$, random 3D $L{=}6$,
+        boxedge 2D $L{=}10$, $2^{D-1}$ (2D), $2^{D-1}$ (3D)}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{The largest node surface $s_n$ among the runs of $k$ to $2k -
+    1$ leaves. A single leaf whose neighbours are all finer has $s_n =
+    2^{D-1}$ (the dashed and dotted lines).}
+  \label{fig:nodebins}
+\end{figure}
+
+What the search shows:
+\begin{itemize}
+  \item \emph{In volume, nothing new.} On every adaptive tree $\max s$ is
+    at most the uniform grid's at the same $L$ (1.836 against 1.837 for
+    the 2D sphere at $L = 10$), as section~\ref{sec:geo} says it must be.
+  \item \emph{In nodes, the small runs set the maximum} on the sphere,
+    point and random trees: $\max s_n$ is 1.9 to 4.2, reached at $k \le
+    300$ in 2D and $k \le 6$ in 3D. One leaf with every neighbour finer
+    has $F = 2D\, 2^{D-1}$, $k = 1$, so $s_n = 2^{D-1}$: 2 in 2D, 4 in
+    3D. A run of a few such leaves does a little better or worse. These
+    are runs no partition makes (a piece has $N/n_{pe}$ leaves).
+  \item \emph{Large runs are compact in nodes too} on these trees: the
+    largest $s_n$ of a class falls with $k$ (figure~\ref{fig:nodebins}),
+    below 1.5 in 2D and about 1.1 in 3D past a few thousand leaves, as a run
+    of a front holds the leaves on both sides of it.
+  \item \emph{The boxedge trees grow without bound}, as
+    proposition~\ref{prop:nobound} says: $s_n$ of the run $B$ is 18.5 at
+    $L = 14$ in 2D and 5.6 at $L = 9$ in 3D, $F/k$ steady
+    (table~\ref{tab:boxedge}), and in the search the largest $s_n$ moves
+    to the large classes as $L$ grows (4.9 at $k = 3\,015$, $L = 10$).
+\end{itemize}
+
+% ======================================================================
+\section{Pieces of a partition, against RCB and Hilbert}
+\label{sec:parts}
+
+A partition does not make every run: it makes $P$ runs of about $n/P$
+leaves each. Here the curve is cut by libb-amr's middle rule, with the
+family rule (\emph{Morton}); the Hilbert curve \cite{skilling} is cut by
+the same rule (\emph{Hilbert}); and recursive coordinate bisection
+splits the leaf centres at the count median along the longest axis,
+$\lfloor P/2 \rfloor$ pieces to the lower side (\emph{RCB}). $P$ runs
+over $4^j$ and $3 \cdot 4^j$ with at least 16 leaves a piece: with
+$P = 4^j$ a uniform grid gives the three methods the same squares or
+slabs, and $3 \cdot 4^j$ shows the curves off the dyadic grid. For each
+partition: the face contacts between pieces (the cut), the largest halo
+$\max_r |H_r|$ (leaves touching a piece, corners included), the largest
+$s_n$ of a piece, and the most face-connected parts of a piece.
+
+\begin{table}[h]
+  \centering\small
+  \begin{tabular}{@{}llrr cc cc cc ccc@{}}
+    \toprule
+    & & & & \multicolumn{2}{c}{cut / RCB's}
+      & \multicolumn{2}{c}{$\max |H_r|$ / RCB's}
+      & \multicolumn{2}{c}{$\max s_n$} & \multicolumn{3}{c}{parts} \\
+    \cmidrule(lr){5-6} \cmidrule(lr){7-8} \cmidrule(lr){9-10}
+    \cmidrule(l){11-13}
+    tree & & $n$ & $P$ & M & H & M & H & M & R & M & H & R \\
+    \midrule
+    \rows{tab-parts.tex}
+    \bottomrule
+  \end{tabular}
+  \caption{Partitions: Morton with the family rule (M), Hilbert (H) and
+    RCB (R), for $P = 16$, 48, 768, 3072 (those with 16 leaves a piece
+    or more). All $P$ are in figure~\ref{fig:parts}.}
+  \label{tab:parts}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[name=two, width=0.49\textwidth, height=6cm, xmode=log,
+        log basis x=2, xlabel={$P$}, ylabel={cut / RCB's}, ymin=0.7,
+        ymax=2.5, title={2D}, title style={font=\small},
+        tick label style={font=\scriptsize}]
+      \addplot[r0, thick, mark=*, mark size=1.1pt] table[x=P, y=rcut]
+        {parts-uniform-2d.dat};
+      \addplot[r1, thick, mark=square*, mark size=1.1pt] table[x=P,
+        y=rcut] {parts-sphere-2d.dat};
+      \addplot[r2, thick, mark=triangle*, mark size=1.3pt] table[x=P,
+        y=rcut] {parts-random-2d.dat};
+      \addplot[r3, thick, mark=diamond*, mark size=1.3pt] table[x=P,
+        y=rcut] {parts-points-2d.dat};
+      \addplot[r1, dashed] table[x=P, y=rcutH] {parts-sphere-2d.dat};
+      \addplot[r0, dashed] table[x=P, y=rcutH] {parts-uniform-2d.dat};
+      \addplot[black!40, domain=4:4096, samples=2] {1};
+    \end{axis}
+    \begin{axis}[at={(two.east)}, anchor=west, xshift=8mm,
+        width=0.49\textwidth, height=6cm, xmode=log, log basis x=2,
+        xlabel={$P$}, ymin=0.7, ymax=2.5, title={3D},
+        title style={font=\small}, tick label style={font=\scriptsize},
+        legend style={font=\scriptsize, at={(0.5,-0.32)}, anchor=north,
+        xshift=-0.5\textwidth, legend columns=3}]
+      \addplot[r0, thick, mark=*, mark size=1.1pt] table[x=P, y=rcut]
+        {parts-uniform-3d.dat};
+      \addplot[r1, thick, mark=square*, mark size=1.1pt] table[x=P,
+        y=rcut] {parts-sphere-3d.dat};
+      \addplot[r2, thick, mark=triangle*, mark size=1.3pt] table[x=P,
+        y=rcut] {parts-random-3d.dat};
+      \addplot[r3, thick, mark=diamond*, mark size=1.3pt] table[x=P,
+        y=rcut] {parts-points-3d.dat};
+      \addplot[r1, dashed] table[x=P, y=rcutH] {parts-sphere-3d.dat};
+      \addplot[r0, dashed] table[x=P, y=rcutH] {parts-uniform-3d.dat};
+      \addplot[black!40, domain=4:4096, samples=2] {1};
+      \legend{uniform, sphere, random, points, sphere (Hilbert),
+        uniform (Hilbert)}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{The cut of the Morton partition over RCB's (solid), and of the
+    Hilbert partition for two trees (dashed). The uniform grids zigzag:
+    equal at $P = 4^j$, above at $3 \cdot 4^j$. The sphere's 2D Hilbert
+    curve is 5.2 at $P = 4$, off the plot.}
+  \label{fig:parts}
+\end{figure}
+
+What the partitions show:
+\begin{itemize}
+  \item \emph{Uniform grids:} equal to RCB at $P = 4^j$; at $P = 3 \cdot
+    4^j$ the Morton cut is 1.14 to 1.49 times RCB's, Hilbert's 1.15 to
+    1.40, both falling with $P$. The largest piece is at $s_n \le 1.72$
+    (Morton) against 1.19 (RCB).
+  \item \emph{A front (sphere), few pieces} ($P \le 64$): Morton cuts 1.2
+    to 2.3 times as many faces as RCB in 2D, 1.3 to 1.5 in 3D, and its
+    largest halo is 1.4 to 3.7 times RCB's. RCB cuts a front across, in
+    a few lines; a curve follows it. Hilbert does no better (1.5 to 5.2
+    in 2D).
+  \item \emph{A front, many pieces} ($P \ge 192$): Morton is equal to or
+    better than RCB, a cut 0.98 to 1.04 times RCB's in 2D and 0.86 to
+    0.93 in 3D, and a largest halo 0.57 to 1.33 times. RCB's pieces fall
+    apart (up to 4 parts) and their largest $s_n$ reaches 5.9 in 2D
+    against Morton's 3.7.
+  \item \emph{Points and random trees:} Morton's cut is 0.82 to 1.19 times
+    RCB's, except 1.62 for the 3D points at $P = 4$.
+  \item \emph{Connectivity:} every Morton piece has at most
+    \maxmortonparts{} face-connected parts, as proposition~10 of
+    \fn{doc/partition} says (checked by \fn{msurf}); every Hilbert piece
+    is connected; RCB, which balances counts, not connectivity, gives up
+    to 5.
+  \item \emph{The family rule} changes the cut by under 1\,\% except at a
+    few leaves a piece (5 to 7\,\% fewer below 20 leaves a piece); its
+    imbalance is up to 1.46 there and under 1.01 from 1\,000 leaves a
+    piece, as \fn{doc/partition}, table~3, expects.
+\end{itemize}
+
+% ======================================================================
+\section{Conclusions}
+
+\begin{enumerate}
+  \item \emph{In volume the surface of a run is bounded}, for every tree
+    and every run, by theorem~\ref{thm:geo}: $s \le 12$ (2D), $18.7$
+    (3D). The exhaustive search gives the true bound, reached in the
+    limit of fine grids: $s \le 1.84$ in 2D and $1.52$ in 3D. A rank's
+    run is never worse than 1.84 (1.52) times a cube of the same volume.
+  \item \emph{In nodes no bound holds} (proposition~\ref{prop:nobound}):
+    a run can be a cube whose leaves crowd its boundary. It is a property
+    of the tree, not of the curve: the curve adds at most the node
+    surfaces of $2(2^D - 1)$ subtrees a level
+    (proposition~\ref{prop:nodes}).
+  \item \emph{Against other partitions on the same trees} the Morton
+    pieces have up to 1.5 times RCB's cut on uniform grids, up to 2.3
+    times on a front cut into few pieces, and the same or less on a front
+    cut into many, with no piece in more than two parts. The Hilbert
+    curve is no better on these trees.
+  \item \emph{For libb-amr}, whose leaves are blocks, these are the
+    numbers of blocks: what the halo costs in cells is $g\, m^{D-1}$ a
+    face contact (\fn{doc/partition}, section~5.2). The Morton cut needs
+    no change for its surface; where it loses, a front cut into few
+    pieces, the pieces are large and the halo small beside them.
+\end{enumerate}
+
+\textbf{Not covered.} Weighted cuts; trees deeper than the search (the
+geometric supremum is settled by its convergence, the node one by
+proposition~\ref{prop:nobound}); graph partitioners (METIS), which are
+not installed here; the time a halo exchange takes, which depends on the
+number of peers as well as on the cut.
+
+\begin{thebibliography}{9}
+\bibitem{bhi} C.~Burstedde, J.~Holke, T.~Isaac. On the number of
+  face-connected components of Morton-type space-filling curves.
+  \emph{Found.\ Comput.\ Math.} 19, 2019.
+\bibitem{skilling} J.~Skilling. Programming the Hilbert curve.
+  \emph{AIP Conf.\ Proc.} 707, 2004.
+\bibitem{haverkort} H.~Haverkort, F.~van~Walderveen. Locality and
+  bounding-box quality of two-dimensional space-filling curves.
+  \emph{Comput.\ Geom.} 43, 2010.
+\end{thebibliography}
+
+\noindent\footnotesize The references are cited from memory, not checked
+against the publications: verify them before citing this note.
+
+\end{document}

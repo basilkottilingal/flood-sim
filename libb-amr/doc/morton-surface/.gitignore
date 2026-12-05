@@ -1,0 +1,9 @@
+*.pdf
+*.aux
+*.log
+*.out
+msurf
+tab-*.tex
+*.dat
+fig-*.tex
+run.log

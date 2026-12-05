@@ -294,6 +294,89 @@ less than one family per cut.
   \label{fig:family}
 \end{figure}
 
+\textbf{Why whole families.} The rule is the least constraint that makes
+coarsening a local operation, and it costs one round between peers and at
+most a family of imbalance.
+
+\begin{proposition}[what whole families give]
+  \label{prop:family}
+  Let $K$ satisfy (V2) (definition~\ref{def:valid}).
+  \begin{enumerate}[label=(\alph*)]
+    \item \emph{Merges are local.} A family of leaves lies on one rank,
+      the owner of its parent. Deciding the merge (are all $2^D$
+      children flagged?), restricting the children into the parent and
+      freeing them read and write only that rank's blocks; the parent is
+      born on its owner. No message, no migration.
+    \item \emph{The table survives the merge.} The parent has child~0's
+      key, so $K$ is still valid (V1) and $\rho$ of the parent is the
+      rank that made it (proposition~\ref{prop:adapt}).
+    \item \emph{No edge inside a family is cut.} The $2^D$ siblings
+      pairwise touch (at the parent's centre at least), a clique of
+      $G_L$ (definition~\ref{def:graphs}). A split into $k$ and $2^D - k$
+      siblings cuts $k(2^D - k) \le 2^{2D-2}$ of its edges: 4 in 2D, 16
+      in 3D. Whole, the boundary runs on the faces of the parent's box.
+    \item \emph{The cost.} The rule moves a cut past at most $2^D - 1$
+      siblings: at most $2^D - 1$ leaves more for a rank
+      (proposition~\ref{prop:unitcut}), $2^D w_{\max}$ with weights
+      (proposition~\ref{prop:cut}). It needs one round of messages
+      between peers, only where a family was split
+      (algorithm~\ref{alg:family}).
+  \end{enumerate}
+\end{proposition}
+
+\begin{proof}
+  (a) By (V2) $\rho$ is constant on the family; its value is $\rho$ of
+  child~0, which has the parent's key (proposition~\ref{prop:morton}(b)),
+  so it is $\rho$ of the parent. The merge test, the restriction and the
+  freeing read only the $2^D$ children and write the parent
+  (\fn{tree\_mpi\_coarsen ()}). (b) Proposition~\ref{prop:adapt}.
+  (c) Every child's closed box holds the parent's centre. $k(2^D - k)$ is
+  largest at $k = 2^{D-1}$. (d) Propositions~\ref{prop:cut}(b)
+  and~\ref{prop:unitcut}; siblings are in each other's $N()$
+  (definition~\ref{def:nbhd}), so their owners are peers.
+\end{proof}
+
+\textbf{Without the rule.} A split family could merge only after the
+owners exchange their children's flags, agree, and move the children's
+blocks to the parent's owner. Merges run level by level, finest first
+(proposition~\ref{prop:merges}), and a merged parent can complete a split
+family one level up: up to one such round a level. And with the flags
+on one rank only, the distributed tree would miss merges the
+one-process tree makes (section~\ref{sec:when}, ``Why a split family
+forces it''), so proposition~\ref{prop:serial} would fail across an
+adaptation. The rule bounds only families of \emph{leaves}, the only
+ones a merge can touch; families with an inner node may be split.
+
+\textbf{The cost with blocks.} The bound of (d) is in leaves, and a rank
+of a block tree holds few of them (section~\ref{sec:volsurf}): with $k =
+N/n_{pe}$ leaves a rank, the worst imbalance from the rule is $(2^D -
+1)/k$ (table~\ref{tab:family}). It matters only below a few hundred
+blocks a rank. Giving a split family to the side that holds most of it,
+instead of to child~0's, would move at most $2^{D-1}$ leaves and keep $r$
+monotone too. libb-amr does not do this: the rank holding child~0
+knows its own rank without a message, but the larger side needs the new
+ranks of the siblings held elsewhere, one more exchange before the one
+of algorithm~\ref{alg:family}.
+
+\begin{table}[h]
+  \centering\small
+  \begin{tabular}{@{}r rr rr@{}}
+    \toprule
+    & \multicolumn{2}{c}{child 0's rank, $2^D - 1$}
+      & \multicolumn{2}{c}{the larger side, $2^{D-1}$} \\
+    \cmidrule(lr){2-3} \cmidrule(l){4-5}
+    leaves a rank, $k$ & 2D & 3D & 2D & 3D \\
+    \midrule
+    64 & 4.7\,\% & 10.9\,\% & 3.1\,\% & 6.3\,\% \\
+    512 & 0.59\,\% & 1.37\,\% & 0.39\,\% & 0.78\,\% \\
+    4\,096 & 0.07\,\% & 0.17\,\% & 0.05\,\% & 0.10\,\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{The largest imbalance the family rule can add, in leaves
+    moved per leaves a rank, unit weights.}
+  \label{tab:family}
+\end{table}
+
 p4est reaches the same goal differently: \fn{p4est\_partition\_for\_%
 coarsening ()} shifts the piece boundaries while it computes the cut
 \cite{p4est}. In the two Basilisk files read for this note
@@ -303,9 +386,11 @@ coarsening ()} shifts the piece boundaries while it computes the cut
 \section{What a piece looks like, and how often it changes}
 \label{sec:pieces}
 
-Two properties of a block tree cut along the Morton curve. The first
-bounds how scattered a rank's piece can be; the second says what blocks
-change in how often the tree must be adapted, and what they do not.
+Four properties of a block tree cut along the Morton curve. The first
+bounds how scattered a rank's piece can be; the second compares the
+volume and surface of a block with a cell's; the third compares the
+Morton curve with the Hilbert curve; the fourth says what blocks change
+in how often the tree must be adapted, and what they do not.
 
 \subsection{A piece has at most two face-connected parts}
 \label{sec:twoparts}
@@ -427,6 +512,164 @@ gives no such bound. It holds for the leaves of one tree in a cube,
 libb-amr's domain $\Omega$; for a forest of trees (p4est) it does not
 carry over as such. For the tetrahedral Morton curve \cite{bhi} the
 bound grows with the level.
+
+% ----------------------------------------------------------------------
+\subsection{Volume and surface of a node}
+\label{sec:volsurf}
+
+Compare, at one level, a tree of cells (a node is one cell) with
+libb-amr (a node is a block of $m^D$ cells), both with $g \le m/2$ ghost
+layers (table~\ref{tab:ghostcost}). The \emph{volume} of a node is what
+it computes, its interior cells. Its \emph{surface} is what reaches it
+through the tree: the ghost cells it reads from other nodes, and the
+neighbour relations that find them.
+
+\begin{proposition}[volume and surface]
+  \label{prop:volsurf}
+  Let the tree hold $n$ cells at one level.
+  \begin{enumerate}[label=(\alph*)]
+    \item \emph{Per node.} A block computes $m^D$ cells and reads
+      $(m + 2g)^D - m^D$ ghost cells from at most $3^D - 1$ nodes; its
+      volume to surface ratio, in cells, is
+      \[
+        \frac{m^D}{(m + 2g)^D - m^D} \approx \frac{m}{2Dg}.
+      \]
+      A cell computes one cell and reads $(2g + 1)^D - 1$, each a node:
+      a ratio $1/((2g+1)^D - 1)$, which does not grow with anything.
+    \item \emph{Per tree.} The block tree has $n/m^D$ nodes and $(3^D -
+      1)\,n/m^D$ neighbour relations, against $n$ nodes and $((2g+1)^D -
+      1)\,n$ relations: every cost paid per node or per relation (keys,
+      flags and pid, the level index, 2:1 checks, the plans' lists) is
+      paid $m^D$ times less often, and more so as $g$ grows.
+    \item \emph{Per rank.} Let a rank's piece be a cube of side $s$
+      cells, $m \mid s$. The cells of its halo, $g$ layers deep, are
+      $(s + 2g)^D - s^D$ in both trees; they lie in $(s/m + 2)^D -
+      (s/m)^D$ blocks, against as many cells, each a node.
+  \end{enumerate}
+\end{proposition}
+
+\begin{proof}
+  (a) A ghost cell lies at most $g \le m/2$ from the block, so in the box
+  of one $b_\delta$, $\delta \in \{-1, 0, 1\}^D \setminus \{\mathbf{0}\}$
+  (definition~\ref{def:nbhd}), and is filled from $b_\delta$, from its
+  coarse leaf $\pi(b_\delta)$ or from its restriction: one node a region,
+  $3^D - 1$ regions (\fn{block\_ghosts ()}). A cell's stencil of radius
+  $g$ covers the $(2g+1)^D - 1$ cells about it. The approximation is
+  $(1 + 2g/m)^D - 1 \approx 2Dg/m$. (b) Sum (a) over the $n/m^D$ blocks
+  or the $n$ cells. (c) The halo is the cells within $g$ of the cube in
+  the max norm; the blocks it meets are the cube of blocks grown by one,
+  as $g \le m$.
+\end{proof}
+
+Block-structured codes are built on (a): the interior runs as plain
+arrays, vectorised, and the tree is met only at the $3^D - 1$ regions
+of each block (PARAMESH, Chombo, AMReX, Parthenon \cite{parthenon}).
+
+\textbf{What it does not give.} The gain is per node, not per rank.
+\begin{itemize}
+  \item A rank with $k = n/m^D$ blocks has a halo of about $2Dk^{(D-1)/D}$
+    blocks: as a fraction of its own nodes, $2D\,m/s$, against $2D\,g/s$
+    for cells, $m/g$ times larger. The halo blocks outnumber the own ones
+    unless $s \gtrsim 2D\,m$ (table~\ref{tab:volsurf}: 152 halo blocks
+    for 64 own in 3D).
+  \item In cells, (c) gives the cell tree's count only if a message
+    carries the $g$ layers a neighbour reads. libb-amr sends whole blocks,
+    interior and ghosts (the plan of \fn{tree-mpi.c}), $m/g$ times more
+    and more again at the edges and corners; a strip exchange is among
+    its future plans. Whole blocks also make the held halo cost
+    $(m+2g)^D |H_r|$ cells of memory.
+\end{itemize}
+So blocks give a better volume to surface ratio for the work done per
+node and for the tree as a whole; per rank they need pieces large
+against $m$, about $(2D\,m)^D$ cells or more, and strips in the
+messages, to keep the halo as small as a tree of cells has it.
+
+\begin{table}[h]
+  \centering\small
+  \begin{tabular}{@{}l rr rr@{}}
+    \toprule
+    & \multicolumn{2}{c}{2D, $s = 512$} & \multicolumn{2}{c}{3D, $s = 64$}
+      \\
+    \cmidrule(lr){2-3} \cmidrule(l){4-5}
+    a rank of $s^D = 262\,144$ cells & cells & blocks & cells & blocks \\
+    \midrule
+    own nodes & 262\,144 & 1\,024 & 262\,144 & 64 \\
+    neighbour relations a node & 24 & 8 & 124 & 26 \\
+    halo nodes & 4\,112 & 132 & 52\,288 & 152 \\
+    halo cells, $g$ layers & 4\,112 & 4\,112 & 52\,288 & 52\,288 \\
+    halo cells, whole blocks with ghosts & & 52\,800 & & 1\,216\,000 \\
+    own cells per halo cell (layers) & 63.8 & 63.8 & 5.0 & 5.0 \\
+    own cells per halo cell (whole blocks) & & 5.0 & & 0.22 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Proposition~\ref{prop:volsurf} for a cube piece, $m = 16$,
+    $g = 2$. The per-node ratio of (a) is 1.78 in 2D and 1.05 in 3D
+    for a block, $1/24$ and $1/124$ for a cell.}
+  \label{tab:volsurf}
+\end{table}
+
+% ----------------------------------------------------------------------
+\subsection{Morton or Hilbert}
+\label{sec:hilbert}
+
+The Hilbert curve visits the same leaves in another order. Like the
+Morton curve it is hierarchical: the cells of every dyadic box form one
+run. So a node still has a key interval, a family of leaves is still a
+run, and the cut (proposition~\ref{prop:cut}), the table $K$ and the
+owner by binary search work unchanged. Three things differ.
+
+\textbf{Connectivity.} Consecutive cells of the Hilbert curve share a
+face, so every run is one face-connected part, against one or two for
+Morton (proposition~\ref{prop:twoparts}).
+
+\textbf{Surface.} The study in \fn{doc/morton-surface} cuts the same
+trees both ways: uniform grids, a sphere front, three refined points and
+a random tree, in 2D and 3D, $P = 4^j$ and $3 \cdot 4^j$ from 4 to
+4\,096 with at least 16 leaves a piece; 72 partitions, Morton with the
+family rule, Hilbert \cite{skilling} by the same middle rule
+(table~\ref{tab:hilbert}). The Hilbert cut is the smaller in 32 of them.
+It is 0.88 to 1.24 times Morton's, except for a front cut into 4 to 12
+pieces in 2D, where it is 1.6 to 2.3 times: the halo is not smaller on
+these trees.
+
+\begin{table}[h]
+  \centering\small
+  \begin{tabular}{@{}l cc cc@{}}
+    \toprule
+    & \multicolumn{2}{c}{cut, Hilbert / Morton}
+      & \multicolumn{2}{c}{largest halo, Hilbert / Morton} \\
+    \cmidrule(lr){2-3} \cmidrule(l){4-5}
+    tree & 2D & 3D & 2D & 3D \\
+    \midrule
+    uniform & 0.88 -- 1.00 & 0.99 -- 1.03 & 0.76 -- 1.00 & 0.86 -- 1.13 \\
+    sphere & 0.97 -- 2.29 & 0.93 -- 1.17 & 0.85 -- 2.44 & 0.83 -- 1.42 \\
+    points & 1.00 -- 1.24 & 0.98 -- 1.12 & 0.88 -- 1.23 & 0.95 -- 1.11 \\
+    random & 0.93 -- 1.17 & 0.93 -- 1.06 & 0.91 -- 1.25 & 0.87 -- 1.26 \\
+    \bottomrule
+  \end{tabular}
+  \caption{The Hilbert partition against the Morton one on the same
+    trees, over every $P$ of \fn{doc/morton-surface} (ranges). Below 1,
+    Hilbert is better. The sphere's 2.29 and 2.44 are at $P = 4$.}
+  \label{tab:hilbert}
+\end{table}
+
+\textbf{The keys and the rules that name child~0.} A Morton key
+interleaves the bits of $\mathbf{i}$ (\fn{tree\_morton\_key}), and child
+$c$ is the $c$-th along the curve under every node
+(definition~\ref{def:children}): so
+$M(p) = M(\chi_0(p))$, the family rule gives a family to child~0's rank,
+and \fn{morton ()} walks the children in the fixed order $c = 0, 1,
+\ldots$ A Hilbert order of the children depends on the node's
+orientation, carried down from the root (one of 4 states in 2D, more
+in 3D); the key takes a state table or Skilling's transform, $O(D\,
+\ell_{\max})$ bit operations. Every rule that names child~0 would name
+``the first child in $p$'s orientation''.
+
+So on these trees the Hilbert curve buys connectivity, not a smaller
+halo, at the price of oriented keys and child orders. libb-amr keeps
+the Morton curve: a piece in two parts still has the halo of at most
+two compact regions (proposition~\ref{prop:twoparts}), and the measured
+surface is the same within the spread of the trees.
 
 % ----------------------------------------------------------------------
 \subsection{Blocks change the tree less often, per node}
@@ -1312,6 +1555,11 @@ on them.
   algorithms for 2:1 octree balance. \emph{IPDPS}, 2012.
 \bibitem{basilisk} S.~Popinet. Basilisk, \url{http://basilisk.fr},
   \fn{src/grid/balance.h}, \fn{src/grid/tree-mpi.h}.
+\bibitem{parthenon} P.~Grete et al. Parthenon, a performance portable
+  block-structured adaptive mesh refinement framework. \emph{Int.\ J.\
+  High Perform.\ Comput.\ Appl.} 37~(5), 2023.
+\bibitem{skilling} J.~Skilling. Programming the Hilbert curve.
+  \emph{AIP Conf.\ Proc.} 707, 2004.
 \end{thebibliography}
 
 \noindent\footnotesize The references are cited from memory, not checked
