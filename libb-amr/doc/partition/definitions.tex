@@ -32,9 +32,20 @@ never with the cells inside a block.
 \begin{definition}[parent, children, family, ancestors]
   For $\ell(p) > 0$ the parent is $\pi(p) = (\ell - 1, \lfloor \mathbf{i}/2
   \rfloor)$. For $\ell(p) < \ell_{\max}$ and $c \in \{0, \ldots, 2^D - 1\}$
-  the child is $\chi_c(p) = (\ell + 1, 2\mathbf{i} + \beta(c))$, where
-  $\beta(c)_a$ is bit $a$ of $c$ (\fn{index\_child}: bit 0 is $i$). The
-  family of $p$ is $F(p) = \{\chi_c(\pi(p))\}_c$, the root's family the
+  the child is $\chi_c(p) = (\ell + 1, 2\mathbf{i} + \beta(c))$. The
+  offset $\beta : \{0, \ldots, 2^D - 1\} \to \{0, 1\}^D$ reads the bits of
+  $c$, one per axis:
+  \[
+    \beta(c) = \big(\mathrm{bit}_0(c), \ldots, \mathrm{bit}_{D-1}(c)\big),
+    \qquad c = \sum_{a=0}^{D-1} \beta(c)_a\, 2^a
+  \]
+  (\fn{index\_child}: bit 0 is $i$, bit 1 is $j$, bit 2 is $k$). It is a
+  bijection, so $c \mapsto \chi_c(p)$ numbers the $2^D$ children. The
+  numbering is the Morton order: $Z(\beta(c)) = c$, so $M(\chi_c(p)) =
+  M(p) + c\, 2^{D(\ell_{\max} - \ell - 1)}$ (definition~\ref{def:morton}),
+  and the children come along the curve in the order $c = 0, 1, \ldots,
+  2^D - 1$. In 2D, $c = 0, 1, 2, 3$ is the lower left, lower right, upper
+  left and upper right child. The family of $p$ is $F(p) = \{\chi_c(\pi(p))\}_c$, the root's family the
   root. The ancestors are
   \[
     A(p) = \{\pi^k(p) : 1 \le k \le \ell(p)\}, \qquad
@@ -68,6 +79,7 @@ With MPI no rank holds $T$; each holds the part of section
 \subsection{The Morton map}
 
 \begin{definition}[Morton map]
+  \label{def:morton}
   Interleave the bits of a position at the finest level,
   $\mathbf{i} \in \{0, \ldots, 2^{\ell_{\max}} - 1\}^D$:
   \[
@@ -175,9 +187,29 @@ where $M(p)$, the start of its stretch, falls among the cuts $K_r$
 \end{proof}
 
 $M$ is not injective on $T$ ($p$ and $\chi_0(p)$ share a key), but $(\ell,
-M)$ is. The \emph{curve} is $\mathcal{L}$ sorted by key, $q_0, \ldots,
-q_{N-1}$; $\sigma(q)$ is the position of $q$ on it (\fn{tree\_caches
-()->leaves}).
+M)$ is. On the leaves alone $M$ is injective
+(proposition~\ref{prop:morton}(c)), so the keys order the leaves.
+
+\begin{definition}[curve, position]
+  \label{def:sigma}
+  The position of a leaf on the curve is the number of leaves with a
+  smaller key:
+  \[
+    \sigma : \mathcal{L} \to \{0, \ldots, N - 1\}, \qquad
+    \sigma(q) = \big|\{\, q' \in \mathcal{L} : M(q') < M(q) \,\}\big|.
+  \]
+  $\sigma$ is a bijection, and $\sigma(q') < \sigma(q) \iff M(q') <
+  M(q)$. The \emph{curve} is the leaves in this order, $q_0, \ldots,
+  q_{N-1}$ with $q_n = \sigma^{-1}(n)$; in the code $q_n$ is
+  \fn{tree\_caches ()->leaves[n]} with one process. With MPI no rank
+  holds the whole curve: \fn{leaves} lists the leaves it holds (its own
+  and its halo) and \fn{owned} its own, $\mathcal{L}_{me}$
+  (definition~\ref{def:local}), both in curve order, but an array
+  position there is not $\sigma$.
+  $\sigma$ is defined on leaves only; an inner node $p$ has the leaves
+  $\{q \in \mathcal{L} : q \preceq p\}$, consecutive on the curve
+  (proposition~\ref{prop:morton}(a)).
+\end{definition}
 
 % ----------------------------------------------------------------------
 \subsection{Ranks, ownership, local sets}
@@ -446,6 +478,38 @@ key, whatever $n_{pe}$ and the size of its piece. In
 figure~\ref{fig:skeleton} the grey pruned nodes are most of what is held
 beyond $T_r \cup H_r$.
 
+Figure~\ref{fig:anc-skel} shows both sets for rank 1 of the partition of
+figure~\ref{fig:curve}b. Of its \nanc{} ancestors, \nancown{} are its own
+($M(p) \ge K_1$). The other \nancnot{} are the chain of
+proposition~\ref{prop:anc}: the root and its child~0, one a level, the
+nodes whose key interval holds $K_1 = \firstkey$ inside. The skeleton
+adds the halo and cuts the rest of the tree at the pruned nodes; its
+leaves, like those of any tree, cover $\Omega$.
+
+\begin{figure}[h]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.75]\input{fig-ancestors.tex}\end{tikzpicture}
+    \caption{$T_1$ and its ancestors. Filled: own leaves (\nown); solid
+      outline: own inner nodes (\nancown); dashed: ancestors owned by
+      another rank (\nancnot), $A(T_1) \setminus T_1$. The dot is $K_1$,
+      the first key of rank 1.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=0.75]\input{fig-skeleton.tex}\end{tikzpicture}
+    \caption{The leaves of the skeleton $S_1$. Own leaves (\nown), the
+      halo in its owners' colours (\nhalo), the pruned nodes $\Pi_1$ in
+      grey (\npruned): held, flags and pid only, no children.}
+  \end{subfigure}
+  \caption{Rank 1 of the partition of figure~\ref{fig:curve}b: its
+    ancestors (definition~\ref{def:skeleton}, proposition~\ref{prop:anc})
+    and its skeleton. The inner nodes of $S_1$ are the ancestors of (a)
+    and those of the halo.}
+  \label{fig:anc-skel}
+\end{figure}
+
 % ----------------------------------------------------------------------
 \subsection{Migration}
 
@@ -552,10 +616,61 @@ algorithm~\ref{alg:when}).
   owner's (I4), which is the one-process value by induction on the steps.
 \end{proof}
 
-With $\mathrm{GHOSTS} = 2 \le m$, a stencil of radius 2 about any cell of
-$p$'s block stays in the boxes of $N^*(p)$, so the solvers' stencils meet
-the condition. The tests compare the distributed fields with the
-one-process ones bit for bit.
+With $g = \mathrm{GHOSTS}$ ghost layers, $1 \le g \le m/2$ (asserted in
+\fn{tree ()}; $g = 2$ by default), a stencil of radius $g$ about any
+cell of $p$'s block stays in the boxes of $N^*(p)$: a neighbour's box is
+at least $m$ cells wide. So the solvers' stencils meet the condition. The
+tests compare the distributed fields with the one-process ones bit for
+bit.
+
+\textbf{Wider stencils.} Higher order schemes need more than two ghost
+layers: WENO5 and PPM read three cells on each side, and a flux built
+from them, or a fourth order prolongation, one more. In a tree of blocks
+the ghost width is a constant of the storage, not of the tree:
+\begin{itemize}
+  \item \emph{Nothing on nodes changes.} The neighbourhood $N(p)$, the halo
+    $H_r$, the skeleton $S_r$, the communication graph $G_C$, the 2:1
+    balance and the partition are sets of nodes. They are the same for
+    every $g \le m/2$, and so is proposition~\ref{prop:serial}: a wider
+    stencil is still inside $N^*(p)$. In a tree of cells the halo is
+    counted in cells, so a wider stencil means a wider halo, more cells
+    kept refined about a level jump, and new exchange lists.
+  \item \emph{One code path for any $g$.} A block's ghosts are rows copied
+    from a node of its level, or, at a level jump, the prolongation of the
+    coarser leaf, whose interior and ghosts are already valid because the
+    coarser level is filled first (\fn{ghosts\_update}). A prolongation
+    of radius up to $g$ finds its coarse cells there. The ghosts are a
+    compile time constant (\fn{-DGHOSTS=3}), and the loops take it as one.
+  \item \emph{The messages.} A peer sends the same blocks to the same
+    peers: the number of messages, and the latency term
+    $|Q_r|\,\alpha$, do not change. The volume grows like $g$: a face
+    sends $g\, m^{D-1}$ cells.
+  \item \emph{The price is memory.} A block stores $(m + 2g)^D$ cells for
+    $m^D$ (table~\ref{tab:ghostcost}); larger blocks bring the ratio back,
+    $m = 32$ with $g = 4$ costing what $m = 16$ with $g = 2$ does.
+\end{itemize}
+This is why block codes run wide stencils as a setting: FLASH (PARAMESH)
+keeps four guard cells by default, and Athena++ and Parthenon take the
+number of ghost layers as a build option.
+
+\begin{table}[h]
+  \centering\small
+  \begin{tabular}{@{}cc cc@{}}
+    \toprule
+    $m$ & $g$ & 2D & 3D \\
+    \midrule
+    16 & 2 & 1.56 & 1.95 \\
+    16 & 3 & 1.89 & 2.60 \\
+    16 & 4 & 2.25 & 3.38 \\
+    32 & 2 & 1.27 & 1.42 \\
+    32 & 3 & 1.41 & 1.67 \\
+    32 & 4 & 1.56 & 1.95 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Cells stored per interior cell, $(1 + 2g/m)^D$, for blocks of
+    $m^D$ cells with $g$ ghost layers.}
+  \label{tab:ghostcost}
+\end{table}
 
 \begin{table}[h]
   \centering\small

@@ -176,6 +176,52 @@ open ("fig-skelcounts.tex", "w").write (
   "\\newcommand{\\nskel}{%d}\n" % (len (own), len (halo), len (pruned),
                                    len (skel) + len (pruned)))
 
+# ------------------------------------------------------------ the ancestors
+# rank ME's own leaves, the ancestors it owns (outlined) and those it does
+# not (dashed, a chain from the root to its first key K_ME, one a level);
+# a node's owner is its first leaf's, the leaf at its lower left corner
+def node_owner (p):
+  x0, y0, x1, y1 = rect (p)
+  return family[leaf_at (x0 + 1e-9, y0 + 1e-9)]
+
+anc = set ()
+for n in own:
+  while n[2] > 0:
+    n = parent (n); anc.add (n)
+anc_own = sorted ((p for p in anc if node_owner (p) == ME), key = lambda p: p[2])
+anc_not = sorted ((p for p in anc if node_owner (p) != ME), key = lambda p: p[2])
+first = min (own, key = lambda n: morton (*n))
+out = []
+for n in leaves:
+  x0, y0, x1, y1 = rect (n)
+  fill = "r%d!70" % ME if family[n] == ME else "r%d!12" % family[n]
+  out.append ("\\filldraw[fill=%s, draw=black!30, line width=0.2pt] "
+              "(%s,%s) rectangle (%s,%s);" % (fill, r (x0), r (y0), r (x1), r (y1)))
+out.append ("\\draw[black, line width=0.6pt] (0,0) rectangle (%s,%s);"
+            % (r (1), r (1)))
+for p in anc_own:
+  x0, y0, x1, y1 = rect (p)
+  out.append ("\\draw[black, line width=1.1pt] (%s,%s) rectangle (%s,%s);"
+              % (r (x0), r (y0), r (x1), r (y1)))
+for p in anc_not:                       # inset by level, to tell them apart
+  x0, y0, x1, y1 = rect (p)
+  d = 0.012*(p[2] + 1)
+  out.append ("\\draw[red!80!black, line width=1.6pt, dash pattern=on 3pt off 1.5pt] "
+              "(%s,%s) rectangle (%s,%s);" % (r (x0 + d), r (y0 + d), r (x1 - d),
+                                              r (y1 - d)))
+  out.append ("\\node[anchor=north west, font=\\scriptsize, text=red!80!black, "
+              "fill=white, inner sep=1pt] at (%s,%s) {$\\ell = %d$};"
+              % (r (x0 + d + 0.01), r (y1 - d - 0.01), p[2]))
+x0, y0, x1, y1 = rect (first)
+out.append ("\\fill[black] (%s,%s) circle (1.6pt) node[anchor=south west, "
+            "font=\\scriptsize, fill=white, inner sep=1pt] {$K_%d$};"
+            % (r (x0), r (y0), ME))
+open ("fig-ancestors.tex", "w").write ("\n".join (out) + "\n")
+open ("fig-anccounts.tex", "w").write (
+  "\\newcommand{\\nanc}{%d}\\newcommand{\\nancown}{%d}"
+  "\\newcommand{\\nancnot}{%d}\\newcommand{\\firstkey}{%d}\n"
+  % (len (anc), len (anc_own), len (anc_not), morton (*first)))
+
 # ------------------------------------------------------------ edge cut
 # the leaf graph G_L (leaves touching by a face or a corner), its edge cut
 # under the family partition, the halos H_r and the communication graph
