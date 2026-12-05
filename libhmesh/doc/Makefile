@@ -13,6 +13,11 @@ all: $(DOCS:=.pdf)
 
 clean:
 	rm -f $(DOCS:=.pdf) $(DOCS:=.aux) $(DOCS:=.log) $(DOCS:=.out) \
-	  $(DOCS:=.toc)
+	  $(DOCS:=.toc) fig-part3d.tex
+
+hmesh.pdf: fig-part3d.tex
+
+fig-part3d.tex: fig-part3d.py
+	python3 fig-part3d.py
 
 .PHONY: all clean

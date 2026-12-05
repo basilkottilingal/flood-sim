@@ -299,6 +299,349 @@ coarsening ()} shifts the piece boundaries while it computes the cut
 (\fn{balance.h}, \fn{tree-mpi.h}) no such rule was found.
 
 % ======================================================================
+\section{What a piece looks like, and how often it changes}
+\label{sec:pieces}
+
+Two properties of a block tree cut along the Morton curve. The first
+bounds how scattered a rank's piece can be; the second says what blocks
+change in how often the tree must be adapted, and what they do not.
+
+\subsection{A piece has at most two face-connected parts}
+\label{sec:twoparts}
+
+Two leaves are \emph{face neighbours} when their closed boxes share a
+piece of a face of positive $(D-1)$-dimensional measure (an edge or a
+corner is not enough). A set of leaves is \emph{face-connected} when the
+graph of face neighbours on it is connected; its \emph{parts} are the
+components of that graph.
+
+\begin{proposition}[two parts at most]
+  \label{prop:twoparts}
+  Let $T$ be a tree (2:1 balance is not needed) and $a, b$ two leaves
+  with $\sigma(a) \le \sigma(b)$. The segment $S = \{q \in \mathcal{L} :
+  \sigma(a) \le \sigma(q) \le \sigma(b)\}$ has one or two parts, in any
+  dimension. In particular a rank's leaves $\mathcal{L}_r$, a contiguous
+  run of the curve (also after the family rule), form one or two parts.
+  The bound is reached (figure~\ref{fig:twoparts}).
+\end{proposition}
+
+This is the result of Burstedde, Holke and Isaac for the cubical Morton
+curve \cite{bhi}, who also show that the parts are star-shaped. Their
+proof is general; the one below is a short version for a single tree.
+In 1D a segment is an interval: one part.
+
+For a node $C$ of $T$ and a leaf $a \preceq C$, the \emph{suffix}
+$\mathrm{Suf}(C, a)$ is the set of leaves below $C$ from $a$ on along the
+curve, the \emph{prefix} $\mathrm{Pre}(C, b)$ the leaves below $C$ up to
+$b$. The \emph{upper corner} of $C$ is the corner with every coordinate
+at its maximum, the \emph{lower corner} the opposite one.
+
+\textbf{Lemma A.} The leaves below a node $C$ are face-connected.
+\emph{Proof.} By induction from the leaves up. Two children $\chi_c(C)$,
+$\chi_{c'}(C)$ with $c, c'$ differing in one bit $a$ share a whole face
+of axis $a$; the leaves of each child tile that face, so some leaf on
+one side meets some leaf on the other in positive measure. The children
+are the vertices of the hypercube $\{0,1\}^D$, connected by one-bit
+flips. \qed
+
+\textbf{Lemma B.} $\mathrm{Suf}(C, a)$ is face-connected and holds the
+leaf at the upper corner of $C$; $\mathrm{Pre}(C, b)$ is face-connected
+and holds the leaf at the lower corner of $C$.
+\emph{Proof} (suffix; the prefix is the mirror image, clearing bits
+instead of setting them). By induction on $\ell(a) - \ell(C)$. If $a =
+C$ the suffix is $\{a\}$. Otherwise $a \preceq \chi_k(C)$ and, by
+proposition~\ref{prop:morton}(b),
+\[
+  \mathrm{Suf}(C, a) = \mathrm{Suf}(\chi_k(C), a) \;\cup
+    \bigcup_{c > k} \mathcal{L}(\chi_c(C)).
+\]
+Setting a zero bit of $c$ increases $c$, so every $c > k$ reaches
+$2^D - 1$ through children $> k$, each step a shared face (lemma A):
+the full children are face-connected together, and the last of them
+holds the upper corner of $C$. If $k = 2^D - 1$ there are none and the
+corner leaf is in $\mathrm{Suf}(\chi_k(C), a)$ by induction. Otherwise
+$k$ has a zero bit $a'$; by induction $\mathrm{Suf}(\chi_k(C), a)$ is
+face-connected and holds the upper corner leaf of $\chi_k(C)$, whose
+upper face of axis $a'$ lies on the face shared with $\chi_{k + 2^{a'}}
+(C)$, a full child: they are joined. \qed
+
+\begin{proof}[Proof of proposition~\ref{prop:twoparts}]
+  If $a = b$, one leaf. Otherwise let $C$ be the smallest node holding
+  both, $a \preceq \chi_i(C)$, $b \preceq \chi_j(C)$; $i < j$, as $C$ is
+  the smallest and $\sigma(a) < \sigma(b)$. By
+  proposition~\ref{prop:morton}(b)
+  \[
+    S = \mathrm{Suf}(\chi_i(C), a) \;\cup \bigcup_{i < c < j}
+      \mathcal{L}(\chi_c(C)) \;\cup\; \mathrm{Pre}(\chi_j(C), b).
+  \]
+  Let $p$ be the highest bit where $i$ and $j$ differ: $i$ has 0 there,
+  $j$ has 1, and every $c \in [i, j]$ has the bits of $i$ and $j$ above
+  $p$. Split $[i, j]$ by bit $p$: $L$ (bit $p$ zero, the $c \ge i$) and
+  $H$ (bit $p$ one, the $c \le j$).
+  \begin{itemize}
+    \item $S_L = \mathrm{Suf}(\chi_i(C), a) \cup \bigcup_{c \in L, c > i}
+      \mathcal{L}(\chi_c(C))$ is face-connected: setting a zero bit below
+      $p$ keeps $c$ in $L$, so the children of $L$ meet at $i \mid
+      (2^p - 1)$; if $L \ne \{i\}$, $i$ has a zero bit $a' < p$ and the
+      suffix touches the full child $i + 2^{a'} \in L$ (lemma B).
+    \item $S_H = \mathrm{Pre}(\chi_j(C), b) \cup \bigcup_{c \in H, c < j}
+      \mathcal{L}(\chi_c(C))$ is face-connected, the same way by clearing
+      bits below $p$: the children meet at $j \,\&\, \lnot(2^p - 1)$, and
+      the prefix touches $j - 2^{a'} \in H$.
+  \end{itemize}
+  $S = S_L \cup S_H$: at most two parts.
+\end{proof}
+
+\begin{figure}[h]
+  \centering
+  \begin{tikzpicture}
+    \foreach \k in {0,...,15} {
+      \pgfmathtruncatemacro{\i}{mod(\k,2) + 2*mod(int(\k/4),2)}
+      \pgfmathtruncatemacro{\j}{mod(int(\k/2),2) + 2*int(\k/8)}
+      \pgfmathsetmacro{\c}{(\k >= 6 && \k <= 9) ? 1 : 0}
+      \ifdim \c pt > 0.5pt
+        \fill[r1!55] (\i*0.8,\j*0.8) rectangle ++(0.8,0.8);
+      \fi
+      \draw[black!35] (\i*0.8,\j*0.8) rectangle ++(0.8,0.8);
+      \node[font=\scriptsize, anchor=north west, inner sep=1.5pt]
+        at (\i*0.8,\j*0.8+0.8) {\k};
+    }
+    \draw[black!60, line width=0.5pt, line join=round, -{Stealth[length=3pt]}]
+      (0.4,0.4) -- (1.2,0.4) -- (0.4,1.2) -- (1.2,1.2) -- (2.0,0.4) --
+      (2.8,0.4) -- (2.0,1.2) -- (2.8,1.2) -- (0.4,2.0) -- (1.2,2.0) --
+      (0.4,2.8) -- (1.2,2.8) -- (2.0,2.0) -- (2.8,2.0) -- (2.0,2.8) --
+      (2.8,2.8);
+    \draw[black, line width=0.6pt] (0,0) rectangle (3.2,3.2);
+  \end{tikzpicture}
+  \caption{The leaves 6 to 9 of a uniform $4 \times 4$ tree, one rank's
+    piece: two parts, $\{6, 7\}$ in child 1 of the root and $\{8, 9\}$ in
+    child 2, touching only at a corner. Here $i = 1$, $j = 2$, $p = 1$:
+    $L = \{1\}$, $H = \{2\}$.}
+  \label{fig:twoparts}
+\end{figure}
+
+\textbf{What it gives.} A rank's halo surrounds at most two compact
+regions, never a scatter of islands; a mesh partition by graph methods
+gives no such bound. It holds for the leaves of one tree in a cube,
+libb-amr's domain $\Omega$; for a forest of trees (p4est) it does not
+carry over as such. For the tetrahedral Morton curve \cite{bhi} the
+bound grows with the level.
+
+% ----------------------------------------------------------------------
+\subsection{Blocks change the tree less often, per node}
+\label{sec:blockfreq}
+
+Compare libb-amr with a cell-based tree (Basilisk) at one level: a
+cell-based tree refines cells of size $h$, libb-amr blocks of $m \times
+\cdots \times m$ such cells. Lengths below are in units of $h$.
+\fn{adapt\_wavelet ()} takes for a block the largest wavelet of its
+cells (\fn{wavelet\_into ()}): it refines a block when \emph{some} cell
+has $e > \max$, and flags it for coarsening only when \emph{every} cell
+has $e < \max / 1.5$; a family merges when its $2^D$ blocks are flagged.
+
+\begin{proposition}[blocks adapt less often, per node]
+  \label{prop:blockfreq}
+  Take one per-cell indicator for both trees, flagging the same cells.
+  \begin{enumerate}[label=(\alph*)]
+    \item \emph{More is refined, less is merged.} The cells inside blocks
+      flagged for refinement contain every cell flagged; a block family
+      merges only if all its $2^D m^D$ cells are flagged for coarsening.
+    \item \emph{A moving feature.} Let a point feature move along a
+      straight segment of displacement $\Delta$ (the region it flags
+      moving with it). It crosses at most $\sum_a \lceil |\Delta_a| / m
+      \rceil$ faces of finest blocks, and at least $\sum_a \lfloor
+      |\Delta_a| \rfloor$ faces of finest cells (a crossing at an edge
+      or a corner counted once per axis). At speed $u$
+      (cells a step, $\|u\|_1 \le 1$), over $n$ steps the block tree
+      changes for this feature at most $\sum_a \lceil n |u_a| / m \rceil
+      \approx n \|u\|_1 / m$ times: $m$ times less often than a cell tree
+      (16 times for $m = 16$).
+  \end{enumerate}
+\end{proposition}
+
+\begin{proof}
+  (a) The block's wavelet is the maximum over its cells, so one cell
+  above $\max$ refines the block, and all must be below $\max/1.5$ to
+  flag it. (b) The holding block changes only when the point crosses a
+  plane $x_a \in m\mathbb{Z}$; along the segment coordinate $a$ sweeps
+  a half-open interval of length $|\Delta_a|$, which holds at most
+  $\lceil |\Delta_a|/m \rceil$ multiples of $m$, and at least $\lfloor
+  |\Delta_a| \rfloor$ integers for the cells. Each crossing refines at
+  most one block family ahead and coarsens at most one behind.
+\end{proof}
+
+\textbf{What it does not give.} The proposition counts changes
+\emph{per feature}, not steps without any change. A front of
+$(D-1)$-measure $A$ (in cells) crosses about $A/m^{D-1}$ blocks; each
+changes with probability about $u/m$ a step, so for a long front some
+block changes at almost every step, as cells do: \fn{adapt\_wavelet ()}
+is still called every step, and its pass over the cells costs the same.
+What drops is the number of nodes changed a step, about
+\[
+  \frac{A\,u}{m^D} \text{ block families against } \frac{A\,u}{2^D}
+  \text{ cell families}
+\]
+for the same swept volume $A u$: about $m^D/2^D$ fewer tree operations
+(refines, merges, ghost relinks, cache rebuilds, MPI messages about
+nodes), for the same number of cells prolonged or restricted. Nor does
+(b) promise a margin: a feature next to a block's face crosses it in the
+next step. Skipping adaptation for $k$ steps safely needs a criterion
+that flags $k u$ cells ahead, in either tree; blocks then refine that
+margin rounded up to whole blocks.
+
+The hysteresis of (a) also keeps the cut stable: merges, which can split
+a family across ranks (section~\ref{sec:when}), are rarer, and with them
+the forced repartitions.
+
+% ======================================================================
+\section{Keeping 2:1 balance: how far, how many passes}
+\label{sec:balance}
+
+Refining a leaf $p$ at level $\ell$ puts leaves of level $\ell + 1$
+beside everything that touches $p$. If an index of level $\ell$ beside
+$p$ holds no node, the leaf covering it is its parent (by (T4)), at
+level $\ell - 1$, and must be divided first; dividing it may need a leaf
+at $\ell - 2$, and so on: the \emph{ripple}. \fn{tree\_refine ()} follows
+it by recursion; \fn{tree\_mpi\_refine ()} by sweeps and rounds. Below,
+$a_k(p) = \pi^k(p)$ is the ancestor of $p$ $k$ levels up, and the
+\emph{box} of a node $c$ is the $3^D$ indices of its level at distance at
+most 1 from $c$ along every axis (faces, edges and corners).
+
+\subsection{The ripple is short and narrow}
+
+\begin{proposition}[the ripple of one leaf]
+  \label{prop:ripple}
+  Let $T$ be balanced and $p$ a leaf at level $\ell$. The leaves that
+  must be divided before $p$ are, at each level $\ell - k$ ($k \ge 1$),
+  inside the box of $a_k(p)$ and not $a_k(p)$ itself: at most $2^D - 1$
+  of them at level $\ell - 1$ and $3^D - 1$ at each coarser level. So
+  refining $p$ divides at most
+  \[
+    1 + (2^D - 1) + (3^D - 1)(\ell - 2) \;=\; O(3^D \ell)
+  \]
+  leaves, all within distance $2^k h_\ell$ of $p$ at level $\ell - k$
+  ($h_\ell$ the size of $p$): a leaf never forces a division farther than
+  one ancestor size away.
+\end{proposition}
+
+\begin{proof}
+  By induction on $k$, with $S_k$ the leaves divided at level $\ell - k$
+  and $S_0 = \{p\}$. A leaf of $S_{k+1}$ is the parent of an index beside
+  some $c \in S_k$. If $S_k$ is in the box of $a_k(p)$, an index beside
+  $S_k$ is within distance 2 of $a_k(p)$ along each axis, and for any
+  integer $A$, $\lfloor (A \pm 2)/2 \rfloor$ is within 1 of $\lfloor A/2
+  \rfloor$: its parent is in the box of $a_{k+1}(p)$. $a_{k+1}(p)$ has
+  children, so it is no leaf. For $k = 0$ the indices are within 1 of
+  $p$, and $\lfloor (A \pm 1)/2 \rfloor$ takes two values, one of them
+  $\lfloor A/2 \rfloor$: $2^D - 1$ candidates besides $a_1(p)$. The
+  root is no leaf (\fn{tree ()} starts at level 1), so $k \le \ell - 1$.
+\end{proof}
+
+The depth bound is reached: in a tree graded as tightly as (T4) allows
+around a point, the leaves beside the finest ring are one level coarser
+at each ring, and refining a finest leaf on the outer edge of the finest
+ring ripples through every coarser level. Sundar, Sampath and Biros
+\cite{ssb} and Isaac, Burstedde and Ghattas \cite{ibg} bound the ripple
+the same way (the \emph{balance closure} of an octant).
+
+\subsection{Sweeps on one process}
+
+\begin{proposition}[one pass, coarsest first]
+  \label{prop:onepass}
+  On one process, refining a list of leaves with \fn{tree\_refine ()}
+  (recursive) needs one pass over the list, in any order. The total work
+  is $O(n + d)$ node visits, $n$ the list, $d \le n\,(1 + (2^D - 1) +
+  (3^D - 1)(\ell_{\max} - 2))$ the divisions, each with a constant
+  $3^D$ neighbour test.
+
+  Without recursion, as in \fn{tree\_mpi\_refine ()}'s local loop (a
+  waiting leaf queues its cover, the queue sorted coarsest first each
+  sweep), the sweeps number at most $h + 2$, with $h \le \ell_{\max} -
+  1$ the longest chain of covers: one sweep a level going up, the way down
+  in one sweep, one sweep to see nothing changes.
+\end{proposition}
+
+\begin{proof}
+  Recursion: \fn{tree\_refine (c)} returns with $c$ divided (asserted:
+  a cover is coarser than $p$, so below the depth limit), so each item
+  of the list is done when the pass reaches it; a later division only
+  adds nodes and never unblocks or blocks an earlier one. Sweeps: a
+  leaf's missing indices only shrink as nodes are added, and (T4) holds
+  after every division (a leaf is divided only when every index of its
+  level beside it holds a node), so a cover is always a leaf one level
+  coarser. In sweep $s$ the covers at chain height $s$ are queued; once
+  the top of every chain is unblocked, one sweep in coarsest-first order
+  divides a cover before the leaves that wait on it.
+\end{proof}
+
+\subsection{Rounds between processes}
+
+\begin{proposition}[rounds of \fn{tree\_mpi\_refine ()}]
+  \label{prop:rounds}
+  Along a chain of covers $p = c_0, c_1, \ldots, c_h$ ($c_{k+1}$ covers
+  an index beside $c_k$), let $x$ be the number of $k$ with $\rho(c_k)
+  \ne \rho(c_{k+1})$, the times the chain changes rank. The rounds number
+  at most $2 x_{\max} + 2$, $x_{\max} \le h_{\max} \le \ell_{\max} - 1$
+  the largest over all chains of all listed leaves; each round is one
+  exchange with the peers and one \fn{MPI\_Allreduce} of one int. So
+  the rounds are $O(\ell_{\max})$, independent of $n_{pe}$ and of the
+  number of leaves.
+\end{proposition}
+
+\begin{proof}
+  A request for a cover on another rank leaves in the round it is found
+  and joins that rank's queue for the next round: one round per rank
+  change going up; changes on the same rank cost sweeps, not rounds
+  (proposition~\ref{prop:onepass}). The top of a chain is divided in
+  the round its request arrives. A division goes to every peer in the
+  round it is made, and a leaf waiting on another rank sees it at the
+  next round's sweep: one round per rank change going down. Chains run
+  at once, and divisions only add nodes, so they do not slow one
+  another. The last round that divides sends, so one more round, empty,
+  ends the loop.
+\end{proof}
+
+The code's safety cap, $4(\fn{BAMR\_MAX\_DEPTH} + 1)$ rounds, is
+looser than this bound. p4est needs $O(1)$ rounds instead
+\cite{ibg}: each rank computes, from the octants that reach its
+neighbours, which of its own octants the remote ripples divide (the
+closure of proposition~\ref{prop:ripple} is local enough to compute
+directly), then balances locally; one exchange, at the price of the
+closure computation. libb-amr keeps the simple rounds: $x$ counts the
+ranks a cascade crosses, small when the pieces are compact
+(proposition~\ref{prop:twoparts}); it has not been measured yet.
+
+\subsection{Coarsening}
+
+\begin{proposition}[merges: one pass a level, finest first]
+  \label{prop:merges}
+  Merging never breaks (T4), so it has no ripple: a family is merged or
+  refused (\fn{may\_merge ()}, \fn{tree\_merge ()}). A merge of a family
+  at level $L$ (parent level) never changes whether another family at
+  level $L$ or finer may merge; it may allow one at level $L - 1$. So
+  one pass a level, finest first, merges exactly what repeated passes
+  would; under MPI, one peer round a level, at most $\ell_{\max}$
+  rounds.
+\end{proposition}
+
+\begin{proof}
+  A family below $P$ (level $L$) may merge when no neighbour $b$ of $P$
+  at level $L$ has a child touching $P$ with children (nodes of level
+  $L + 2$). A merge at level $L$
+  removes nodes of level $L + 1$ only (leaves), and none of level $L +
+  2$: no family at level $L$ or finer changes its answer. A merge removes
+  level-$(L+1)$ nodes that may be the blocking level-$(L+1)$ grandchildren
+  for a family at level $L - 1$: those can merge after, which a
+  coarsest-first order would miss (\fn{test\_adapt\_mpi}, ``all levels
+  in one round'' in the README's table).
+\end{proof}
+
+In \fn{adapt\_wavelet ()} the candidates are fixed before any merge
+(families whose children are all flagged leaves), so a region coarsens
+at most one level per call; the finest-first order matters only for a
+candidate whose neighbour was blocking.
+
+% ======================================================================
 \section{When to repartition}
 \label{sec:when}
 
@@ -957,6 +1300,15 @@ on them.
 \bibitem{nbx} T.~Hoefler, C.~Siebert, A.~Lumsdaine. Scalable
   communication protocols for dynamic sparse data exchange. \emph{PPoPP},
   2010.
+\bibitem{bhi} C.~Burstedde, J.~Holke, T.~Isaac. On the number of
+  face-connected components of Morton-type space-filling curves.
+  \emph{Found.\ Comput.\ Math.} 19, 2019, doi:10.1007/s10208-018-9400-5
+  (arXiv:1505.05055).
+\bibitem{ssb} H.~Sundar, R.~S.~Sampath, G.~Biros. Bottom-up
+  construction and 2:1 balance refinement of linear octrees in parallel.
+  \emph{SIAM J.\ Sci.\ Comput.} 30~(5), 2008.
+\bibitem{ibg} T.~Isaac, C.~Burstedde, O.~Ghattas. Low-cost parallel
+  algorithms for 2:1 octree balance. \emph{IPDPS}, 2012.
 \bibitem{basilisk} S.~Popinet. Basilisk, \url{http://basilisk.fr},
   \fn{src/grid/balance.h}, \fn{src/grid/tree-mpi.h}.
 \end{thebibliography}

@@ -20,6 +20,7 @@
 \algrenewcommand\algorithmicensure{\textbf{Out:}}
 \algrenewcommand\algorithmiccomment[1]{\hfill{\footnotesize\color{black!60}\(\triangleright\) #1}}
 \usepackage{caption}
+\usepackage{subcaption}
 \usepackage[hidelinks]{hyperref}
 \usepackage{enumitem}
 \setlist{nosep, leftmargin=1.4em}
@@ -51,6 +52,7 @@
 \author{libhmesh notes}
 \date{28 November 2026}
 
+\input{fig-part3d.tex}
 \begin{document}
 \maketitle
 
@@ -547,34 +549,201 @@ v_0) \times (v_2 - v_0)$. The manifold must close the phase, alone or with
 the domain's boundary after a clip, as water does along the bottom.
 
 \subsection{One cell}
+\label{sec:vof-cell}
 
-For a cell $C = l + [0, h]^D$ and the phase $\Omega$, take $F = (x - l_x)\,
-e_x$, so that $\nabla \cdot F = 1$. By the divergence theorem,
+Let $S_m$ be the $m$-simplices of the mesh (its elements, $m = D - 1$),
+$C = l + [0, h]^D$ a cell, and $u = (x - l)/h$ its unit coordinates. Each
+quantity below is in units of the cell: the fraction is $\phi = |C \cap
+\Omega| / h^D$.
+
+\textbf{The control volumes.} Take the cell, its face $u_D = 1$, that
+face's edge $u_{D-1} = 1$, and so on down to a corner
+(figure~\ref{fig:vof-sums}):
 \[
-  |C \cap \Omega| = \oint_{\partial (C \cap \Omega)} F \cdot n
-    = \sum_{\text{pieces } P} A_x(P)\, \big( c_x(P) - l_x \big)
-      \;+\; h \, \big| \{ x = l_x + h \} \cap C \cap \Omega \big|,
+  B_k = [0, 1]^k \times \{1\}^{D - k}, \qquad k = D, D - 1, \ldots, 0,
 \]
-where the pieces are the elements clipped to the cell, $A_x$ the
-$x$ component of a piece's area vector and $c_x$ its centroid. The face
-term is the same identity one dimension down, from the traces of the
-pieces on that face, and then a length on one edge, from the crossings on
-it (\fn{hm\_vof\_box}).
+so $B_D$ is the cell and $B_{k-1}$ is the face $u_k = 1$ of $B_k$. Let
+$\phi_k = |B_k \cap \Omega|_k$ be the $k$-dimensional fraction of $B_k$ in
+the phase: $\phi_D = \phi$, and $\phi_0 \in \{0, 1\}$ is the state of the
+corner $(1, \ldots, 1)$.
+
+\textbf{The simplices that meet $B_k$.}
+\[
+  S_m(B_k) = \{\, \sigma \in S_m \;:\; \sigma \cap B_k \not\subseteq
+    \partial B_k \,\},
+\]
+the elements that reach into the relative interior of $B_k$. For $\sigma
+\in S_m(B_k)$ the piece $\sigma_k = \sigma \cap B_k$ is a convex polytope of
+dimension $k - 1$, flat in $B_k$: a polygon in the cell (3D), a segment on
+a face (a trace), a point on an edge (a crossing). Its area vector
+$\nu(\sigma_k)$ lies in $B_k$: the normal of $\sigma$, out of the phase,
+projected onto $B_k$ and normalised, times the $(k-1)$-measure of
+$\sigma_k$. Let $\bar u(\sigma_k)$ be its centroid. On an edge ($k = 1$)
+the piece is a point $u$ and $\nu = \pm 1$, the sign of $\sigma$'s normal
+along the edge.
+
+\begin{proposition}[the fraction as sums over the simplices]
+  \label{prop:vof-sums}
+  For $k = D, D - 1, \ldots, 1$,
+  \[
+    \phi_k \;=\; \sum_{\sigma \in S_m(B_k)} \nu_k(\sigma_k)\,
+      \bar u_k(\sigma_k) \;+\; \phi_{k-1},
+  \]
+  with $\nu_k$, $\bar u_k$ the components along axis $k$. Unrolled,
+  \[
+    \phi \;=\; \sum_{k=1}^{D} \;\sum_{\sigma \in S_m(B_k)}
+      \nu_k(\sigma_k)\, \bar u_k(\sigma_k) \;+\; \phi_0 .
+  \]
+\end{proposition}
+
+\begin{proof}
+  In $B_k$ take the field $F = u_k e_k$, of divergence 1, and apply the
+  divergence theorem to the $k$-dimensional region $B_k \cap \Omega$. Its
+  boundary is made of the pieces $\sigma_k$, with the projected normal out
+  of the phase, and of parts of $\partial B_k$. On a piece $n$ is constant
+  and $\int_{\sigma_k} u_k\, n_k = \nu_k(\sigma_k)\, \bar u_k(\sigma_k)$.
+  On $\partial B_k$, $F \cdot n = 0$ on $u_k = 0$ and on the faces normal
+  to the other axes, and $F \cdot n = 1$ on $u_k = 1$, which is
+  $B_{k-1}$: that face gives $\phi_{k-1}$.
+\end{proof}
+
+In 2D the sums are two: the edges of the mesh meeting the cell (along
+$u_2$), then their crossings on the cell's edge $u_2 = 1$ (each $\pm
+u_1$), plus the corner. In 3D three: the triangles meeting the cell (along
+$u_3$), their traces on the face $u_3 = 1$ (along $u_2$), the traces'
+crossings on that face's edge $u_2 = u_3 = 1$ (along $u_1$), plus the
+corner (figure~\ref{fig:vof-sums}). Each sum touches only the elements near the cell, and a
+level costs $O(|S_m(B_k)|)$ (the crossings are sorted: $O(n \log n)$).
+In the code these are \fn{box\_measure ()} ($k = D$), \fn{face\_measure
+()} ($k = D - 1$) and \fn{line\_measure ()} ($k = 1$); \fn{hm\_vof\_box}
+returns $\phi$. The code takes the axes in the other order (the cell
+along $x$, then the face $x = 1$ along $y$, then its edge $y = 1$ along
+$z$): the same sums, the axes renamed.
+
+\begin{figure}[h]
+  \centering
+  \begin{subfigure}[b]{0.44\textwidth}
+    \centering
+\begin{tikzpicture}[scale=3.6]
+  \fill[c0!18] (0,0) -- (1,0) -- (1.000,0.282) -- (0.750,0.350) -- (0.500,0.750) -- (0.409,1.000) -- (0,1) -- cycle;
+  \draw[black!35, dashed] (1.300,0.200) -- (1.000,0.282);
+  \draw[black!35, dashed] (0.409,1.000) -- (0.300,1.300);
+  \draw[black!70] (0,0) rectangle (1,1);
+  \draw[c1, line width=1.6pt] (0,1) -- (1,1);
+  \draw[c0, line width=1.1pt] (1.000,0.282) -- (0.750,0.350) -- (0.500,0.750) -- (0.409,1.000);
+  \fill[black!70] (1.300,0.200) circle (0.6pt);
+  \fill[black!70] (0.750,0.350) circle (0.6pt);
+  \fill[black!70] (0.500,0.750) circle (0.6pt);
+  \fill[black!70] (0.300,1.300) circle (0.6pt);
+  \fill[c0] (0.875,0.316) circle (0.5pt);
+  \draw[c0, -{Stealth[length=3pt]}] (0.875,0.316) -- (0.917,0.470);
+  \fill[c0] (0.625,0.550) circle (0.5pt);
+  \draw[c0, -{Stealth[length=3pt]}] (0.625,0.550) -- (0.761,0.635);
+  \fill[c0] (0.455,0.875) circle (0.5pt);
+  \draw[c0, -{Stealth[length=3pt]}] (0.455,0.875) -- (0.605,0.930);
+  \node[c0, font=\scriptsize, anchor=north east] at (0.62,0.55) {$\sigma_2$, centroid $\bar u$};
+  \node[c0, font=\scriptsize, anchor=west] at (0.86,0.56) {$\nu(\sigma_2)$};
+  \fill[c1] (0.409,1) circle (0.9pt);
+  \draw[c1, -{Stealth[length=3pt]}] (0.409,1) -- (0.56,1);
+  \node[c1, font=\scriptsize, anchor=south east] at (0.40,1.0) {$\sigma_1$, $\nu = +1$};
+  \draw[black, fill=white] (1,1) circle (0.9pt);
+  \node[font=\scriptsize, anchor=south west] at (1,1) {$B_0$, $\phi_0 = 0$};
+  \node[c1, font=\scriptsize, anchor=south] at (0.72,1.0) {$B_1$: $u_2 = 1$};
+  \node[font=\scriptsize] at (0.25,0.2) {$\Omega$};
+  \node[font=\scriptsize, anchor=north] at (0.5,0) {$B_2$, the cell};
+  \draw[-{Stealth[length=3pt]}] (-0.12,-0.12) -- (0.08,-0.12) node[right, font=\scriptsize] {$u_1$};
+  \draw[-{Stealth[length=3pt]}] (-0.12,-0.12) -- (-0.12,0.08) node[above, font=\scriptsize] {$u_2$};
+\end{tikzpicture}
+    \caption{2D: the edges $\sigma$ of the mesh meeting the cell give the
+      segments $\sigma_2$ (sum along $u_2$); one of them crosses the edge
+      $B_1$ at $\sigma_1$ (sum along $u_1$, $\nu = +1$); the corner is out
+      of the phase. $\phi_1 = 0.409$.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.52\textwidth}
+    \centering
+\begin{tikzpicture}[scale=3.0, x={(1cm,0cm)}, y={(0.45cm,0.38cm)}, z={(0cm,1cm)}]
+  \draw[black!40, dashed] (0,1,0) -- (1,1,0) (0,1,0) -- (0,0,0) (0,1,0) -- (0,1,1);
+  \draw[black!30] (0.240,-0.150,-0.100) -- (0.465,1.200,-0.250) -- (0.920,1.150,1.300) -- cycle;
+  \draw[black!30] (0.240,-0.150,-0.100) -- (0.920,1.150,1.300) -- (0.595,-0.250,1.150) -- cycle;
+  \fill[black!50] (0.240,-0.150,-0.100) circle (0.5pt);
+  \fill[black!50] (0.465,1.200,-0.250) circle (0.5pt);
+  \fill[black!50] (0.920,1.150,1.300) circle (0.5pt);
+  \fill[black!50] (0.595,-0.250,1.150) circle (0.5pt);
+  \filldraw[c0!25, draw=c0, line width=0.6pt, fill opacity=0.8] (0.300,0.000,0.000) -- (0.500,1.000,0.000) -- (0.800,1.000,1.000) -- (0.774,0.871,1.000) -- (0.318,0.000,0.061) -- cycle;
+  \filldraw[c0!40, draw=c0, line width=0.6pt, fill opacity=0.8] (0.318,0.000,0.061) -- (0.774,0.871,1.000) -- (0.600,0.000,1.000) -- cycle;
+  \fill[c0] (0.564,0.290,0.687) circle (0.5pt);
+  \draw[c0, -{Stealth[length=3pt]}] (0.564,0.290,0.687) -- (0.771,0.249,0.625);
+  \fill[c0] (0.539,0.574,0.412) circle (0.5pt);
+  \draw[c0, -{Stealth[length=3pt]}] (0.539,0.574,0.412) -- (0.745,0.533,0.350);
+  \fill[c2!20] (0,0,1) -- (0.600,0.000,1.000) -- (0.800,1.000,1.000) -- (0,1,1) -- cycle;
+  \draw[c2, line width=1.1pt] (0.600,0.000,1.000) -- (0.774,0.871,1.000) -- (0.800,1.000,1.000);
+  \draw[c2, -{Stealth[length=3pt]}] (0.700,0.500,1.000) -- (0.896,0.461,1.000);
+  \draw[black!70] (0,0,0) -- (1,0,0) -- (1,0,1) -- (0,0,1) -- cycle;
+  \draw[black!70] (1,0,0) -- (1,1,0) -- (1,1,1) -- (1,0,1);
+  \draw[black!70] (0,0,1) -- (0,1,1);
+  \draw[c1, line width=1.6pt] (0,1,1) -- (1,1,1);
+  \fill[c1] (0.800,1.000,1.000) circle (0.9pt);
+  \draw[c1, -{Stealth[length=3pt]}] (0.800,1.000,1.000) -- (0.95,1,1);
+  \draw[black, fill=white] (1,1,1) circle (0.9pt);
+  \node[font=\scriptsize, anchor=west] at (1.02,1,1.02) {$B_0$, $\phi_0 = 0$};
+  \node[c1, font=\scriptsize, anchor=south] at (0.3,1,1.03) {$B_1$};
+  \node[c1, font=\scriptsize, anchor=south] at (0.8,1,1.03) {$\sigma_1$};
+  \node[c2, font=\scriptsize, anchor=south] at (0.2,0.3,1.0) {$B_2$};
+  \node[c2, font=\scriptsize, anchor=east] at (0.640,0.350,1.000) {$\sigma_2$};
+  \node[c0, font=\scriptsize] at (0.539,0.574,0.312) {$\sigma_3$};
+  \node[font=\scriptsize] at (0.12,0,0.5) {$\Omega$};
+  \node[font=\scriptsize, anchor=north] at (0.5,0,0) {$B_3$, the cell};
+  \draw[-{Stealth[length=3pt]}] (-0.25,0,-0.1) -- (-0.05,0,-0.1) node[right, font=\scriptsize] {$u_1$};
+  \draw[-{Stealth[length=3pt]}] (-0.25,0,-0.1) -- (-0.25,0.3,-0.1) node[above right, font=\scriptsize, inner sep=1pt] {$u_2$};
+  \draw[-{Stealth[length=3pt]}] (-0.25,0,-0.1) -- (-0.25,0,0.1) node[above, font=\scriptsize] {$u_3$};
+\end{tikzpicture}
+    \caption{3D: two triangles of the mesh (grey) give two polygons
+      $\sigma_3$ in the cell (sum along $u_3$); their traces $\sigma_2$ on
+      the face $B_2$, $u_3 = 1$ (green, sum along $u_2$); one trace
+      crosses the edge $B_1$, $u_2 = u_3 = 1$, at $\sigma_1$ (sum along
+      $u_1$). Here $\phi_2 = -0.2 \cdot 0.5 + 0.8 = 0.7$.}
+  \end{subfigure}
+  \caption{The control volumes $B_D \supset \cdots \supset B_0$ of
+    proposition~\ref{prop:vof-sums} and the pieces $\sigma_k = \sigma
+    \cap B_k$ of the elements that meet them, with their area vectors
+    $\nu$ (out of the phase $\Omega$, shaded) at their centroids. Each
+    $\phi_k$ is the sum over its pieces plus $\phi_{k-1}$, the fraction
+    of the next control volume down.}
+  \label{fig:vof-sums}
+\end{figure}
+
+\textbf{The pieces.} Each element is clipped to the box, axis by axis
+(Sutherland--Hodgman). A point within \fn{HM\_VOF\_EPS} ($10^{-12}$ of the
+cell) of a face is moved onto it and flagged, so the tests ``on a face''
+are on bits, and $\sigma_{k-1}$ is read off $\sigma_k$: the edges of the
+polygon whose ends share the flag of $B_{k-1}$, the ends of a trace that
+carry the flag of the edge.
+
+\textbf{Where the sums need care.}
 \begin{itemize}
-  \item \textbf{Clipping} each element to the box, axis by axis. A point
-    within \fn{HM\_VOF\_EPS} ($10^{-12}$ of the cell) of a face is moved
-    onto it and flagged, so the tests ``on a face'' are on bits.
-  \item \textbf{Double counting}: pieces lying on a face, traces on an edge
-    of the face, and crossings at a corner are each left out.
-  \item \textbf{What the pieces cannot tell}: on an edge, the state of its
-    corner is the side the last crossing that does not cancel leaves; above
-    that, a face or edge no piece reached is taken as 0, and a negative sum
-    adds 1.
-  \item \textbf{Unknown cells}: a cell with no piece strictly inside has a
-    fraction of 0 or 1, found below.
+  \item \textbf{Pieces on the boundary of $B_k$} are left out of
+    $S_m(B_k)$, by its definition: a polygon lying on a face of the cell,
+    a trace on an edge of the face, a crossing at a corner. The face term
+    $\phi_{k-1}$ counts them, or they lie where $F \cdot n = 0$.
+  \item \textbf{The corner}, $\phi_0$: the state left by the last
+    crossing along the edge whose signs do not cancel (several elements
+    may cross at one point); $\nu < 0$ means the phase lies after it.
+  \item \textbf{A face or edge no element reaches}: $S_m(B_{k-1})$ empty,
+    so $\phi_{k-1} \in \{0, 1\}$ is not given by its own sum. Since
+    $\phi_k \in [0, 1]$, the sum over $S_m(B_k)$, which is $\phi_k -
+    \phi_{k-1}$, is negative only if $\phi_{k-1} = 1$: a negative sum (below
+    $-10^{-13}$, the round-off of the unit box) adds 1, otherwise
+    $\phi_{k-1} = 0$ (a sum of exactly 0 does not decide, and 0 is
+    taken). An edge whose crossings all cancel is the same case one level
+    down.
+  \item \textbf{Unknown cells}: $S_m(B_D)$ empty, so $\phi \in \{0, 1\}$;
+    found from the neighbours (section~\ref{sec:vof-tree}).
 \end{itemize}
 
+The result is clamped to $[0, 1]$, for round-off.
+
 \subsection{On the tree}
+\label{sec:vof-tree}
 
 \begin{enumerate}
   \item Each element goes to the leaves its bounding box meets. The box is
@@ -650,6 +819,94 @@ The face check is right however the interface left a cell, including from
 both sides at once (a thread widening, a film); rounding the old $c$ is right
 only when it left through one side. The cost is the interface's, not the
 grid's.
+
+\textbf{When is rounding right?} Let $C = l + [0, h)^D$ be a cell that no
+element meets after the move, so that $c^{n+1} \in \{0, 1\}$, and let
+$\chi_n$ be the phase indicator at $t^n$. Assume
+\begin{enumerate}[label=(A\arabic*)]
+  \item the interface moves from $\Gamma^n$ to $\Gamma^{n+1}$ along the
+    straight path of each point, $\Gamma(t) = (1 - t)\, \Gamma^n + t\,
+    \Gamma^{n+1}$, $t \in [0, 1]$, point by point; a point inside an element
+    is a convex combination of the element's points, so it moves no more
+    than the farthest of them;
+  \item every point of $\Gamma(t)$ that comes near $C$ moves less than
+    $\lambda h$, with $\lambda < 1/2$;
+  \item $\Gamma(t)$, with the box after a clip, bounds the phase at every
+    $t$: the indicator $\chi_t(y)$ of a point $y$ changes only when
+    $\Gamma(t)$ passes through $y$.
+\end{enumerate}
+Let $K = l + (\lambda h, (1 - \lambda) h)^D$ be the core of $C$: the
+points farther than $\lambda h$ from the outside of $C$. It is not empty
+($\lambda < 1/2$) and holds the centre $x_C$; $|K| = (1 - 2\lambda)^D
+h^D$.
+
+\begin{proposition}[a vacated cell]
+  \label{prop:vacated}
+  Under (A1)--(A3):
+  \begin{enumerate}[label=(\alph*)]
+    \item every point of $K$ keeps its phase from $t^n$ to $t^{n+1}$, so
+      $c^{n+1} = \chi_n(x_C)$: the new fraction is the old phase of the
+      centre;
+    \item hence $c^{n+1} = 1 \Rightarrow c^n \ge (1 - 2\lambda)^D$, and
+      $c^{n+1} = 0 \Rightarrow c^n \le 1 - (1 - 2\lambda)^D$;
+    \item rounding is exact, $c^{n+1} = 1$ if $c^n > 1/2$ and $0$ if
+      $c^n < 1/2$, in either of two cases:
+      \begin{itemize}
+        \item $(1 - 2\lambda)^D > 1/2$, that is $\lambda < \lambda_D =
+          (1 - 2^{-1/D})/2$: $\lambda_1 = 0.25$, $\lambda_2 \approx
+          0.146$, $\lambda_3 \approx 0.103$;
+        \item any $\lambda < 1/2$, when at $t^n$ the side in $C$ that
+          does not hold the centre is convex: a planar interface across
+          the cell, a convex drop or bubble in it.
+      \end{itemize}
+  \end{enumerate}
+\end{proposition}
+
+\begin{proof}
+  (a) If $\chi_t(y)$ changes for $y \in K$, then $y \in \Gamma(t)$ for
+  some $t$ (A3): $y$ is the position at $t$ of some point $p$ of the
+  interface. By (A1) and (A2) its position at $t^{n+1}$ is within $(1 -
+  t)\lambda h \le \lambda h$ of $y$, so inside $C$, since $y$ is farther
+  than $\lambda h$ from the outside of $C$. But no element meets $C$ at
+  $t^{n+1}$: a contradiction. So $\chi_{n+1} = \chi_n$ on $K$, and as
+  $C$ is not cut at $t^{n+1}$ it has the one phase of its points,
+  that of $x_C$.
+
+  (b) If $c^{n+1} = 1$ then by (a) $K$ was in the phase at $t^n$: $c^n
+  \ge |K|/h^D$. The case $0$ is the same with the phases swapped.
+
+  (c) First case: by (b) $c^{n+1} = 1$ gives $c^n \ge (1 - 2\lambda)^D >
+  1/2$, and $c^{n+1} = 0$ gives $c^n < 1/2$; the two are exclusive, so
+  $c^n > 1/2 \Rightarrow c^{n+1} = 1$ and conversely. Second case: let
+  $A$ be the convex side, $x_C \notin A$. A convex set not holding $x_C$
+  lies in a half-space $H$ that does not hold it (separation). The
+  reflection through $x_C$ maps $C \cap H$ into $C \setminus H$, as $C$
+  is symmetric about its centre, so $|A| \le |C \cap H| \le h^D/2$: the
+  side of the centre holds at least half the cell, strictly more unless
+  the plane passes through $x_C$. With (a), $c^{n+1}$ is $c^n$ rounded.
+\end{proof}
+
+\textbf{Rounding can fail} for $\lambda_D \le \lambda < 1/2$ when the
+side away from the centre is not convex. In 2D take the phase a disc of
+radius $0.3h$ about $x_C$, $c^n = 0.09\pi \approx 0.28$, and let a radial
+flow move every point out by $0.45h$ ($\lambda = 0.45$): the disc's radius
+becomes $0.75h > h/\sqrt{2}$, so it covers $C$, $c^{n+1} = 1$, while
+rounding gives 0. The centre's old phase, (a), is right. The face check of
+the table does not depend on $c^n$ and is right here as well.
+
+\textbf{What the code guarantees.} \fn{HM\_ADVECT\_CFL} refuses a step
+when a point moves $0.5$ or more of the cell it leaves or of the one it
+enters. Where the cells around $C$ have its size $h$, as along an
+interface the tree refines to one level, every point that passes over
+$C$ moves less than $h/2$, and so does every point inside an element
+(A1): (A2) holds with $\lambda < 1/2$, and (a) and the second case of (c)
+apply. Rounding by the first case of (c) would need a smaller limit,
+$\lambda_D$. At a level jump the check allows a point that leaves and
+enters coarser cells, of size $2h$, to move up to $h$ over $C$: (A2) is
+not assured and the proposition says nothing. (A1) is how the elements
+move between the two time levels; the midpoint rule changes only the end
+point. (A3) fails if the interface crosses itself during the step, which
+the code does not check.
 
 % ======================================================================
 \section{In the tree}
@@ -1284,7 +1541,7 @@ statement about the geometry's symmetry, not a bound). This is the one
 property where the centroid wins; at $10^4$ triangles a process, by about
 one per cent, less as the patches grow.
 
-\textbf{The line between owners.} Under the min rule $\mathcal{O}_r$ is the
+\textbf{The line between owners} (figure~\ref{fig:part3d}). Under the min rule $\mathcal{O}_r$ is the
 set of simplices with a point of $r$ and none of a lower rank, so the
 straddling band all lies on the lower rank's side and the line between
 owners follows the higher rank's points (figure~\ref{fig:part}). Under the
@@ -1308,6 +1565,38 @@ fall, so the line weaves through the band, crossing it back and forth.
   \bottomrule
 \end{tabular}
 \end{center}
+
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=4.6]\partminpanel\end{tikzpicture}
+    \caption{The min rule, $\varrho = \min_{v \in s} \rho(v)$: triangles
+      per rank \partmincounts.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \begin{tikzpicture}[scale=4.6]\partcenpanel\end{tikzpicture}
+    \caption{The centroid's leaf, $\varrho_c$: triangles per rank
+      \partcencounts; a dot marks a triangle whose owner differs from
+      (a).}
+  \end{subfigure}
+  \caption{A surface of \partntri{} triangles in the unit cube, cut
+    between three ranks (blue 0, orange 1, green 2): $8 \times 8 \times 8$
+    leaves along the Morton curve, a third of the points a rank. The
+    points are coloured by their leaf's rank, the same in both; the
+    triangles by their owner. \partnstraddle{} triangles straddle the
+    cut; the two rules disagree on \partndiffer{} of them, and here no
+    centroid fell in a rank that holds none of the triangle's points
+    (\partnnopoint{}, marked $\times$ if any). Under (a) every straddling
+    triangle goes to the lower rank, which gains them all (rank 0 holds
+    \partminzero{} against \partcenzero); under (b) they go either way, and the boundary
+    between owners weaves through the band. Not to scale: in the code a
+    leaf is 16 cells wide and edges are shorter than a cell. Drawn by
+    \fn{doc/fig-part3d.py}.}
+  \label{fig:part3d}
+\end{figure}
 
 \subsection{Held sets}
 \label{sec:part-ghost}
