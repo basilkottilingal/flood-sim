@@ -1453,6 +1453,17 @@ else in memory.
 
 ## Next
 
+- **A vacated cell's fraction from its centre.** `manifold_advect ()`
+  sets a cell the interface has left, with no cut neighbour, to its old
+  c rounded. That is exact only for lambda < (1 - 2^(-1/D)) / 2 (0.25,
+  0.146, 0.103 in 1, 2, 3D) or when the side away from the centre is
+  convex; at lambda = 0.45 an expanding disc goes from c = 0.28 to 1,
+  and rounding gives 0. The old phase of the cell's centre is exact for
+  any lambda < 1/2 where the cells around have the cell's size
+  (`doc/hmesh.tex`, 9.3, proposition "a vacated cell"). To do: the
+  centre's side at t^n (`hm_vof_inside` on the old positions, or the
+  old c of the cell when it was 0 or 1), and a test with the expanding
+  disc.
 - **Remeshing a partitioned mesh, the rest** (the splits are built;
   decided: one API, the same as one process bit for bit, candidates
   announced, keys of length classes and position hashes):

@@ -1041,9 +1041,19 @@ What the distributed tree cannot do yet, most important first.
 13. **Load weights:** given by hand, no cost measured per block;
     non-integer weights may not give the whole tree's cut at a tie.
 
+**Small, from the proofs in `doc/partition`**
+
+14. **The cap on `tree_mpi_refine ()`'s rounds**, `4 (BAMR_MAX_DEPTH +
+    1)`, is looser than the bound proved for it, `2 x + 2` with `x <=
+    l_max - 1` the rank changes along a chain of covers
+    (`partition-methods.pdf`, "Keeping 2:1 balance", proposition "rounds
+    of tree_mpi_refine ()"): `2 BAMR_MAX_DEPTH + 2` would abort a runaway
+    loop sooner. To do: change the cap, and count the rounds a run takes
+    (x is not measured yet).
+
 **Later, as planned**
 
-14. Periodic boundaries; the partition by edge cut; MPI with GPU offload.
+15. Periodic boundaries; the partition by edge cut; MPI with GPU offload.
     MPI is started `MPI_THREAD_FUNNELED`: no OpenMP thread may call MPI.
 
 Suggested order: 1 and 2 (milestone 5), then 6 on OpenMPI ranks, then 7
