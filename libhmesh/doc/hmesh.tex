@@ -1407,7 +1407,8 @@ otherwise.
     (section~\ref{sec:part-tree}) \\
   edge length & against $h_{\min}$, the cell at the tree's maximum depth,
     whatever the leaf: at most $0.93\,h_{\min}$, enforced by split;
-    $0.56\,h_{\min}$ a target of collapse, not a bound ((E): split and
+    $0.47\,h_{\min}$ ($0.56$ tight) a target of collapse, not a bound
+    ((E): split and
     collapse, the next stage) \\
   (A1) when & checked after remeshing, not on each move; between them
     edges below $2\min(h(a), h(b))$ ((A1$'$), checked with (A2) in S1),
@@ -2280,7 +2281,9 @@ tree changed.
 \begin{description}[leftmargin=2.6em, style=nextline]
   \item[(E)] \emph{Edges of the order of the finest cell}, with target $L
     = 0.7\,h_{\min}$ (algorithm~\ref{alg:remesh}: split above $\tfrac43
-    L$, collapse below $\tfrac45 L$). The two ends are not alike:
+    L$, collapse below $\tfrac23 L$, the wide band and the default, or
+    $\tfrac45 L$, the tight one, \fn{-DHM\_REMESH\_LMIN=0.8}; remesh.tex,
+    ``Why $\tfrac43$ and $\tfrac45$''). The two ends are not alike:
     \begin{itemize}
       \item \emph{the upper end is a bound}: $|x_a - x_b|_2 \le
         \tfrac43 L \approx 0.93\,h_{\min}$ after every remeshing. A split can
@@ -2289,8 +2292,9 @@ tree changed.
         beside it), so splitting the longest edge first ends with every
         edge in the bound. The Eulerian-Lagrangian scheme needs it: the
         two meshes resolve the interface alike, and it keeps (A1);
-      \item \emph{the lower end is a target}: $\tfrac45 L \approx
-        0.56\,h_{\min}$. A collapse can be refused: the link condition, a
+      \item \emph{the lower end is a target}: $\tfrac23 L \approx
+        0.47\,h_{\min}$ (tight: $\tfrac45 L \approx 0.56\,h_{\min}$). A
+        collapse can be refused: the link condition, a
         triangle that would turn over, a new edge above the upper bound,
         a point on a junction, a boundary or a feature. Short edges are
         then left as they are; edges much shorter than the cells only
@@ -2618,7 +2622,7 @@ in rounds, and in a round only operations that do not touch each other.
 \end{definition}
 
 An operation is a \emph{candidate} if its edge passes the test of (E)
-(longer than $\tfrac43 L$; or shorter than $\tfrac45 L$ and the collapse
+(longer than $\tfrac43 L$; or shorter than the lower end and the collapse
 allowed: link condition, no triangle turned, no edge above $\tfrac43 L$,
 no junction, boundary or feature), and a \emph{winner} if no candidate it
 conflicts with has a higher priority: a local maximum in the conflict

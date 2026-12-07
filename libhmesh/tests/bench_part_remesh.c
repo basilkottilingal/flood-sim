@@ -29,6 +29,14 @@
 .. Built with -pg -DBENCH_GPROF, gprof samples the timed calls only
 .. (moncontrol ()), not the setup that every process repeats.
 ..
+.. The steady case: STEADY=n remeshes to L' first (three iterations),
+.. then makes n steps of an advection and one remeshing iteration each at
+.. the same L' (the collapse below LMIN_F L', 0.8 or 2/3; NOREMESH=1 the
+.. advection alone), and prints after each a line of the mesh's quality
+.. (Q: the angles, the radius ratio 2r/R, the lengths over L', the
+.. valences, the volume). For one process: the quality is of the mesh
+.. held. bench_part_remesh.py quality makes it a table.
+..
 .. Environment: TRI (default 100000), DEPTH, STRONG. Output: one line a
 .. call on rank 0, as key=value pairs. Build and run:
 .. bench_part_remesh.sh.
@@ -185,6 +193,75 @@ static void fill (face_vector uf)
     uf.z[] = (Real) (0.2 * (x - 0.5) - 0.1 * (z - 0.5));
 }
 
+/* the mesh's quality, one line (STEADY) */
+static void quality (Hmesh * Q, double Lp, int step, double lf, int remesh)
+{
+  double amin = 180, amax = 0, sminang = 0, sq = 0, qmin = 1, vol = 0;
+  long nt = 0, small = 0, poor = 0;
+  hm_foreach (Q, 2, t) {
+    double p[3][3];
+    for (int j = 0; j < 3; j++) {
+      uint32_t v = hm_vertex (Q, 2, t, j);
+      for (int d = 0; d < 3; d++)
+        p[j][d] = Q->x[d][v];
+    }
+    double l[3], ang[3];
+    for (int j = 0; j < 3; j++) {
+      double s = 0;
+      for (int d = 0; d < 3; d++)
+        s += (p[(j + 1) % 3][d] - p[(j + 2) % 3][d]) *
+          (p[(j + 1) % 3][d] - p[(j + 2) % 3][d]);
+      l[j] = sqrt (s);                 /* opposite vertex j */
+    }
+    for (int j = 0; j < 3; j++) {
+      double c = (l[(j + 1) % 3] * l[(j + 1) % 3] + l[(j + 2) % 3] *
+                  l[(j + 2) % 3] - l[j] * l[j]) /
+        (2 * l[(j + 1) % 3] * l[(j + 2) % 3]);
+      c = c > 1 ? 1 : c < -1 ? -1 : c;
+      ang[j] = acos (c) * 180 / M_PI;
+    }
+    double mn = fmin (ang[0], fmin (ang[1], ang[2]));
+    double mx = fmax (ang[0], fmax (ang[1], ang[2]));
+    double qq = (l[1] + l[2] - l[0]) * (l[2] + l[0] - l[1]) *
+      (l[0] + l[1] - l[2]) / (l[0] * l[1] * l[2]);
+    amin = fmin (amin, mn), amax = fmax (amax, mx), sminang += mn;
+    qmin = fmin (qmin, qq), sq += qq, nt++;
+    small += mn < 30, poor += qq < 0.5;
+    vol += (p[0][0] * (p[1][1] * p[2][2] - p[1][2] * p[2][1]) -
+            p[0][1] * (p[1][0] * p[2][2] - p[1][2] * p[2][0]) +
+            p[0][2] * (p[1][0] * p[2][1] - p[1][1] * p[2][0])) / 6.;
+  }
+  uint32_t end0 = hm_end (Q, 0);
+  uint32_t * val = calloc (end0 + 1, sizeof (uint32_t));
+  double sl = 0, sl2 = 0, lo = 1e30, hi = 0;
+  long ne = 0;
+  hm_foreach (Q, 1, e) {
+    uint32_t a = hm_vertex (Q, 1, e, 0), b = hm_vertex (Q, 1, e, 1);
+    val[a]++, val[b]++;
+    double s = 0;
+    for (int d = 0; d < 3; d++)
+      s += (Q->x[d][a] - Q->x[d][b]) * (Q->x[d][a] - Q->x[d][b]);
+    s = sqrt (s) / Lp;
+    sl += s, sl2 += s * s, lo = fmin (lo, s), hi = fmax (hi, s), ne++;
+  }
+  long np = 0, six = 0;
+  double dev = 0;
+  hm_foreach (Q, 0, v) {
+    np++, six += val[v] == 6;
+    dev += fabs ((double) val[v] - 6);
+  }
+  free (val);
+  double m = sl / ne;
+  printf ("Q lf=%.4f remesh=%d step=%d tri=%ld minang=%.3f maxang=%.3f "
+          "meanminang=%.3f small30=%.6f qmean=%.5f qmin=%.5f poor05=%.6f "
+          "lmean=%.5f lsd=%.5f lmin=%.5f lmax=%.5f val6=%.5f valdev=%.5f "
+          "vol=%.10e\n", lf, remesh, step, nt, amin, amax, sminang / nt,
+          (double) small / nt, sq / nt, qmin, (double) poor / nt, m,
+          sqrt (sl2 / ne - m * m), lo, hi, (double) six / np, dev / np, vol);
+  fflush (stdout);
+}
+
+
 /* -------- timing a call -------- */
 
 static int rank, npe;
@@ -335,6 +412,56 @@ int main (int argc, char ** argv)
             "strong=%d leaves=%d marching=%ld even=%ld tops=%ld\n", npe,
             now () - t0, depth, h, L, tri, strong, nleaves, marching, even,
             all);
+
+  if (getenv ("STEADY")) {
+    /* the steady case: remeshed to L' = 0.6 L first (three iterations),
+       then STEADY steps of an advection and one remeshing iteration each
+       at the same L', a quality line after each; LMIN_F the collapse
+       bound over L' (0.8, or 2/3), NOREMESH=1 the advection alone */
+    int steps = atoi (getenv ("STEADY"));
+    double Lp = 0.6 * L;
+    double lf = getenv ("LMIN_F") ? atof (getenv ("LMIN_F")) : 0.8;
+    double lmin = lf * Lp, lmax = 4. / 3. * Lp, dt = 0.4 * h;
+    int remesh = !getenv ("NOREMESH");
+    face_vector u;
+    fill (u);
+    for (int it = 0; it < 3; it++) {
+      HmRef * R0 = hm_ref_new (M);
+      hm_split_long (M, lmax);
+      hm_collapse_short (M, lmin, lmax);
+      hm_flip_valence (M, 1);
+      hm_smooth (M, 0.5, NULL);
+      hm_project (M, R0, NULL);
+      hm_ref_free (R0);
+    }
+    hm_split_long (M, lmax);
+    quality (M, Lp, -1, lf, remesh);
+    long tot[3] = { 0, 0, 0 };
+    double t1 = now ();
+    for (int s = 0; s < steps; s++) {
+      hm_part_advect (P, u, c, dt, u, s ? dt : 0.);
+      if (remesh) {
+        HmRef * R1 = hm_ref_new (M);
+        tot[0] += hm_split_long (M, lmax);
+        tot[1] += hm_collapse_short (M, lmin, lmax);
+        tot[2] += hm_flip_valence (M, 1);
+        hm_smooth (M, 0.5, NULL);
+        hm_project (M, R1, NULL);
+        hm_ref_free (R1);
+      }
+      quality (M, Lp, s, lf, remesh);
+    }
+    long bad = hm_check (M) != 0, all;
+    PMPI_Allreduce (&bad, &all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+    if (rank == 0)
+      printf ("steady lminf=%.4f steps=%d time=%.1f splits=%ld "
+              "collapses=%ld flips=%ld check=%s\n", lf, steps, now () - t1,
+              tot[0], tot[1], tot[2], all ? "FAILED" : "ok");
+    hm_part_free (P);
+    hmesh_free (M);
+    scalar_free (c);
+    return all != 0;
+  }
 
   Mark k;
   face_vector uf;

@@ -140,7 +140,8 @@
   .. The loop (Botsch and Kobbelt). hm_remesh (M, L, iterations, volume,
   .. counts):
   .. a reference of M as it is, then iterations of
-  ..   hm_split_long (M, 4L/3), hm_collapse_short (M, 4L/5, 4L/3),
+  ..   hm_split_long (M, 4L/3),
+  ..   hm_collapse_short (M, HM_REMESH_LMIN L, 4L/3) (2L/3, or 4L/5),
   ..   hm_flip_valence (M, 10), hm_smooth (M, 0.5, NULL),
   ..   hm_project (M, R, NULL)
   .. and the splits once more (smoothing and projection may stretch an
@@ -229,6 +230,14 @@
      cosine (20 degrees) */
   #ifndef HM_FLIP_PLANAR
     #define HM_FLIP_PLANAR 0.9396926207859084
+  #endif
+  /* hm_remesh ()'s collapse bound, a fraction of L: the wide band
+     [2L/3, 4L/3] by default (a split's halves are never collapsed: for
+     a mesh remeshed every step, as in multiphase flow); 0.8 gives Botsch
+     and Kobbelt's tight band [4L/5, 4L/3] (more uniform lengths, more
+     operations: for scaling tests). Set where the library is built */
+  #ifndef HM_REMESH_LMIN
+    #define HM_REMESH_LMIN (2. / 3.)
   #endif
 
   uint32_t hm_split (Hmesh * M, uint32_t e, const double * x);

@@ -18,6 +18,7 @@
   decorations.pathreplacing}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.16}
+\usepgfplotslibrary{groupplots}
 \usepackage{float}
 \usepackage{algorithm}
 \usepackage{algpseudocode}
@@ -145,7 +146,8 @@ splits, moves (smoothing, projection), flips and collapses of
 part~\ref{part:mpi}. Not implemented: the rounds on threads and on a GPU,
 \fn{hm\_remesh} on a partitioned mesh. It follows the criteria fixed in
 \fn{hmesh.tex} ((E): target $L = 0.7\,h_{\min}$; split above $\tfrac43 L$,
-collapse below $\tfrac45 L$; remeshing in rounds under MPI).
+collapse below $\tfrac23 L$, or $\tfrac45 L$ for the tight band; remeshing
+in rounds under MPI).
 Section~\ref{sec:decisions} lists the decisions, taken and open.
 
 \tableofcontents
@@ -222,11 +224,12 @@ the half before it, which belongs to another simplex.
     and the volume fractions rely on it).
   \item[(E)] So the target length is $L = 0.7\,h_{\min}$: edges above
     $\tfrac43 L \approx 0.93\,h_{\min}$ are split, a \emph{bound} kept
-    after every remeshing; edges below $\tfrac45 L \approx 0.56\,h_{\min}$
-    are collapsed where allowed, a \emph{target} only. These thresholds
-    are Botsch and Kobbelt's \cite{botsch}; the collapse refuses to make
-    an edge above $\tfrac43 L$, so a split and a collapse cannot undo
-    each other forever.
+    after every remeshing; edges below $\tfrac23 L \approx 0.47\,h_{\min}$
+    are collapsed where allowed, a \emph{target} only. That is the wide
+    band, the default; the tight one, Botsch and Kobbelt's \cite{botsch},
+    collapses below $\tfrac45 L \approx 0.56\,h_{\min}$
+    (\fn{HM\_REMESH\_LMIN}, below). The collapse refuses to make an edge
+    above $\tfrac43 L$.
   \item[(Q)] Shapes: valences near 6 (4 on a boundary) and no slivers, by
     flips and tangential smoothing \cite{botsch, hoppe}.
   \item[(V)] The volume fraction $c$ is computed from the mesh (Front2VOF,
@@ -242,7 +245,8 @@ the half before it, which belongs to another simplex.
     \For{a few iterations (1 to 3 a step: the mesh moves little in one)}
       \State \textsc{Split} every edge longer than $\tfrac43 L$
         \Comment{to the end: a bound}
-      \State \textsc{Collapse} edges shorter than $\tfrac45 L$ where allowed
+      \State \textsc{Collapse} edges shorter than $\tfrac23 L$ (or
+        $\tfrac45 L$) where allowed
         \Comment{capped: a target}
       \State \textsc{Flip} edges that bring valences nearer 6
       \State \textsc{Smooth}: points moved tangentially to their
@@ -253,6 +257,301 @@ the half before it, which belongs to another simplex.
     \State $c$ made again in the cells the changed triangles meet
   \end{algorithmic}
 \end{algorithm}
+
+\textbf{Why $\tfrac43$ and $\tfrac45$.} The upper bound has a reason: a
+split pays when its two halves are nearer $L$ than the edge. For $l > L$,
+\[
+  \Bigl| \frac{l}{2} - L \Bigr| < |l - L|
+  \iff 2L - l < 2l - 2L
+  \iff l > \tfrac43 L .
+\]
+So $\tfrac43 L$ is where a split stops making the lengths worse and starts
+making them better. The lower bound has no such reason. Botsch and Kobbelt
+\cite{botsch} and their book \cite{pmp} give no derivation, only that the
+two thresholds matter for the loop to converge to nearly uniform lengths.
+The same test for a collapse gives another number: on a chain of edges of
+length $L$, collapsing an edge of length $l$ to its midpoint leaves two
+edges of length $L + l/2$, nearer $L$ than $l$ only if $l < \tfrac23 L$.
+$\tfrac45$ is tighter than that, for more uniform lengths, and centres the
+band on $L$ by ratio: $\sqrt{\tfrac45 \cdot \tfrac43}\,L \approx 1.03\,L$.
+Read it as a tuned target.
+
+The band is narrower than a factor of two ($\tfrac43 / \tfrac45 =
+\tfrac53$), so a split makes collapse candidates, and $l_{\max}$ does not
+stop them. Split $ab$, $l \in (\tfrac43 L, \tfrac85 L)$, at $p$. Its
+halves, $l/2 \in (0.67\,L, 0.8\,L)$, are below $\tfrac45 L$. Collapsing
+$pa$ to its midpoint leaves an edge to $b$ of $\tfrac34 l \in (L,
+1.2\,L)$, below $\tfrac43 L$: allowed. The spokes are short too: with
+$c$ at $L$ from $a$ and $b$, $|pc| = \sqrt{L^2 - l^2/4} \approx
+0.75\,L$ for $l$ just above $\tfrac43 L$. The loop does not cycle: a split
+then a collapse of a half leaves $\tfrac34 l$, inside the band. But it
+costs collapses, which are most of the time (section~\ref{pr:sec:strong}),
+moves a point that was fine (by $l/4$), and changes the volume, the
+water's mass (V).
+
+A band of ratio two avoids the halves: with $[l_{\min}, 2 l_{\min}]$, a
+split edge's halves are above $l_{\min}$. $[\tfrac{1}{\sqrt2} L, \sqrt2
+L]$, also in use, is one, centred on $L$ by ratio. With our bound fixed,
+$[0.47, 0.93]\,h_{\min}$ is $[\tfrac23 L, \tfrac43 L]$ for $L =
+0.7\,h_{\min}$: both ends from the ``nearer $L$'' test above. Spokes can
+still be short, but only when the split edge is above about $1.49\,L$
+($\sqrt{L^2 - l^2/4} < \tfrac23 L$): no band avoids them always, as they
+depend on the triangles' shapes.
+
+For libhmesh only the upper bound is binding: (A1) asks for every edge
+below $h_{\min}$, and $\tfrac43 L \approx 0.93\,h_{\min}$ keeps that with
+a margin. The lower bound is a choice, made where the library is built
+(\fn{HM\_REMESH\_LMIN} in \fn{hmesh-remesh.h}):
+\begin{itemize}[nosep]
+  \item \emph{wide}, $[\tfrac23 L, \tfrac43 L]$, the default: no split's
+    halves collapsed, fewer collapses, which are 63 to 79\,\% of the
+    remeshing time (section~\ref{pr:sec:strong}), at the cost of less
+    uniform lengths (down to $0.47\,h_{\min}$, not $0.56$). For a mesh
+    remeshed every step: multiphase flow, front tracking.
+  \item \emph{tight}, $[\tfrac45 L, \tfrac43 L]$
+    (\fn{-DHM\_REMESH\_LMIN=0.8}): more uniform, more operations a mesh.
+    For scaling tests; the benchmark passes these lengths itself.
+\end{itemize}
+On \fn{test\_remesh}'s ellipsoid (3D, $L = 0.15$, three iterations) the
+wide band made 373 collapses, the tight 555 (and 1056 splits, not 1113),
+kept 1085 points, not 960, ended nearer the surface before ($7.0 \cdot
+10^{-3}$, not $1.1 \cdot 10^{-2}$), with the same smallest angle (25.3
+and 24.9 degrees).
+
+\textbf{The collapses of split-made edges, measured.} The benchmark's mesh
+(1.30 million triangles, one process), refined from $L$ to $L' = 0.6\,L$:
+\fn{hm\_split\_long} ($\tfrac43 L'$) then \fn{hm\_collapse\_short}
+($\tfrac43 L'$ as $l_{\max}$). A copy of the code, not the library,
+recorded every split's two halves and its spokes by their points' global
+ids (a half split again gives halves), and looked up each collapse's edge:
+\emph{untouched} if it still had the length it was made with.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r@{}}
+  \toprule
+  & tight, $\tfrac45 L'$ & wide, $\tfrac23 L'$ \\
+  \midrule
+  splits & 296\,676 & 296\,676 \\
+  collapses & 330\,586 & 261\,636 \\
+  \quad of a split's half (untouched) & 47\,797 (29\,570) & 7\,480 (0) \\
+  \quad of a spoke (untouched) & 186\,340 (171\,279) & 180\,602 (172\,048) \\
+  \quad with an end a split made & 249\,570 & 195\,046 \\
+  collapse time (s, a loaded machine) & 34.5 & 16.8 \\
+  edges after & 1\,841\,298 & 2\,048\,148 \\
+  length$/L'$: mean, sd & 0.986, 0.193 & 0.940, 0.193 \\
+  length$/L'$: shortest & 0.17 & 0.30 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{In the tight band, 71\,\% of the collapses take an edge the
+    splits made}: 14\,\% halves, 56\,\% spokes. The wide band removes the
+    halves as made (none untouched; the 7\,480 had changed since) and
+    halves the collapse time, for 11\,\% more edges with the same spread.
+  \item \emph{The spokes are most of it, in either band}, and nearly all
+    are collapsed as made: they were born below the lower end. This run
+    refines by $1/0.6$, so the split edges are long against their
+    triangles' other sides (up to $\tfrac43 L = 2.2\,L'$), and a long
+    edge's spokes are short (above $1.49\,L$ for sides $L$). No band
+    avoids that.
+\end{itemize}
+
+\textbf{The steady case, measured.} The run above is a \emph{refinement}:
+the target drops at once from $L$ to $0.6\,L$, and the mesh catches up in
+one call, a transient. A multiphase simulation is the other case, the
+\emph{steady} one: the interface was remeshed at the end of the last step,
+so it starts in the band at the same $L$; one step moves it a little, and
+only the edges a step stretched past $\tfrac43 L$ or compressed below the
+lower end are touched. So, on the benchmark's smaller mesh (\fn{STRONG=1},
+0.33 million triangles, one process): three iterations of the loop to $L'
+= 0.6\,L$ first, then 200 steps, each an advection (the benchmark's field,
+a rotation with strain and shear of rates 0.1 to 0.3, $\Delta t =
+0.4\,h$) and one iteration of algorithm~\ref{alg:loop}: split, collapse,
+one sweep of flips, a smoothing pass, the projection onto the advected
+surface. The same counters, kept over the 200 steps (\emph{this step}: the
+edge was made by a split of the same step).
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r@{}}
+  \toprule
+  200 steps & tight, $\tfrac45 L'$ & wide, $\tfrac23 L'$ \\
+  \midrule
+  splits & 25\,492 & 18\,346 \\
+  collapses & 37\,247 & 21\,744 \\
+  \quad of a split's half (untouched) & 3\,379 (1\,802) & 97 (0) \\
+  \quad of a spoke (untouched) & 19\,289 (15\,278) & 17\,193 (16\,704) \\
+  \quad \quad of this step's spokes & 15\,338 & 16\,711 \\
+  flips & 40\,053 & 23\,507 \\
+  collapses in steps 20--199 & 18\,546 & 13\,038 \\
+  \quad of halves, of spokes & 8.9\,\%, 64\,\% & 0.4\,\%, 91\,\% \\
+  the last step: splits, collapses & 188, 209 & 97, 93 \\
+  edges at the end & 400\,203 & 474\,534 \\
+  length$/L'$: mean, sd & 1.039, 0.103 & 0.958, 0.121 \\
+  length$/L'$: shortest, longest & 0.55, 1.86 & 0.57, 1.65 \\
+  edges left below the lower end & 1\,356 & 32 \\
+  time of the 200 steps (s, both at once) & 308 & 351 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{The halves: as predicted.} The wide band collapses almost
+    none (97 in 200 steps, none as made); the tight one 3\,379, more than
+    half of them as made.
+  \item \emph{The spokes: not as predicted.} We expected a split in the
+    steady case to make spokes near $0.75\,L$, above the wide band's lower
+    end. In fact nearly every split's spoke is collapsed, in the same
+    step and as made: 17\,193 of the wide band's 18\,346 splits. The flow
+    stretches the triangles: the edge split is the long side of a thin
+    triangle, and its spoke is the triangle's short height, below either
+    lower end. A split followed by the collapse of its spoke is, in
+    effect, the stretched triangle made again. No band changes that; an
+    order that makes such a triangle well without the two operations (a
+    flip first, or a split placed off the midpoint) might.
+  \item \emph{The work and the mesh.} The wide band makes 28\,\% fewer
+    splits, 42\,\% fewer collapses and 41\,\% fewer flips, but keeps
+    19\,\% more edges (its lengths sit lower in its band, mean $0.96\,L'$
+    against $1.04\,L'$), and its 200 steps took 14\,\% longer. In the
+    steady case a step's cost follows the mesh's size (the advection, the
+    refresh, every scan over the edges), not its few hundred operations:
+    0.02 to 0.05\,\% of the edges a step.
+  \item \emph{The longest edges} (1.65 and 1.86 $L'$) are above $\tfrac43
+    L'$: the smoothing and the projection that end an iteration stretch a
+    few, and the loop here, unlike \fn{hm\_remesh}, does not split once
+    more at the end. Both stay below $h_{\min}$ (at most $0.73\,h_{\min}$).
+\end{itemize}
+
+\textbf{The quality, step by step.} The same steady case, with the mesh's
+quality measured after every step (figure~\ref{fig:quality}; the
+benchmark's \fn{STEADY=200}, \fn{LMIN\_F}, \fn{NOREMESH=1} for the
+advection alone, and \fn{bench\_part\_remesh.py quality} for the tables
+\fn{remesh-quality-*.dat}). For each triangle, its smallest and largest
+angles and its radius ratio $2r/R$ (1 for an equilateral triangle, 0 for
+a degenerate one); for each edge, its length over $L'$; for each point,
+its valence (all are inside: the surface is closed); and the volume
+enclosed, $\sum_t \det (a, b, c)/6$, which the flow keeps (its
+divergence is 0).
+
+\begin{figure}[H]
+\centering
+\pgfplotsset{qual/.style={width=0.47\linewidth, height=0.3\linewidth,
+    grid=major, grid style={gray!20}, xmin=0, xmax=201,
+    tick label style={font=\scriptsize}, label style={font=\small},
+    title style={font=\small, yshift=-1ex}, unbounded coords=jump,
+    every axis plot/.append style={line width=0.8pt, mark=none}},
+  tight/.style={c0}, wide/.style={c3}, advonly/.style={black!45, dashed}}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 4, horizontal sep=1.6cm,
+    vertical sep=1.5cm, xlabels at=edge bottom}, qual, xlabel={step}]
+  \nextgroupplot[title={smallest angle (degrees)}, legend to name=qualleg,
+      legend columns=3, legend style={font=\small, draw=none}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=minang] {remesh-quality-tight.dat};
+    \addlegendentry{tight $[\tfrac45 L', \tfrac43 L']$}
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=minang] {remesh-quality-wide.dat};
+    \addlegendentry{wide $[\tfrac23 L', \tfrac43 L']$}
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=minang] {remesh-quality-none.dat};
+    \addlegendentry{advection alone}
+  \nextgroupplot[title={triangles with an angle below $30^\circ$ (\%)},
+      ymode=log]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-quality-none.dat};
+  \nextgroupplot[title={radius ratio $2r/R$: mean}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=qmean] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=qmean] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=qmean] {remesh-quality-none.dat};
+  \nextgroupplot[title={radius ratio $2r/R$: smallest}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=qmin] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=qmin] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=qmin] {remesh-quality-none.dat};
+  \nextgroupplot[title={edge length$/L'$: standard deviation}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=lsd] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=lsd] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=lsd] {remesh-quality-none.dat};
+  \nextgroupplot[title={edge length$/L'$: shortest, mean, longest}]
+    \pgfplotsinvokeforeach{lmin, lmean, lmax}{
+      \addplot[tight] table[x expr=\thisrow{step}+1, y=#1] {remesh-quality-tight.dat};
+      \addplot[wide] table[x expr=\thisrow{step}+1, y=#1] {remesh-quality-wide.dat};
+      \addplot[advonly] table[x expr=\thisrow{step}+1, y=#1] {remesh-quality-none.dat};
+    }
+  \nextgroupplot[title={points of valence 6 (\%)}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{val6}] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{val6}] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{val6}] {remesh-quality-none.dat};
+  \nextgroupplot[title={volume change from step 0}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=dvol] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=dvol] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=dvol] {remesh-quality-none.dat};
+\end{groupplot}
+\end{tikzpicture}
+
+\pgfplotslegendfromname{qualleg}
+\caption{The quality of the mesh through 200 steps of the steady case
+  (0.33 million triangles, one process): each step an advection, then
+  (tight and wide) one remeshing iteration. Step 0 is the mesh after the
+  three iterations that make it; the advection alone starts from the
+  tight band's.}
+\label{fig:quality}
+\end{figure}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & step 0 & \multicolumn{3}{c@{}}{step 200} \\
+  \cmidrule(l){3-5}
+  & & tight & wide & advection alone \\
+  \midrule
+  triangles & 290\,312 & 266\,802 & 316\,356 & 290\,312 \\
+  smallest angle & $10.7^\circ$ & $23.5^\circ$ & $20.9^\circ$ &
+    $8.8^\circ$ \\
+  largest angle & $139.2^\circ$ & $129.7^\circ$ & $128.7^\circ$ &
+    $147.8^\circ$ \\
+  mean of the smallest angles & $50.6^\circ$ & $51.6^\circ$ &
+    $49.7^\circ$ & $47.2^\circ$ \\
+  angle below $30^\circ$ & 0.41\,\% & 0.024\,\% & 0.022\,\% & 1.2\,\% \\
+  $2r/R$: mean, smallest & 0.953, 0.18 & 0.969, 0.34 & 0.954, 0.35 &
+    0.923, 0.12 \\
+  length$/L'$: mean, sd & 0.99, 0.121 & 1.04, 0.103 & 0.96, 0.121 &
+    1.01, 0.160 \\
+  points of valence 6 & 75.8\,\% & 84.7\,\% & 81.3\,\% & 75.8\,\% \\
+  volume change & -- & $-8.2 \cdot 10^{-5}$ & $-4.5 \cdot 10^{-5}$ &
+    $+9.2 \cdot 10^{-6}$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+Step 0 here is the tight band's mesh after its three iterations (the
+wide band's has 323\,152 triangles, smallest angle $12.6^\circ$).
+
+\begin{itemize}[nosep]
+  \item \emph{Remeshing keeps the shapes; advection alone does not.}
+    Without it every measure worsens steadily: the smallest angle falls
+    from $10.7^\circ$ to $8.8^\circ$, the triangles with an angle below
+    $30^\circ$ triple (0.41 to 1.2\,\%), the lengths spread (sd 0.12 to
+    0.16), as the strain stretches the triangles. With either band the
+    first ten steps raise the smallest angle above $20^\circ$ and cut
+    the poor triangles twentyfold.
+  \item \emph{The two bands give nearly the same shapes.} The smallest and
+    largest angles and the poor triangles are within each other's noise.
+    The tight band is a little better on average: $2r/R$ 0.969 against
+    0.954, valence 6 at 85 against 81\,\%, lengths a little less spread.
+    That is the price of the wide band's fewer operations (above): fewer
+    flips (23\,507 against 40\,053) even out fewer valences.
+  \item \emph{The wide band loses less volume}, about half the tight
+    one's ($4.5$ against $8.2 \cdot 10^{-5}$ of it after 200 steps).
+    These calls do not keep the volume (\fn{hm\_remesh}'s \fn{volume}
+    does), so every operation moves the surface a little, and the wide
+    band makes fewer. The advection alone changes the volume by
+    $9 \cdot 10^{-6}$ in the first step and then hardly at all.
+  \item \emph{Not a steady state yet.} With either band the shapes are
+    best near step 50, then worsen slowly ($2r/R$ 0.983 to 0.969 tight,
+    0.976 to 0.954 wide) while the strain keeps growing. One sweep of
+    flips and one smoothing pass a step do not quite keep up with this
+    flow; more of them, or remeshing until no candidate is left, would.
+\end{itemize}
 
 % ======================================================================
 \section{The four operations}
@@ -1863,6 +2162,96 @@ Two exact forms:
 This is Luby's rule \cite{luby} on $H$: a batch is a set of local minima,
 an independent set of $H$, not a maximal one, but the global minimum is
 always in it, so the rounds end.
+
+\textbf{Luby's rule in general.} On any graph $G = (V, E)$, with $n$
+nodes and $m$ edges, $d (v)$ the degree of $v$ and $N (v)$ its
+neighbours. The rule builds a maximal independent set in rounds. In a
+round, every node still in $G$ draws a random number $\pi (v)$,
+independent and uniform (distinct with probability one). A node joins
+the set if its number is below those of all its neighbours. The nodes
+that joined and their neighbours leave $G$, with their edges. The rounds
+repeat until $G$ is empty.
+
+\begin{proposition}[Luby's rule]
+  \label{cb:prop:luby-general}
+  \leavevmode
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item The nodes that join in a round are independent, and at least
+      one joins.
+    \item When $G$ is empty, the set is a maximal independent set of the
+      graph at the start.
+    \item A round removes, in expectation, at least half of the edges
+      left: $\mathbb{E} [m_{k+1} \mid m_k] \le m_k / 2$, with $m_k$
+      the edges left after $k$ rounds.
+    \item The expected number of rounds is at most $\log_2 m + 3$:
+      $O (\log n)$.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) Two neighbours cannot each have the smaller number. The node with
+  the least number of all has none below it.
+
+  (b) A node leaves only by joining or when a neighbour joins. So no node
+  left out of the set could be added: it has a neighbour in the set.
+  Independence holds across rounds too, because a joined node's
+  neighbours leave with it.
+
+  (c) Take an edge $uv$, in either direction, and the event $A (u \to
+  v)$: $\pi (u)$ is the least of $N (u) \cup N (v)$. That set contains
+  $u$ and $v$ and has at most $d (u) + d (v)$ nodes, so
+  \[
+    P \bigl( A (u \to v) \bigr) \ge \frac{1}{d (u) + d (v)}.
+  \]
+  If $A (u \to v)$ holds, $u$ is below all its neighbours and joins, and
+  $v$ leaves with its $d (v)$ edges. For a fixed $v$, the events $A (u
+  \to v)$ over its neighbours $u$ are disjoint: they all ask for the
+  least of a set containing $N (v)$, and only one node of $N (v)$ can be
+  it. So the sum
+  \[
+    X = \sum_{u \to v} \mathbf{1} [A (u \to v)] \, d (v)
+  \]
+  counts, for every $v$ removed this way, its edges once. An edge has
+  two ends, so it is counted at most twice, and the edges removed are at
+  least $X / 2$. In expectation,
+  \[
+    \mathbb{E} [X] \ge \sum_{uv \in E} \left( \frac{d (v)}{d (u) + d
+    (v)} + \frac{d (u)}{d (u) + d (v)} \right) = m,
+  \]
+  so at least $m / 2$ edges are removed. The numbers are drawn again in
+  every round, so this holds for every round, given the one before.
+
+  (d) By (c), $\mathbb{E} [m_k] \le m / 2^k$, and by Markov's
+  inequality $P (m_k \ge 1) \le m / 2^k$. The rounds that start with an
+  edge number
+  \[
+    \sum_{k \ge 0} P (m_k \ge 1) \le \sum_{k \ge 0} \min (1, m / 2^k)
+    \le \lceil \log_2 m \rceil + 1 \le \log_2 m + 2.
+  \]
+  Once no edge is left, every node left is isolated and joins in one
+  more round.
+\end{proof}
+
+This proof is the short one of M\'etivier et al.\ \cite{metivier}.
+Luby's own analysis \cite{luby} and that of Alon, Babai and Itai
+\cite{abi} reach the same $O (\log n)$ bound. Three things in our rounds
+differ from the rule as stated:
+\begin{itemize}[nosep]
+  \item \emph{A hash, not a draw.} The priority is a hash of the edge's
+    positions, the same on every process and in every run, so the
+    expectation of (c) holds only as far as the hash behaves as random.
+    No round draws again: an edge that loses keeps its key, and wins
+    once its smaller neighbours are gone.
+  \item \emph{One independent set a round, then a new graph.} A batch is
+    made, and $H$ is no longer the same graph: the collapses change the
+    points, the edges and so the candidates. We do not remove the
+    losers' edges and go on, as (b) does. Each round still makes the
+    least candidate's collapse, by (a).
+  \item \emph{The length first.} The key is the length class, then the
+    hash. Inside a class the order is as random as the hash. Across
+    classes it is not, and a chain of candidates with falling lengths
+    can need a round for each. The measured rounds stay in the tens
+    (section~\ref{pr:sec:strong}).
+\end{itemize}
 
 \begin{proposition}[the minimum over points, at radius four]
   \label{cb:prop:radius4}
@@ -3649,6 +4038,62 @@ $t_8$, and what perfect scaling would leave, $t_1/8$:
     pass, not once a call.
 \end{itemize}
 
+\textbf{Where the time goes, npe by npe.} A second profile, the same
+build and the same mesh, run on 1, 2, 4 and 8 processes one after the
+other. Each column is the process with the most sampled time (the one
+the others wait for), and each entry is a function's time, with what it
+calls, as a percentage of that process's sampled time. The six calls add
+up to 98\,\%; the rest is outside them. Rows below the rule cut across
+the calls and overlap each other. The two profiles agree within about a
+point (the refresh: 3.9 and 4.1\,\% on 1 process, 25.4 and 24.8\,\% on
+8), though their seconds differ: the laptop's clock is not the same from
+run to run.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  function (with what it calls), \% & $npe = 1$ & 2 & 4 & 8 \\
+  \midrule
+  \fn{hm\_part\_advect}, its refresh & 4.3 & 4.9 & 5.5 & 7.5 \\
+  \fn{hm\_split\_long} & 4.2 & 4.9 & 5.5 & 6.2 \\
+  \fn{hm\_collapse\_short} & 79.0 & 75.3 & 70.4 & 63.7 \\
+  \fn{hm\_flip\_valence} & 2.7 & 3.9 & 5.6 & 7.5 \\
+  \fn{hm\_smooth} & 3.9 & 4.5 & 5.5 & 7.0 \\
+  \fn{hm\_project} & 3.7 & 4.4 & 5.2 & 6.7 \\
+  \midrule
+  \fn{refresh} (one a call) & 4.1 & 9.7 & 16.2 & 24.8 \\
+  \quad its box tests & -- & 4.8 & 11.8 & 21.6 \\
+  \quad \fn{compact\_owned} & 2.4 & 1.8 & 1.6 & 1.2 \\
+  \fn{touching} (tags, valences) & 0.1 & 3.3 & 6.5 & 10.6 \\
+  \quad its box tests & -- & 2.4 & 5.7 & 10.1 \\
+  \fn{box\_meets\_rank}, every caller & -- & 7.6 & 18.4 & 33.2 \\
+  \fn{set\_owners} (every round) & 8.2 & 8.7 & 8.0 & 5.0 \\
+  \fn{collapse\_allowed} & 51.4 & 45.2 & 39.6 & 31.8 \\
+  \fn{apply\_changes} & -- & 0.5 & 1.1 & 1.2 \\
+  \fn{share\_valences} & 0.1 & 0.4 & 0.8 & 1.2 \\
+  \midrule
+  sampled (s) & 59.21 & 36.15 & 19.94 & 12.93 \\
+  \quad without the refresh (s) & 56.77 & 32.63 & 16.70 & 9.72 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \emph{The refresh grows from 4 to 25\,\%}, and most of the growth
+    is its box tests (none on one process, 22\,\% on 8). With the tags'
+    box tests, \fn{box\_meets\_rank} is a third of the time on 8.
+  \item \emph{The work that scales shrinks in share}: the collapses' tests
+    (\fn{collapse\_allowed}) fall from 51 to 32\,\%. The light calls
+    (flips, smoothing, projection) rise, as each has its refresh.
+  \item \emph{Without the refresh} the sampled time falls 5.8 times on 8
+    processes, against 4.6 times with it. These are speedups of the
+    profiled build: the instrumentation adds to the work that scales,
+    and gprof sees neither MPI's waits nor \fn{libc}, so they are larger
+    than the timed 3.19. The shares, not the speedups, are the result
+    here.
+\end{itemize}
+
 \textbf{The load, rank by rank.} The edges each process owns at the start
 of the splits and the operations each made (the call's own count, the
 input of its last sum), over the mean of the processes; 4 and 8
@@ -4713,6 +5158,8 @@ is often done a few steps later.
 \bibitem{botsch} M.~Botsch, L.~Kobbelt, A remeshing approach to
   multiresolution modeling, Proc.\ Eurographics/ACM SIGGRAPH Symposium on
   Geometry Processing (SGP), 185--192, 2004.
+\bibitem{pmp} M.~Botsch, L.~Kobbelt, M.~Pauly, P.~Alliez, B.~L\'evy,
+  \emph{Polygon Mesh Processing}, A K Peters, 2010, chapter~6.
 \bibitem{hoppe} H.~Hoppe, T.~DeRose, T.~Duchamp, J.~McDonald,
   W.~Stuetzle, Mesh optimization, Proc.\ SIGGRAPH '93, 19--26, 1993.
 \bibitem{dey} T.~K.~Dey, H.~Edelsbrunner, S.~Guha, D.~V.~Nekhayev,
@@ -4725,7 +5172,10 @@ is often done a few steps later.
   polygonal simplification, Proc.\ IEEE Visualization '98, 279--286, 1998.
 \bibitem{luby} M.~Luby, A simple parallel algorithm for the maximal
   independent set problem, SIAM J.\ Comput.\ 15 (1986) 1036--1053.
-\bibitem{jones} M.~T.~Jones, P.~E.~Plassmann, A parallel graph coloring
+\bibitem{metivier} Y.~M\'etivier, J.~M.~Robson, N.~Saheb-Djahromi,
+  A.~Zemmari, An optimal bit complexity randomized distributed MIS
+  algorithm, \emph{Distributed Computing} 23 (2011) 331--340.
+\bibitem{jones}M.~T.~Jones, P.~E.~Plassmann, A parallel graph coloring
   heuristic, SIAM J.\ Sci.\ Comput.\ 14 (1993) 654--669.
 \bibitem{freitagpar} L.~Freitag, M.~Jones, P.~Plassmann, A parallel
   algorithm for mesh smoothing, SIAM J.\ Sci.\ Comput.\ 20 (1999)

@@ -4,8 +4,25 @@ repeats; E = T(1) / T(npe) on the time, and on the time per operation made
 a process (the work a process is not exactly the same on every npe).
 A strong-scaling run (STRONG=k): python3 tests/bench_part_remesh.py
 <output directory> strong, the speedup S = T(1) / T(npe) and the
-efficiency S / npe; the operations made must be the same on every npe."""
+efficiency S / npe; the operations made must be the same on every npe.
+The quality of a steady run (STEADY=n): python3 tests/bench_part_remesh.py
+quality <its output> <table>, the Q lines as a table for pgfplots, with
+dvol the volume's change from the first."""
 import sys, os, re, glob, statistics as st
+
+if len(sys.argv) > 1 and sys.argv[1] == 'quality':
+  rows = [dict(re.findall(r'(\w+)=(\S+)', l)) for l in open(sys.argv[2])
+          if l.startswith('Q ')]
+  cols = ['step', 'tri', 'minang', 'maxang', 'meanminang', 'small30',
+          'qmean', 'qmin', 'poor05', 'lmean', 'lsd', 'lmin', 'lmax', 'val6',
+          'valdev']
+  v0 = float(rows[0]['vol'])
+  with open(sys.argv[3], 'w') as f:
+    f.write(' '.join(cols + ['dvol']) + '\n')
+    for r in rows:
+      f.write(' '.join([r[c] for c in cols] +
+                       ['%.4e' % ((float(r['vol']) - v0) / v0)]) + '\n')
+  sys.exit(0)
 
 d = sys.argv[1]
 def parse(f):

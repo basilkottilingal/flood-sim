@@ -1382,7 +1382,7 @@ static void test_remesh_ellipsoid (void)
   hm_foreach (M, 1, e) {
     double a[3], b[3];
     xyz (M, hm_vertex (M, 1, e, 0), a), xyz (M, hm_vertex (M, 1, e, 1), b);
-    in_band += d3 (a, b) >= 4 * L / 5 * 0.75;
+    in_band += d3 (a, b) >= HM_REMESH_LMIN * L * 0.75;
   }
   hm_foreach (M, 0, v) {
     double x[3], q[3];
@@ -1394,8 +1394,8 @@ static void test_remesh_ellipsoid (void)
      fold of the surface before: within a tenth of an edge of it */
   CHECK (fabs (V1 - V0) < 0.01 * V0 && far < 0.1 * hi && a1 > 20 &&
          in_band > 0.95 * ne, "remesh ellipsoid: volume %g from %g, %g off "
-         "the surface, smallest angle %.1f, %u of %u edges above 0.6 L",
-         V1, V0, far, a1, in_band, ne);
+         "the surface, smallest angle %.1f, %u of %u edges above %.2f L",
+         V1, V0, far, a1, in_band, ne, HM_REMESH_LMIN * 0.75);
   fprintf (stderr, "remesh ellipsoid L %.2f: %ld splits, %ld collapses, "
            "%ld flips; %u points; edges %.3f to %.3f; the smallest angle "
            "%.1f to %.1f; volume %.2e off; %.1e off the surface\n", L,

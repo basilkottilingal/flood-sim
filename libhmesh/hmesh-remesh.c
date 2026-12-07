@@ -1678,7 +1678,7 @@ long hm_remesh (Hmesh * M, double L, int iterations, int volume,
   *c = z;
   if (M->dim < 1 || M->dim > 2 || !(L > 0))
     return -1;
-  double lmax = 4 * L / 3, lmin = 4 * L / 5;
+  double lmax = 4 * L / 3, lmin = HM_REMESH_LMIN * L;
   HmRef * R = hm_ref_new (M);
   for (int it = 0; it < iterations; it++) {
     c->split += hm_split_long (M, lmax);

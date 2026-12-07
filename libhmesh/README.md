@@ -720,12 +720,43 @@ what threads, a GPU and MPI add: `doc/remesh.tex`.
   every point not kept to its closest point, through `hm_vertex_move ()`.
 - **The loop** `hm_remesh (M, L, iterations, counts)` (Botsch and
   Kobbelt): a reference of the mesh as it is, then each iteration splits
-  above `4L/3`, collapses below `4L/5` (no edge above `4L/3` made), flips
-  toward valence 6, smooths once, projects; then the splits once more, so
-  that on return every edge is within `4L/3` (the edges left above are
-  returned: 0 unless a split was refused). `counts` gets the operations.
-  `hm_project` keeps the points on the box's faces where they are (a
-  clipped surface stays on the box).
+  above `4L/3`, collapses below `HM_REMESH_LMIN L` (no edge above `4L/3`
+  made), flips toward valence 6, smooths once, projects; then the splits
+  once more, so that on return every edge is within `4L/3` (the edges
+  left above are returned: 0 unless a split was refused). `counts` gets
+  the operations. `hm_project` keeps the points on the box's faces where
+  they are (a clipped surface stays on the box).
+- **Two bands**, chosen where the library is built (`HM_REMESH_LMIN` in
+  hmesh-remesh.h):
+  - wide `[2L/3, 4L/3]`, the default: a band of ratio two, so a split's
+    halves are never collapsed; for a mesh remeshed every step
+    (multiphase flow, front tracking);
+  - tight `[4L/5, 4L/3]` (`-DHM_REMESH_LMIN=0.8`), Botsch and Kobbelt's:
+    more uniform lengths, more operations a mesh; for scaling tests.
+    A split of an edge in `(4L/3, 8L/5)` makes halves below `4L/5`, and
+    the collapse's `4L/3` does not stop them (doc/remesh.tex, "Why 4/3
+    and 4/5").
+
+  | 3D ellipsoid, `L = 0.15`, 3 iterations | wide | tight |
+  |---|---|---|
+  | splits | 1056 | 1113 |
+  | collapses | 373 | 555 |
+  | flips | 662 | 633 |
+  | points | 1085 | 960 |
+  | off the surface before | 7.0e-3 | 1.1e-2 |
+  | smallest angle | 25.3 | 24.9 |
+
+  `tests/test_remesh.c` checks either (95 % of the edges above 0.75 of
+  the lower end). The bench (`tests/bench_part_remesh.c`) passes its
+  lengths itself: the tight band.
+
+  Measured on the bench's mesh (doc/remesh.tex, "The steady case,
+  measured"), 200 steps of an advection and one remeshing iteration
+  each: the wide band collapses almost no split halves (97, against
+  3379), makes 42 % fewer collapses and 28 % fewer splits, but keeps 19 %
+  more edges, so a step took 14 % longer. In both bands nearly every
+  split's spoke is collapsed in the same step: the flow makes thin
+  triangles, whose split leaves a short height. No band avoids that.
 - **The volume** (`m = D - 1`: a surface in 3D, a curve in 2D). The
   enclosed volume (area) is linear in each point: moving `v` by `delta`
   changes it by `g_v . delta` exactly (`hm_volume_gradient`). So every
@@ -1566,11 +1597,12 @@ else in memory.
   band (E) of doc/hmesh.tex already: an edge lies in one lattice simplex
   of `h = h_min / 2`, so it is at most `0.71 h_min` (2D), `0.87 h_min`
   (3D), within `4L/3 = 0.93 h_min` (`L = 0.7 h_min`). Not the lower end,
-  `4L/5 = 0.56 h_min`: where f = 0 passes near a lattice node its edges
-  and triangles are tiny or slivers, far below it. So
+  `HM_REMESH_LMIN L = 0.47 h_min` (`0.56` tight): where f = 0 passes
+  near a lattice node its edges and triangles are tiny or slivers, far
+  below it. So
   `hm_tree_from_function` should end with `hm_remesh (M, 0.7 h_min,
   iterations, volume, counts)` (doc/remesh.tex), mostly collapses and
-  flips: every edge in `[4L/5, 4L/3]` where a collapse is allowed, the
+  flips: every edge in the band where a collapse is allowed, the
   shapes and valences evened. Two choices to make:
   - the projection: onto f = 0 itself rather than a reference mesh, as f
     is at hand: a few Newton steps `x <- x - f grad f / |grad f|^2`
