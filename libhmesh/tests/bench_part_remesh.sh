@@ -5,7 +5,9 @@
 # same number of independent one-process runs at once (CONTROL=1), which
 # share the machine as the processes do but exchange nothing.
 #   sh tests/bench_part_remesh.sh [output directory]
-# Environment: TRI, DEPTH (passed on), NPES, REPEAT, CONTROL.
+# Environment: TRI, DEPTH, STRONG (passed on), NPES, REPEAT, CONTROL.
+# Strong scaling: STRONG=k (the whole mesh of the weak run on k
+# processes) and CONTROL=0.
 set -e
 lib=$(cd "$(dirname "$0")/.." && pwd); amr=$lib/../libb-amr
 out=${1:-${TMPDIR:-/tmp}/bench-part-remesh}; mkdir -p "$out"

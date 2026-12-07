@@ -845,12 +845,12 @@ loop now (a collapse's 17 us go to its tests and remaking).
 With a partition (`hm_part_new ()` sets `M->part`) the same calls are
 collective and run in **rounds**, the same on any number of processes and
 on one (the design: `doc/hmesh.tex`, "Remeshing in rounds";
-`doc/collapse-batch.tex`). Written: `hm_split_long ()`, `hm_smooth ()`,
+`doc/remesh.tex`, "Batches of collapses without races"). Written: `hm_split_long ()`, `hm_smooth ()`,
 `hm_project ()`, `hm_flip_valence ()`, `hm_collapse_short ()`. Not yet,
 refused on a partitioned mesh (-1 or `HM_NONE`, nothing changed):
 `hm_remesh ()`, and one process's `hm_split ()`, `hm_collapse ()`,
 `hm_flip ()`. The code as built, step by step, its messages and waits:
-`doc/part-remesh.tex`.
+`doc/remesh.tex`, part "Many processes".
 
 A round of splits:
 
@@ -918,7 +918,7 @@ rounds end. The candidates: the inside edges a process owns whose flip
 lowers that sum, with the valences and kinds of the whole mesh, sent by
 the points' owners (who hold their stars) once, then again after each
 round where they changed. The winners by **tags on the points**
-(`doc/collapse-batch.tex`): each point the least key of the candidates at
+(`doc/remesh.tex`, "Batches of collapses without races"): each point the least key of the candidates at
 it, the minima taken with the peers touching its leaf; a flip wins if it
 holds its four points' tags, which finds competitors a process does not
 even hold. The key: a hash of the edge's points' positions. A refused flip
@@ -933,7 +933,7 @@ and holds its star whole, not the others'. So each round it first
 their owners (the copies here of what it does not own at those points
 dropped first: they may be stale), then tests. Two collapses conflict if
 their regions `N[a] ∪ N[b]` share a point (distance two in
-`doc/collapse-batch.tex`): tags on those points as for the flips, the key
+`doc/remesh.tex`): tags on those points as for the flips, the key
 the length class (the shorter first) and a hash of the positions. A
 winner sends what went at `b` and the closures of the tops at the moved
 `a` to the owners of the region's points and of the midpoint; a removed
@@ -979,7 +979,7 @@ process, and saw nothing). Sizes: 2D 8878 edges after the splits; 3D
 379828 triangles, about 30 s a run under the sanitizers.
 
 **Weak scaling** (`tests/bench_part_remesh.sh`, real MPI, `-O2`; tables,
-plot and profile in `doc/part-remesh.tex`, "Weak scaling, measured"): about
+plot and profile in `doc/remesh.tex`, "Weak scaling, measured"): about
 300 thousand triangles a process on 1, 2, 4, 8 processes of a laptop i9.
 The efficiency on 8 is 0.45 for a step, 0.17 to 0.37 a remeshing call
 (by the time an operation made); 11 to 19 % of the time in MPI, 5 % more
@@ -987,6 +987,25 @@ triangles held than owned, the balance within 17 %: the rest is
 computation that grows with the peers, mostly the box tests of the
 refresh and of the tags (a tree walk for each simplex and peer), and the
 collapses' candidates tested again every round.
+
+**Strong scaling** (`STRONG=4 CONTROL=0 sh tests/bench_part_remesh.sh`,
+then `python3 tests/bench_part_remesh.py <dir> strong`; tables and plot
+in `doc/remesh.tex`, "Strong scaling, measured"): the weak run's mesh on
+4 processes, 1.30 million triangles, fixed, on 1, 2, 4, 8 processes. The
+same operations made on every number of processes. Speedup on 8: 4.1 for
+the collapses (80 % of the time), 1.5 to 2.2 for the others, 1.0 for the
+flips; 3.2 for all six calls (efficiency 0.40). The Karp-Flatt serial
+fraction stays about the same on 2, 4 and 8 (0.21 for all six): a fixed
+share of each call that does not shrink, not an overhead that grows.
+Profiled (gprof of the timed calls only, `-DBENCH_GPROF`): 59 % of the
+time beyond perfect scaling on 8 is the box tests (`box_meets_rank`, a
+tree walk from the root for each held simplex and peer: the refresh
+that ends every call, and the tags), 34 million a process; a process holds
+`n / npe` simplices but has more peers, so the refresh does not get
+cheaper. Per rank, the operations follow the edges owned (about 15
+splits, 17 collapses, 6.6 flips a hundred edges); the partition leaves
+one process of 8 at +17 % (families of leaves never cut), which alone
+caps the efficiency at 0.85.
 
 **Deliberate bugs** (checks failed on 1 / 3 processes; "crash": a
 sanitizer or the MPI stand-in stopped):
@@ -1468,7 +1487,7 @@ else in memory.
   decided: one API, the same as one process bit for bit, candidates
   announced, keys of length classes and position hashes):
   - collapses: both stars held whole or wait, competitors to distance two
-    (`doc/collapse-batch.tex`), a cap on the rounds;
+    (`doc/remesh.tex`, "Batches of collapses without races"), a cap on the rounds;
   - `hm_remesh ()` on a partitioned mesh, with the volume option (the
     projection's give-backs summed in the order of global ids).
 - **A restart's reads.** `hm_restart ()` of a partitioned mesh reads the points of whole
@@ -1563,7 +1582,7 @@ else in memory.
 
   Under MPI it is the same whole-mesh path as above until the parallel
   version exists; after `hm_part_distribute` the distributed remeshing
-  of doc/remesh.tex ("Collapses on many processes") would take over.
+  of doc/remesh.tex ("Collapses across processes: other ways") would take over.
 - **The partitioned mesh.** The distributed flood fill for c, remeshing
   in rounds (see "Waiting for decisions").
 - **A cell the interface left** (`manifold_advect ()`, hmesh-vof.c): the

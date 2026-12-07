@@ -1,9 +1,9 @@
 # hmesh.pdf: libhmesh as it is, with the plans to come
-# remesh.pdf: remeshing a surface, serial, threads, GPU and MPI (a design)
-# collapse-batch.pdf: batching collapses without races, an edge colouring
-#   (a discussion)
-# part-remesh.pdf: remeshing a partitioned mesh, the code as built
-DOCS = hmesh remesh collapse-batch part-remesh
+# remesh.pdf: remeshing a surface: the operations, threads, a GPU, batches
+#   of collapses without races, the partitioned rounds as built
+# callgraph.pdf: who calls whom among the public functions, one landscape
+#   page, from the sources (needs graphviz)
+DOCS = hmesh remesh callgraph
 
 all: $(DOCS:=.pdf)
 
@@ -13,9 +13,17 @@ all: $(DOCS:=.pdf)
 
 clean:
 	rm -f $(DOCS:=.pdf) $(DOCS:=.aux) $(DOCS:=.log) $(DOCS:=.out) \
-	  $(DOCS:=.toc) fig-part3d.tex
+	  $(DOCS:=.toc) fig-part3d.tex \
+	  fig-callgraph.pdf fig-callgraph-legend.tex callgraph.dot
 
 hmesh.pdf: fig-part3d.tex
+
+callgraph.pdf: fig-callgraph.pdf
+
+# the call graph of the public functions, from the sources (graphviz)
+fig-callgraph.pdf: callgraph.py $(wildcard ../*.c ../*.h)
+	python3 callgraph.py
+	dot -Tpdf callgraph.dot -o $@
 
 fig-part3d.tex: fig-part3d.py
 	python3 fig-part3d.py

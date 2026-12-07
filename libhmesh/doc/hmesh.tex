@@ -963,6 +963,9 @@ ids \fn{start[q]} \ldots \fn{stop[q]} $- 1$ and are read in memory order.
 
 \subsection{The sort}
 
+(Every other sort in the library, and who calls it:
+\S\ref{sec:sorts}.)
+
 The cache needs the points to the tree's finest cells only, $c = \ell_{\max}
 + \log_2 m$ bits an axis, so the sort uses the field
 \[
@@ -1061,6 +1064,189 @@ $2^{20}$ points and slower below $3.5 \cdot 10^5$; and while the advection
 and the volume fractions run on the host, the copies alone (about 4.6~ns a
 point a step) cost about what a threaded host cache would. The topology
 changes to come are host work.
+
+% ======================================================================
+\section{Every sort}
+\label{sec:sorts}
+
+Every place in the library that orders something, what it orders, and by
+what; then the calls from the public functions down to each. The tests and
+the copies in \fn{teachme/} are left out. \fn{hmesh.c} (\fn{hm\_compact\_order}
+applies an order, it does not make one), \fn{hmesh-clip.c},
+\fn{hmesh-implicit.c} and \fn{hmesh-quality.c} sort nothing.
+
+\subsection{The list}
+
+\textbf{A. \fn{hm\_sort\_keys}} (\fn{hmesh-morton.c}, algorithm~\ref{alg:sort}):
+the descents counted; none, sorted; at most $n/256$, insertion, which gives
+up after $2n$ moves; else the LSD radix (algorithm~\ref{alg:radix}). Keys
+compared by bits $lo \ldots hi - 1$, the ids carried along.
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright}p{3.6cm}>{\raggedright\arraybackslash}X@{}}
+  \toprule
+  & where & what, by what, and why \\
+  \midrule
+  A1 & \fn{hmesh-tree.c} \fn{sort\_points} & the points by key to the
+    finest cells ($lo = D(b - c)$), from the last order
+    (\fn{host\_order}): the cache (\S\ref{sec:tree}); mostly the sorted or
+    the insertion path \\
+  A2 & \fn{hmesh-tree.c} \fn{hm\_compact\_morton} & the points by whole
+    keys, then each level by the smallest of its points' keys
+    (\fn{hm\_simplex\_keys}): ids renumbered along the curve \\
+  A3 & \fn{hmesh-mpi.c} \fn{orders\_by\_keys} & each level by the smallest
+    of its points' keys, then the owned first (a stable partition): S6
+    without the tree's cache \\
+  A4 & \fn{hmesh-output.c} \fn{sort\_points} & the points by 64-bit keys,
+    then the runs of one key by position (ties by gid), by insertion: the
+    file's order \\
+  A5 & \fn{hmesh-output.c} \fn{sort\_simplices} & the simplices by the
+    sorted tuple of their points' indices: LSD on two 64-bit words, one
+    \fn{hm\_sort\_keys} a word (two for $k \ge 2$), then a check for
+    duplicates: the file's order \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{B. Counting sort.}
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright}p{3.6cm}>{\raggedright\arraybackslash}X@{}}
+  \toprule
+  B1 & \fn{hmesh-mpi.c} \fn{orders\_by\_ranks} & each level into buckets by
+    the lowest cache rank of its points, the owned run first, then those
+    below, then above; a prefix sum, a scatter in id order (stable): S6
+    from the tree's cache \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{C. \fn{qsort}.}
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright}p{3.6cm}>{\raggedright\arraybackslash}X@{}}
+  \toprule
+  C1 & \fn{hmesh-tree.c} \fn{duplicates} & the keys of one cell's run,
+    over 16 points (pairs compared at 16 or fewer): the cache's count of
+    duplicate keys \\
+  C2 & \fn{hmesh-remesh.c} \fn{canonical} & $k$-simplices by their
+    points' positions, each simplex's points sorted (\fn{canon\_points}):
+    sums over a point's star the same bits on every process, whatever the
+    history \\
+  C3 & \fn{hmesh-remesh.c} \fn{hm\_ref\_new} & (cell key, element) pairs of
+    the reference grid; the runs then hashed: projection onto the reference
+    surface \\
+  C4 & \fn{hmesh-remesh.c} \fn{apply\_changes} & the gid tuples of the tops
+    removed here in a round (\fn{tuple\_of}); then a \fn{bsearch} a removal
+    received: two winners overlapping is an error \\
+  C5 & \fn{hmesh-vof.c} \fn{line\_measure} & the crossings of a line by
+    $x$: the length of the phase on $[0, 1]$ \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{D. Priority queue.}
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright}p{3.6cm}>{\raggedright\arraybackslash}X@{}}
+  \toprule
+  D1 & \fn{hmesh-remesh.c} \fn{loop} & the edges by length, the longest
+    first (splits) or the shortest (collapses); a 4-ary heap
+    (\fn{libutils/heap.h}), lazy: stale entries dropped when popped \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{E. Tuples of 2 to 4 entries, by insertion:} in \fn{hmesh-output.c}
+\fn{tuple} and \fn{key\_of}; in \fn{hmesh-remesh.c} \fn{tuple\_of} and
+\fn{canon\_points}.
+
+\textbf{F. What reads a sorted order without sorting.}
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright}p{5cm}>{\raggedright\arraybackslash}X@{}}
+  \toprule
+  where & sorted by \\
+  \midrule
+  \fn{leaves\_walk} (\fn{hmesh-tree.c}) & A1: a merge walk with the leaves \\
+  \fn{check\_piece} (\fn{hmesh-output.c}) & E: a \fn{bsearch} of each facet
+    in the level below \\
+  \fn{point\_search}, \fn{simplex\_search} (\fn{hmesh-output.c}) & A4,
+    A5: binary searches in the file \\
+  \fn{peer\_slot} (\fn{hmesh-utils.h}) & libb-amr: a binary search in
+    \fn{plan->peers} \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{From the public functions down}
+
+A caller above its callees; \fn{[A1]} and so on name the list's entries, an
+arrow up a function drawn before.
+
+{\small
+\begin{verbatim}
+hm_tree_cache       <- manifold_advect, hm_part_advect (hm_advect_begin),
+|                      compact_owned, hm_compact_morton
+|-- sort_points (tree)            [A1]  only if the points changed
+|   |-- host_order                      the last order, the start
+|   |-- hm_sort_keys (lo: cells)        sorted | insertion | radix
+|   `-- duplicates                [C1]  qsort (compare_keys)
+`-- leaves_walk                   [F]   merge walk on the sorted keys
+
+hm_compact_morton
+|-- hm_tree_cache ^
+|-- hm_sort_keys (points, whole keys)                     [A2]
+|-- each level: hm_simplex_keys, hm_sort_keys             [A2]
+`-- hm_compact_order
+
+hm_part_distribute, hm_part_refresh, hm_part_tree_changed, hm_part_advect
+`-- compact_owned (hm_part_distribute directly, the others by refresh)
+    |-- hm_tree_cache ^                 may sort [A1]
+    |-- orders_by_ranks           [B1]  counting sort, from the cache
+    |-- else orders_by_keys       [A3]  hm_simplex_keys, hm_sort_keys
+    `-- hm_tree_compact_order -> hm_compact_order
+
+hm_output
+|-- whole_output
+|   |-- sort_points (output)      [A4]  hm_sort_keys, ties by insertion
+|   `-- sort_simplices            [A5]  tuple [E], hm_sort_keys x 1-2
+`-- part_output                         the same two, ties by gid;
+                                        peer_slot [F]
+hm_restart
+|-- whole_restart -> check_piece  [F]   key_of [E], bsearch
+`-- part_restart
+    |-- point_runs -> point_search [F]
+    |-- simplex_search             [F]
+    |-- check_piece                [F]
+    `-- hm_part_distribute ^             [B1] or [A3]
+
+hm_split_long, hm_collapse_short, hm_flip_valence
+|-- one process: loop             [D1]  4-ary heap
+`-- partitioned: part_split_long, part_collapse_short, part_flip_valence
+    |-- tuples_push -> tuple_of   [E]
+    |-- to_peers -> peer_slot     [F]
+    `-- apply_changes             [C4]  qsort (tuple_cmp), bsearch
+
+hm_remesh
+|-- hm_ref_new                    [C3]  qsort (cmp_pair), runs hashed
+|-- hm_split_long, hm_collapse_short ^  [D1]
+`-- project_keep_volume -> give_back -> hm_volume_gradient
+                                  -> canonical [C2]
+hm_smooth, part_smooth
+|-- smooth_target -> canonical    [C2]
+`-- smooth_adjust -> give_back -> hm_volume_gradient -> canonical [C2]
+
+hm_vof_face, box_measure -> face_measure -> line_measure [C5]  qsort (by_x)
+\end{verbatim}
+}
+
+So five callers share \fn{hm\_sort\_keys}. The cache's sort (A1) feeds
+\fn{hm\_compact\_morton} and the partitioned order (B1); A3 is taken only
+without the cache. Output sorts on its own (A4, A5) and the
+restart reads that order (F). The rest are small \fn{qsort}s of local data
+and the remeshing heap. For the GPU plan (pure kernels, no \fn{qsort}),
+C2 and C5 are the ones inside per-point and per-cell work.
 
 % ======================================================================
 \section{Tests}
@@ -2668,7 +2854,7 @@ routine takes today.
 The code as it stands, in every detail (data, building blocks, each round as
 pseudo-code, every message with its tag and size, the waits and the work of
 a round, why it is right, the measurements, the tests and deliberate bugs,
-the limits), is described in \fn{part-remesh.tex}; the subsections here
+the limits), is described in \fn{remesh.tex} (part ``Many processes''); the subsections here
 keep the design's view and what the building taught.
 
 Built (3 December 2026): \fn{hm\_split\_long} on a partitioned mesh, in
@@ -2991,7 +3177,7 @@ Built (3 December 2026): \fn{hm\_flip\_valence} on a partitioned mesh.
     an owner then compared its fresh counts with copies already changed,
     found no change and sent none: the counts drifted from round 1, and
     the test (138941 flips on 3 processes, 138040 on one) found it.
-  \item \emph{Winners by tags on points} (\fn{collapse-batch.tex}): each
+  \item \emph{Winners by tags on points} (\fn{remesh.tex}, ``Batches of collapses without races''): each
     point keeps the least key of the candidates whose quads hold it; the
     minima are taken with the peers touching its leaf; a flip wins if it
     holds the tags of its four points. A competitor whose quad shares

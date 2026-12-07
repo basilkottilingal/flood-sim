@@ -1,0 +1,34 @@
+\documentclass[10pt]{article}
+\usepackage[a4paper,landscape,margin=0.8cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\pagestyle{empty}
+\newcommand{\fn}[1]{\texttt{#1}}
+\newcommand{\cgkey}[2]{\fcolorbox{black!50}{#1}{\rule{0pt}{1.2ex}\hspace{1.2ex}}\,\fn{#2}\quad}
+\input{fig-callgraph-legend.tex}
+
+% callgraph.pdf: who calls whom among libhmesh's public functions, one
+% landscape page; the graph is made from the sources by callgraph.py and
+% Graphviz (make)
+\begin{document}
+\noindent{\bfseries libhmesh: who calls whom}\quad\hfill{\scriptsize\cglegend}
+
+\vspace{2pt}
+\noindent\includegraphics[width=\linewidth,height=0.88\textheight,keepaspectratio]{fig-callgraph.pdf}
+
+\vfill
+\noindent{\footnotesize The \cgnodes{} public functions (those a header
+declares), callers on the left, fill by file. An arrow $a \to b$: $a$ calls
+$b$, directly or through the library's static functions; arrows implied by a
+longer path are left out (the transitive reduction, \cgedges{} of
+\cgall{}), so a function depends on all it reaches. Left out: the accessors,
+static inline in \fn{hmesh.h} (\fn{hm\_vertex}, \fn{hm\_count},
+\fn{hm\_alive}, \ldots), called by everything. Every branch of an
+\fn{\#if} counts. No cycle; the longest chain has 7 functions,
+\fn{hm\_remesh} $\to$ \fn{hm\_project} $\to$ \fn{hm\_part\_refresh} $\to$
+\fn{hm\_tree\_cell\_size} $\to$ \fn{hm\_tree\_locate} $\to$
+\fn{hm\_morton\_cell} $\to$ \fn{hm\_morton\_encode}. Made again from the
+sources by \fn{make} (\fn{callgraph.py}, Graphviz \fn{dot}).}
+\end{document}

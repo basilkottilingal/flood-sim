@@ -1,6 +1,7 @@
-% remesh.tex: remeshing a triangulated surface in libhmesh: serial,
-% threads, GPU, MPI. A design, not implemented. Build with make (two
-% pdflatex passes); the PDF is not kept in git.
+% remesh.tex: remeshing a triangulated surface in libhmesh: the
+% operations, threads, a GPU, batches of collapses without races, and the
+% partitioned rounds as built. Build with make (two pdflatex passes); the
+% PDF is not kept in git.
 \documentclass[10pt,a4paper]{article}
 \usepackage[margin=2cm]{geometry}
 \usepackage[T1]{fontenc}
@@ -13,7 +14,10 @@
 \usepackage{tabularx}
 \usepackage{xcolor}
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta, calc, positioning, fit, backgrounds}
+\usetikzlibrary{arrows.meta, calc, positioning, fit, backgrounds,
+  decorations.pathreplacing}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
 \usepackage{float}
 \usepackage{algorithm}
 \usepackage{algpseudocode}
@@ -61,12 +65,49 @@
   box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt,
     font=\small},
   arr/.style={-{Stealth[length=5pt]}, line width=0.7pt},
+  % the batches of collapses
+  vpt/.style={circle, draw=c4, line width=1.1pt, inner sep=2.2pt},
+  thick edge2/.style={line width=1.4pt, c1},
+  shared/.style={circle, draw=c3, line width=2pt, inner sep=3.5pt},
+  lat/.style={black!22, line width=0.4pt},
+  % the rounds as built
+  phase/.style={draw, rounded corners=2pt, align=center, font=\scriptsize,
+    minimum height=0.9cm, inner sep=3pt},
+  msg/.style={phase, fill=c1!25},
+  work/.style={phase, fill=c0!12},
+  sync/.style={phase, fill=c4!25},
 }
 
+% the triangular lattice: point (i, j) at (i + j/2, j sqrt(3)/2)
+\newcommand{\Pt}[2]{({(#1)+0.5*(#2)},{0.866*(#2)})}
+% the lattice in a clipped window [x0, x1] x [y0, y1]
+\newcommand{\lattice}[4]{%
+  \begin{scope}
+    \clip (#1,#3) rectangle (#2,#4);
+    \foreach \j in {-6,...,6}
+      \draw[lat] (-12,{0.866*\j}) -- (12,{0.866*\j});
+    \foreach \i in {-14,...,14} {
+      \draw[lat] ({\i-3.5},{-6.062}) -- ({\i+3.5},{6.062});
+      \draw[lat] ({\i+3.5},{-6.062}) -- ({\i-3.5},{6.062});
+    }
+    \foreach \i in {-12,...,12}
+      \foreach \j in {-5,...,5}
+        \node[pt] at \Pt{\i}{\j} {};
+  \end{scope}}
+% the hexagon of the star of point (i, j)
+\newcommand{\hexat}[3]{%
+  \fill[#3] \Pt{#1+1}{#2} -- \Pt{#1}{#2+1} -- \Pt{#1-1}{#2+1} --
+    \Pt{#1-1}{#2} -- \Pt{#1}{#2-1} -- \Pt{#1+1}{#2-1} -- cycle;}
+% the closed 1-ring of point (i, j), circled
+\newcommand{\ringat}[3]{%
+  \foreach \di/\dj in {0/0, 1/0, 0/1, -1/1, -1/0, 0/-1, 1/-1}
+    \node[#3] at \Pt{#1+\di}{#2+\dj} {};}
+
 \title{Remeshing a surface in libhmesh\\[2pt]
-  \large serial, threads, GPU and MPI}
+  \large the operations, threads, a GPU, batches without races,\\
+  and the partitioned rounds as built}
 \author{libhmesh notes}
-\date{29 November 2026}
+\date{29 November to 3 December 2026}
 
 \begin{document}
 \maketitle
@@ -77,25 +118,41 @@ the flow (\fn{manifold\_advect}, \fn{hm\_part\_advect}). The flow
 stretches some triangles and crushes others, so the mesh must be repaired
 as it moves: long edges split, short ones collapsed, poor shapes fixed by
 flips and smoothing. This note designs that repair for libhmesh's data
-model on one thread, on many threads, on a GPU and on many processes. It
-is a design. \emph{Implemented} (30 November 2026), one thread: split, collapse,
-flip and smoothing of sections~\ref{sec:ops} and~\ref{sec:serial}, with
-their loops (\fn{hmesh-remesh.[ch]}: \fn{hm\_split}, \fn{hm\_collapse},
+model and describes what is built. Part~\ref{part:ops} gives the operations
+and their mathematics, on one thread. Part~\ref{part:par} makes them
+parallel on threads and a GPU: rounds of independent operations, and, for
+collapses, which batches are free of races (an edge colouring of the
+mesh's graph, found round by round by tags on points).
+Part~\ref{part:mpi} describes the remeshing of a partitioned mesh as it is
+written in \fn{hmesh-remesh.c} and \fn{hmesh-mpi.c}, to the line, with its
+messages, costs, tests and measurements, and the other ways across the
+cut that were considered. Part~\ref{part:end} gathers the planned tests,
+the literature and the decisions.
+
+\emph{Implemented} (30 November 2026), one thread: split, collapse, flip
+and smoothing of sections~\ref{sec:ops} and~\ref{sec:serial}, with their
+loops (\fn{hmesh-remesh.[ch]}: \fn{hm\_split}, \fn{hm\_collapse},
 \fn{hm\_split\_long}, \fn{hm\_collapse\_short}, \fn{hm\_flip},
 \fn{hm\_flip\_valence}, \fn{hm\_smooth}; tested in
 \fn{tests/test\_remesh.c}); D1 the midpoint unless a point is given; D2
 $a$ keeps its id; D3 valences; also the projection onto a reference
-(\fn{hm\_ref\_new}, \fn{hm\_ref\_closest}, \fn{hm\_project}) and the
-loop of algorithm~\ref{alg:loop} (\fn{hm\_remesh}); D4 the volume kept
-locally (\fn{hm\_volume\_gradient}, \fn{hm\_collapse\_point}, and
-\fn{hm\_remesh} with \fn{volume}: section~\ref{sec:volume},
-remark~\ref{rem:proj}). Not implemented: the rounds. It follows the criteria already
-fixed in \fn{hmesh.tex} ((E): target $L = 0.7\,h_{\min}$; split above
-$\tfrac43 L$, collapse below $\tfrac45 L$; remeshing in rounds under MPI)
-and adds what threads and the GPU need. Section~\ref{sec:decisions} lists
-the decisions left open.
+(\fn{hm\_ref\_new}, \fn{hm\_ref\_closest}, \fn{hm\_project}) and the loop
+of algorithm~\ref{alg:loop} (\fn{hm\_remesh}); D4 the volume kept locally
+(\fn{hm\_volume\_gradient}, \fn{hm\_collapse\_point}, and \fn{hm\_remesh}
+with \fn{volume}: sections~\ref{sec:volume} and~\ref{sec:math}).
+\emph{Implemented} (3 December 2026), many processes: the rounds of
+splits, moves (smoothing, projection), flips and collapses of
+part~\ref{part:mpi}. Not implemented: the rounds on threads and on a GPU,
+\fn{hm\_remesh} on a partitioned mesh. It follows the criteria fixed in
+\fn{hmesh.tex} ((E): target $L = 0.7\,h_{\min}$; split above $\tfrac43 L$,
+collapse below $\tfrac45 L$; remeshing in rounds under MPI).
+Section~\ref{sec:decisions} lists the decisions, taken and open.
 
 \tableofcontents
+
+% ======================================================================
+\part{The operations}
+\label{part:ops}
 
 % ======================================================================
 \section{The setting}
@@ -519,30 +576,13 @@ volume swept by the point's fan. Two consequences:
     cells.
 \end{itemize}
 
-\textbf{Kept locally.} The volume is linear in each point: moving $v$
-by $\boldsymbol{\delta}$ changes it by $\mathbf{g}_v \cdot \boldsymbol{\delta}$ exactly, $\mathbf{g}_v = \frac16
-\sum_{(v,a,b)} (\mathbf{x}_a - \mathbf{x}_v) \times (\mathbf{x}_b - \mathbf{x}_v)$ over the triangles at $v$
-(on a curve in 2D, $\frac12 (y_n - y_p, x_p - x_n)$). So each operation's
-change can be given back by one point of its own region, exactly: a
-collapse places $\mathbf{x}$ on the plane where its change is zero (it is linear
-in $\mathbf{x}$, Lindstrom and Turk \cite{lindstrom}); a flip gives back its
-tetrahedron by $c$ (else $d$) along $\mathbf{g}_c$; smoothing moves each point in
-the plane of its gradient as it is when the move is made, so each move
-changes nothing.
-
-\begin{remark}[projection and the volume]
-  \label{rem:proj}
-  A point that gives back its own projection's change, along its own
-  gradient, ends at $\mathbf{q} - \frac{g \cdot (\mathbf{q} - \mathbf{x})}{|\mathbf{g}|^2} \mathbf{g}$: the projection
-  less its component along $\mathbf{g}$, so no normal motion at all. Exact volume
-  and points exactly on the reference cannot both hold. Shared instead,
-  each point's change equally among itself and its neighbours with a
-  gradient, then given back by each along its own, the total is exact,
-  the mass moves within one ring, and the points end within a local
-  average of the reference: on the ellipsoid of the tests $7.4 \cdot
-  10^{-3}$ off it (no correction: $1.1 \cdot 10^{-2}$; each point alone:
-  $1.1 \cdot 10^{-2}$), the volume to $10^{-14}$ (no correction: $0.5\%$).
-\end{remark}
+\textbf{Kept locally.} The volume is linear in each point, so each
+operation's change can be given back by one point of its own region,
+exactly: a collapse placed where its change is zero, a flip's tetrahedron
+given back by $c$ or $d$, smoothing in the plane of each point's gradient,
+the projection's changes shared over a ring (section~\ref{sec:math}:
+corollary~\ref{cor:giveback}, propositions~\ref{prop:collapse},
+\ref{prop:flip}, \ref{prop:smooth} and~\ref{prop:proj}).
 
 % ======================================================================
 \section{The operations, mathematically}
@@ -1125,6 +1165,10 @@ Details that matter here:
 \end{itemize}
 
 % ======================================================================
+\part{In parallel: threads, a GPU, batches}
+\label{part:par}
+
+% ======================================================================
 \section{On many threads}
 \label{sec:threads}
 
@@ -1202,6 +1246,13 @@ and thread-parallel mesh adaptation \cite{rokos}.
   edge id.)
 \end{definition}
 
+\textbf{As built} (the partitioned rounds, section~\ref{pr:sec:keys}): the
+length class is half an octave, and the hash and the ties read the edge's
+positions, not its global ids. A new point's global id carries the rank
+whose counter made it, so an order by ids would change with the number of
+processes from the second round on; positions are exact copies
+everywhere. Read ``global ids'' below as ``positions'' for the code.
+
 \textbf{What the hash is for, and what it is not.} A round's winners are
 the local maxima of $\pi$ among the candidates that conflict: no two
 winners conflict, whatever the order, as long as it is strict. So the
@@ -1251,7 +1302,9 @@ two passes, each $O(1)$ an element and with no atomics: each triangle
 picks the best candidate among its three edges; an edge wins if every
 triangle of its star picked it. For collapses and flips, the same with the
 larger regions (each triangle picks the best operation whose region holds
-it).
+it). That is strength (R) below, enough to decide; collapses applied in
+place need more, no point in common, found by tags on points
+(section~\ref{cb:sec:tags}).
 
 \subsection{Conflicts: three strengths}
 \label{sec:conflicts}
@@ -1334,7 +1387,11 @@ So ``independent'' has three strengths:
 is a distance-two independent set: a winner excludes its whole one-ring
 neighbourhood, so a round has fewer winners than under (R), and the
 rounds are more. The alternative keeps (R) for the decision and moves all
-splicing to one sorted pass (section~\ref{sec:splice}).
+splicing to one sorted pass (section~\ref{sec:splice}). Collapses applied
+in place need (P): their regions must share no point, a distance-2 rule
+between edges (section~\ref{sec:batch}); the regions of \fn{hmesh.tex} (a
+top simplex in common) are (R), enough to decide in order, not to apply in
+place.
 
 \subsection{Allocation and building}
 
@@ -1445,7 +1502,7 @@ Three ways, by the strength of the conflicts:
     triangles) and their checks read the whole region: conflicts are
     many, and two collapses at one point always conflict. Rounds are
     capped (the lower end is a target); a loser is tested again next
-    round on the mesh as it is.
+    round on the mesh as it is. The batches: section~\ref{sec:batch}.
   \item \emph{Flips} have two triangles; under (R) two flips conflict when
     they share a triangle. A flip that keeps the two triangle ids and
     rewrites them in place writes its two triangles, its new edge and the
@@ -1484,6 +1541,485 @@ end in a handful.
 So the test is exact: one thread against eight, every position bit for
 bit and every set equal.
 
+% ======================================================================
+\section{Batches of collapses without races}
+\label{sec:batch}
+
+Many collapses at once, on threads, on a GPU or on many processes, must
+not touch each other: two collapses that write the same cycle at the same
+time corrupt it. This section asks which collapses may share a batch,
+shows that the answer is an edge colouring of the mesh's graph (a
+distance-3 one), why a colouring made once goes stale and rounds are
+needed instead, and how a minimum over a ball has to be taken so that it
+is exact. Section~\ref{sec:across} carries the batches across the cut
+between processes; section~\ref{cb:sec:lit} gathers the literature.
+
+% ======================================================================
+\subsection{What a collapse reads and writes}
+\label{cb:sec:rw}
+
+The mesh is stored as section~\ref{sec:setting} describes: twin cycles
+of halves at every level, each simplex below the top keeping one half on
+it, its \fn{use}. Write $G = (\mathcal{V},
+\mathcal{E})$ for the graph of points and edges, $d(u, v)$ for the
+distance in $G$ (the fewest edges between $u$ and $v$), $N[v]$ for the
+closed one-ring ($v$ and the points next to it) and $\St(v)$ for the star
+of $v$.
+
+The collapse of $e = \{a, b\}$ (\fn{hm\_collapse}) removes $\St(a) \cup
+\St(b)$, puts $a$ at the new point $x^*$, and adds the triangles from
+$x^*$ to the link. To decide it, it reads the two stars (the link
+condition, no triangle turned, no edge longer than $\tfrac43 L$, the
+volume's point \fn{hm\_collapse\_point}); to make it, it writes:
+\begin{itemize}
+  \item the triangles and edges of the stars (removed, added);
+  \item the cycle of every edge on the rim (a link edge $vw$ loses the
+    triangle $avw$ or $bvw$ and gains $x^*vw$);
+  \item the cycle of every point $v$ of the link: the edges at $v$ lose
+    $av$, $bv$ and gain $x^*v$; and $v$'s \fn{use} if it was one of them;
+  \item the position of $a$.
+\end{itemize}
+
+\begin{definition}[the region of a collapse]
+  \label{cb:def:V}
+  $V(e) = N[a] \cup N[b]$, the points of the closed region $C(e)$ (the
+  closure of $\St(a) \cup \St(b)$). The collapse reads and writes only
+  simplices of $C(e)$, and only simplices whose points are all in $V(e)$.
+\end{definition}
+
+On the regular triangulation (every point of valence 6) $|V(e)| = 10$.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \begin{scope}
+    \clip (-3.2,-1.9) rectangle (4.2,1.9);
+    \hexat{0}{0}{region}
+    \hexat{1}{0}{region}
+  \end{scope}
+  \lattice{-3.2}{4.2}{-1.9}{1.9}
+  \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+  \ringat{0}{0}{vpt}
+  \ringat{1}{0}{vpt}
+  \node[font=\small, below left] at \Pt{0}{0} {$a$};
+  \node[font=\small, below right] at \Pt{1}{0} {$b$};
+  \path \Pt{-1}{1} coordinate (v);
+  \node[shared] at (v) {};
+  \node[font=\small, above left] at (v) {$v$};
+  \draw[arr, c3] (-3.4,1.5) node[anchor=east, font=\scriptsize,
+    align=right] {the cycle of the\\ edges at $v$:\\ written} --
+    ($(v)+(-0.2,0.12)$);
+  \node[font=\small, align=left, anchor=west] at (4.5,0.4) {$e = ab$
+    (blue), $\St(a) \cup \St(b)$ shaded;\\ $V(e) = N[a] \cup N[b]$
+    circled: 10 points;\\ every circled point has its cycle (and
+    maybe\\ its \fn{use}) rewritten by the collapse};
+\end{tikzpicture}
+\caption{What the collapse of $e = ab$ touches. Not only the triangles
+  of the two stars: the cycle of the edges at each link point $v$ changes
+  too, as the edges $av$, $bv$ become $x^*v$.}
+\label{cb:fig:region}
+\end{figure}
+
+% ======================================================================
+\subsection{When two collapses race}
+\label{cb:sec:race}
+
+Two collapses \emph{race} when one writes what the other reads or
+writes. By definition~\ref{cb:def:V}, they race exactly when their regions
+share a point; sharing a triangle (strength (R),
+section~\ref{sec:conflicts}) or an edge (F) is a special case. Applied in place, with plain stores and no
+sort of the splices, a batch needs (P): no point in common.
+
+\begin{definition}[distance between edges, balls]
+  \label{cb:def:dist}
+  For edges $e = \{a, b\}$, $e' = \{a', b'\}$: $d(e, e') = \min \{ d(u,
+  u') : u \in e, u' \in e' \}$, and $B_r(e) = \{ u : d(u, a) \le r \text{
+  or } d(u, b) \le r \}$, the ball of radius $r$ about $e$.
+\end{definition}
+
+\begin{lemma}[the radius is two]
+  \label{cb:lem:two}
+  $V(e) \cap V(e') \ne \emptyset \iff d(e, e') \le 2 \iff$ an endpoint of
+  $e'$ is in $B_2(e)$.
+\end{lemma}
+\begin{proof}
+  A point $x$ of both regions is in $N[u]$ and $N[u']$ for some $u \in
+  e$, $u' \in e'$: $d(u, x) \le 1$ and $d(x, u') \le 1$, so $d(e, e') \le
+  2$. Conversely, take $u \in e$, $u' \in e'$ with $d(u, u') \le 2$ and a
+  shortest path between them: if its length is 0 or 1, $u$ or $u'$ is in
+  both regions; if 2, its middle point is. The last equivalence is the
+  definition of $B_2$.
+\end{proof}
+
+So an edge \emph{looks} two rings out for its competitors, but
+\emph{writes} only one ring out. Locking the whole $B_2(e)$ would be too
+much: two locked 2-balls are disjoint only if $d(e, e') \ge 5$, so the
+batches would be far smaller than they need to be.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.62]
+  % (a) d = 1
+  \begin{scope}
+    \begin{scope}
+      \clip (-3.4,-1.9) rectangle (3.4,1.9);
+      \hexat{0}{0}{region} \hexat{1}{0}{region}
+      \hexat{-2}{0}{region2} \hexat{-1}{0}{region2}
+      \fill[c3!45] \Pt{-1}{0} -- \Pt{0}{0} -- \Pt{-1}{1} -- cycle;
+      \fill[c3!45] \Pt{-1}{0} -- \Pt{0}{0} -- \Pt{0}{-1} -- cycle;
+    \end{scope}
+    \lattice{-3.4}{3.4}{-1.9}{1.9}
+    \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+    \draw[thick edge2] \Pt{-2}{0} -- \Pt{-1}{0};
+    \node[font=\small] at (0,-2.4) {(a) $d = 1$: race};
+  \end{scope}
+  % (b) d = 2
+  \begin{scope}[xshift=8cm]
+    \begin{scope}
+      \clip (-3.9,-1.9) rectangle (3.4,1.9);
+      \hexat{0}{0}{region} \hexat{1}{0}{region}
+      \hexat{-3}{0}{region2} \hexat{-2}{0}{region2}
+    \end{scope}
+    \lattice{-3.9}{3.4}{-1.9}{1.9}
+    \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+    \draw[thick edge2] \Pt{-3}{0} -- \Pt{-2}{0};
+    \node[shared] at \Pt{-1}{0} {};
+    \node[font=\small] at (-0.3,-2.4) {(b) $d = 2$: race at the
+      circled point};
+  \end{scope}
+  % (c) d = 3
+  \begin{scope}[xshift=16.6cm]
+    \begin{scope}
+      \clip (-4.4,-1.9) rectangle (3.4,1.9);
+      \hexat{0}{0}{region} \hexat{1}{0}{region}
+      \hexat{-4}{0}{region2} \hexat{-3}{0}{region2}
+    \end{scope}
+    \lattice{-4.4}{3.4}{-1.9}{1.9}
+    \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+    \draw[thick edge2] \Pt{-4}{0} -- \Pt{-3}{0};
+    \node[font=\small] at (-0.5,-2.4) {(c) $d = 3$: independent};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two collapses, blue and orange, their stars shaded. (a) The
+  stars share the two triangles on the edge between them (pink). (b) The
+  stars only touch, at one point: no triangle in common (independent
+  under (R)), but both regions $V$ hold the circled point, whose cycle
+  both rewrite: a race. (c)
+  One more ring between them: no point in common, so they may run
+  together.}
+\label{cb:fig:distances}
+\end{figure}
+
+\begin{definition}[the conflict graph]
+  \label{cb:def:H}
+  $H$ has the candidate edges (those whose collapse is wanted and
+  allowed) for nodes, two joined when $d(e, e') \le 2$. A \emph{batch} is
+  a set of candidates made at the same time.
+\end{definition}
+
+\begin{proposition}[race-free batches]
+  \label{cb:prop:batch}
+  A batch is free of races if and only if it is an independent set of
+  $H$. Its collapses then commute: the mesh after the batch does not
+  depend on their order, nor on whether they ran one after another or
+  together.
+\end{proposition}
+\begin{proof}
+  By lemma~\ref{cb:lem:two}, independent in $H$ means pairwise disjoint
+  regions $V$; each collapse reads and writes only simplices with all
+  their points in its own $V$ (definition~\ref{cb:def:V}), so no location is
+  touched by two of them, and each sees the mesh as if it ran alone.
+  Conversely, two members at $d \le 2$ share a point whose cycle both
+  write.
+\end{proof}
+
+% ======================================================================
+\subsection{It is an edge colouring}
+\label{cb:sec:edgecol}
+
+A partition of the candidates into batches is a colouring of $H$, and the
+nodes of $H$ are edges of the mesh: we colour \emph{edges} of $G$, two
+edges getting different colours when they are close. How close is what
+names the colouring. In the line graph $L(G)$ (a node per edge of $G$, two
+joined when they share a point) the distance is one more than ours:
+$d_{L}(e, e') = d(e, e') + 1$ for $e \ne e'$. So:
+
+\begin{center}
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  colouring of the edges of $G$ & same colour only if & a vertex colouring
+    of \\
+  \midrule
+  proper (Vizing) & no common point, $d_L \ge 2$ & $L(G)$ \\
+  strong (an induced matching a colour) & $d_L \ge 3$ & $L(G)^2$ \\
+  \textbf{ours (collapses in place)} & $d \ge 3$, $d_L \ge 4$ & $L(G)^3$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+It is a \emph{distance edge colouring}, of the family Kaiser and Kang
+\cite{kaiserkang} study as the distance-$t$ chromatic index (how $t$ is
+counted differs by one between authors; the condition here is $d_L \ge
+4$, $d \ge 3$), restricted to the candidates: a vertex colouring of the
+subgraph of $L(G)^3$ they induce. It is one step stronger than a strong edge colouring
+\cite{fouquet, erdos, molloyreed}: there, two edges of one colour may
+have their ends two apart; here they may not, because the point between
+them is in both one-rings.
+
+\textbf{How many colours.} On the regular triangulation, with every edge a
+candidate (computed exactly on a patch of the lattice):
+\begin{itemize}
+  \item $|B_2(e)| = 24$ points, and 88 other edges within $d \le 2$: the
+    degree of $H$, so a greedy colouring needs at most 89 colours;
+  \item every two edges touching $N[v]$ are within $d \le 2$ (their ends
+    in $N[v]$ are two apart at most): a clique of 30 edges
+    (figure~\ref{cb:fig:clique}), so at least 30 colours;
+  \item a greedy colouring of a patch used 38.
+\end{itemize}
+On a curve (valence 2) an edge conflicts with the three next on each
+side, and four colours repeated along it are enough. Only candidates are
+coloured, though: with a fraction $f$ of the edges short, the degree of
+$H$ is about $88 f$, some 4 to 9 for $f$ = 5 to 10 \%.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \lattice{-3.2}{3.2}{-2.6}{2.6}
+  \foreach \di/\dj in {0/0, 1/0, 0/1, -1/1, -1/0, 0/-1, 1/-1}
+    \foreach \ei/\ej in {1/0, 0/1, -1/1, -1/0, 0/-1, 1/-1}
+      \draw[line width=1.5pt, c2] \Pt{\di}{\dj} -- \Pt{\di+\ei}{\dj+\ej};
+  \ringat{0}{0}{vpt}
+  \node[font=\small, below left] at \Pt{0}{0} {$v$};
+  \node[font=\small, align=left, anchor=west] at (3.5,0.3) {the 30 edges
+    touching $N[v]$ (green):\\ any two have ends in $N[v]$, at most
+    two apart,\\ so they conflict pairwise: a clique of $H$};
+\end{tikzpicture}
+\caption{A clique of 30 in the conflict graph of the regular
+  triangulation: no batch holds two of these edges, so a colouring of all
+  the edges needs 30 colours at least.}
+\label{cb:fig:clique}
+\end{figure}
+
+% ======================================================================
+\subsection{The minimum over a ball, taken exactly}
+\label{cb:sec:min}
+
+The idea we started from: give every point a rank and let $e$ join the
+batch when the smallest rank in $B_2(e)$ is that of one of its ends. The
+radius is right (lemma~\ref{cb:lem:two}), but a minimum over \emph{points}
+does not separate edges.
+
+\begin{proposition}[points are not enough]
+  \label{cb:prop:counter}
+  The rule ``$e$ joins if an end of $e$ has the smallest rank in
+  $B_2(e)$'' can put two racing collapses in one batch.
+\end{proposition}
+\begin{proof}
+  The path $b' - a' - x - a - b$ of figure~\ref{cb:fig:counter}, with $e =
+  ab$ and $e' = a'b'$: $d(a, a') = 2$, so they race at $x$. $b'$ is three
+  from $a$, outside $B_2(e)$; $b$ is outside $B_2(e')$. With rank$(b') =
+  0$, rank$(a) = 1$ and the other ranks larger, $a$ has the smallest rank
+  in $B_2(e)$ and $b'$ the smallest in $B_2(e')$: both join.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.6cm]
+  \foreach \x/\n/\r in {0/b'/0, 1/a'/5, 2/x/4, 3/a/1, 4/b/3}
+    \node[pt, label={[font=\small]below:$\n$}, label={[font=\scriptsize,
+      c4]above:$\r$}] (p\x) at (\x,0) {};
+  \draw[edge] (p0) -- (p1) -- (p2) -- (p3) -- (p4);
+  \draw[thick edge] (p3) -- (p4);
+  \draw[thick edge2] (p0) -- (p1);
+  \node[shared] at (p2) {};
+  \draw[decorate, decoration={brace, amplitude=5pt, mirror}, c0]
+    (1,-0.55) -- node[below=4pt, font=\scriptsize] {$B_2(e)$: $a'$, $x$,
+    $a$, $b$} (4,-0.55);
+  \draw[decorate, decoration={brace, amplitude=5pt}, c1]
+    (0,0.55) -- node[above=4pt, font=\scriptsize] {$B_2(e')$: $b'$, $a'$,
+    $x$, $a$} (3,0.55);
+\end{tikzpicture}
+\caption{The counterexample: ranks in orange. The least rank of
+  $B_2(e)$ is $a$'s (1), that of $B_2(e')$ is $b'$'s (0): each edge sees
+  itself as the local minimum, and both rewrite the cycle at $x$.}
+\label{cb:fig:counter}
+\end{figure}
+
+Two exact forms:
+
+\begin{proposition}[the minimum over candidates]
+  \label{cb:prop:luby}
+  Give every candidate a priority $\pi(e)$, a strict order (ties broken
+  by the positions). If $e$ joins exactly when $\pi(e) < \pi(e')$ for
+  every candidate $e'$ with an end in $B_2(e)$, the batch is race-free,
+  and the candidate of least $\pi$ always joins.
+\end{proposition}
+\begin{proof}
+  The relation ``an end of $e'$ in $B_2(e)$'' is $d(e, e') \le 2$,
+  symmetric. Two members at $d \le 2$ would each have the smaller $\pi$.
+  The least has nothing below it.
+\end{proof}
+
+This is Luby's rule \cite{luby} on $H$: a batch is a set of local minima,
+an independent set of $H$, not a maximal one, but the global minimum is
+always in it, so the rounds end.
+
+\begin{proposition}[the minimum over points, at radius four]
+  \label{cb:prop:radius4}
+  With ranks on points, let $m$ be \emph{selected} when its rank is the
+  least of $B_4(m) = \{u : d(u, m) \le 4\}$ among the points that end a
+  candidate, and let each selected point collapse one candidate at it.
+  The batch is race-free.
+\end{proposition}
+\begin{proof}
+  Two selected points are more than 4 apart (each would be below the
+  other). Their edges $e \ni m$, $e' \ni m'$ have $d(e, e') \ge d(m, m')
+  - 2 \ge 3$.
+\end{proof}
+
+The second is a distance-4 independent set of points: it leaves out more
+than the first, so its batches are smaller. The first is the one to use;
+the second shows how far a minimum over points has to look.
+
+% ======================================================================
+\subsection{Why a colouring made once goes stale}
+\label{cb:sec:stale}
+
+A colouring of $H$ made before any collapse cannot be run colour after
+colour: collapses change the distances.
+
+\begin{lemma}[contraction]
+  \label{cb:lem:contract}
+  Collapsing an edge shortens no distance by more than one along a path
+  through it, but it does shorten some: two edges at $d = 3$ may be at $d
+  = 2$ after another collapse between them.
+\end{lemma}
+\begin{proof}
+  A collapse contracts $e$: a shortest path through both its ends loses
+  that edge. The path $a - x - y - a'$ of figure~\ref{cb:fig:stale} becomes
+  $a - z - a'$ when $xy$ is collapsed to $z$.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.3cm]
+  \begin{scope}
+    \foreach \x/\n in {0/b, 1/a, 2/x, 3/y, 4/a', 5/b'}
+      \node[pt, label={[font=\small]below:$\n$}] (p\x) at (\x,0) {};
+    \draw[edge] (p0) -- (p1) -- (p2) -- (p3) -- (p4) -- (p5);
+    \draw[thick edge] (p0) -- (p1);
+    \draw[thick edge2] (p4) -- (p5);
+    \draw[line width=1.8pt, c2] (p2) -- (p3);
+    \node[font=\scriptsize, align=center] at (2.5,0.65) {colour 1
+      (green), then colour 2 (blue, orange):\\ $d(ab, a'b') = 3$, one
+      batch};
+  \end{scope}
+  \draw[arr] (5.4,0) -- (6.1,0);
+  \begin{scope}[xshift=8.6cm]
+    \foreach \k/\x/\n in {0/0/b, 1/1/a, 2/2.5/z, 3/4/a', 4/5/b'}
+      \node[pt, label={[font=\small]below:$\n$}] (q\k) at (\x,0) {};
+    \draw[edge] (q0) -- (q1) -- (q2) -- (q3) -- (q4);
+    \draw[thick edge] (q0) -- (q1);
+    \draw[thick edge2] (q3) -- (q4);
+    \node[shared] at (q2) {};
+    \node[font=\scriptsize, align=center] at (2.5,0.65) {after $xy \to
+      z$: $d = 2$,\\ they race at $z$};
+  \end{scope}
+\end{tikzpicture}
+\caption{A colouring goes stale. Blue and orange had one colour, three
+  apart; the green collapse of the colour before brings them to two
+  apart, and they would race.}
+\label{cb:fig:stale}
+\end{figure}
+
+So either the batches are found on the mesh as it is, one at a time
+(rounds, the next section), or a colouring is made once and each colour
+checked before it runs, its members that now conflict moved to a later
+batch: the speculative colourings of Gebremedhin and Manne
+\cite{gebremedhinmanne} and Rokos et al.\ \cite{rokoscol} do that check.
+Both come to the same: a round \emph{is} one colour, found on the current
+graph. A colouring made once is fine for operations that do not move the
+graph's distances, as smoothing (the points move, the graph does not).
+
+% ======================================================================
+\subsection{Rounds by tags on points}
+\label{cb:sec:tags}
+
+Proposition~\ref{cb:prop:luby} without building $H$: the minimum over the
+competitors is taken through the points, as each competitor's region is
+a set of points (lemma~\ref{cb:lem:two}).
+
+\begin{algorithm}[H]
+  \caption{\textsc{CollapseRounds}, on threads or a GPU}
+  \label{cb:alg:tags}
+  \begin{algorithmic}[1]
+    \Repeat
+      \State $C \gets$ the candidates (short, allowed), each with
+        $\pi(e)$
+      \State $\mathrm{tag}[v] \gets \infty$ for $v \in \bigcup_{e \in C}
+        V(e)$
+      \ForAll{$e \in C$ \textbf{in parallel}} \Comment{pass 1}
+        \ForAll{$v \in V(e)$} \State $\mathrm{tag}[v] \gets \min(\mathrm
+          {tag}[v], \pi(e))$ \Comment{an atomic min} \EndFor
+      \EndFor
+      \State $W \gets \{ e \in C : \mathrm{tag}[v] = \pi(e) \text{ for
+        every } v \in V(e) \}$ \Comment{pass 2, in parallel}
+      \State collapse every $e \in W$, in parallel, in place
+    \Until{$C = \emptyset$, or a cap on the rounds}
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[tags]
+  \label{cb:prop:tags}
+  $W$ is the batch of proposition~\ref{cb:prop:luby}: race-free, holding
+  the least candidate; it does not depend on the order of the atomic
+  operations, nor on the number of threads.
+\end{proposition}
+\begin{proof}
+  If $e$ and $e'$ in $W$ shared a point $v$, $\mathrm{tag}[v] = \pi(e) =
+  \pi(e')$, so $e = e'$. If $d(e, e') \le 2$, they share a point
+  (lemma~\ref{cb:lem:two}) and the larger of the two sees the smaller's
+  priority there: it is not in $W$. The final tags are minima, whatever
+  the order of the updates.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.05cm]
+  \foreach \x in {0,...,10}
+    \node[pt] (p\x) at (\x,0) {};
+  \draw[edge] (p0) -- (p10);
+  \draw[thick edge] (p1) -- (p2);
+  \draw[line width=1.8pt, black!45] (p4) -- (p5);
+  \draw[thick edge2] (p7) -- (p8);
+  \node[font=\small, c0] at (1.5,0.5) {$\pi = 3$};
+  \node[font=\small, black!60] at (4.5,0.5) {$\pi = 7$};
+  \node[font=\small, c1] at (7.5,0.5) {$\pi = 5$};
+  \foreach \x/\t in {0/3, 1/3, 2/3, 3/3, 4/7, 5/7, 6/5, 7/5, 8/5, 9/5}
+    \node[font=\scriptsize, below=3pt] at (p\x) {\t};
+  \node[shared] at (p3) {}; \node[shared] at (p6) {};
+  \node[font=\scriptsize, anchor=west] at (10.3,-0.35) {tags};
+  \node[font=\small, align=center, text width=10cm] at (5,-1.35) {blue
+    wins (all its tags 3), orange wins (all 5); grey loses: at the circled
+    points it sees 3 and 5};
+\end{tikzpicture}
+\caption{Tags on a curve, where $V(e)$ is the edge's ends and their two
+  neighbours. Grey shares a point with each of the others, which do not
+  share any: one round makes blue and orange; grey waits for the next.}
+\label{cb:fig:tags}
+\end{figure}
+
+\textbf{Cost.} A round is two passes over $\sum_{e \in C} |V(e)|$, about
+10 points a candidate, an atomic min each in the first; no adjacency
+list, no colour array, nothing sorted. On a GPU the atomic min on 64 bits
+(a priority and the id below it) is native.
+
+\textbf{The priority} is definition~\ref{def:priority}'s, a length class
+then a hash: a hash alone gives $O(\log n)$ rounds in expectation (Luby's
+analysis \cite{luby, abi}); the length alone, the serial order, can starve
+the rounds along a chain of increasing lengths (section~\ref{sec:threads},
+``What the hash is for''). The winners do not depend on the threads or
+the processes (proposition~\ref{prop:det}).
 % ======================================================================
 \section{On a GPU}
 \label{sec:gpu}
@@ -1537,9 +2073,12 @@ Details:
     ones marked; peak about the mesh plus the touched part, until the
     compaction.
 \end{itemize}
+% ======================================================================
+\part{Many processes}
+\label{part:mpi}
 
 % ======================================================================
-\section{On many processes}
+\section{On many processes: the rounds}
 \label{sec:mpi}
 
 \fn{hmesh.tex} (``Remeshing in rounds'') gives the distributed rounds, in
@@ -1582,35 +2121,1658 @@ ParMmg \cite{parmmg}; they fit the phases above. A summary, with what threads ad
 \label{fig:mpi}
 \end{figure}
 
+The sections that follow describe these rounds as built: what each
+process holds (section~\ref{pr:sec:data}), the owners and the exchanges
+(section~\ref{pr:sec:blocks}), each operation's rounds
+(section~\ref{pr:sec:rounds}), the messages, the work, why the result is
+right and the same on any number of processes (section~\ref{pr:sec:why}),
+the tests and the measurements. Two things differ from the first design:
+the order of candidates reads positions, not global ids
+(section~\ref{pr:sec:keys}), and a collapse's decider fetches the stars it
+does not hold whole each round (section~\ref{pr:sec:collapses}).
+\emph{Threads inside a process} (not built): each process would run phases
+1--6 of section~\ref{sec:threads} on its owned candidates with its
+threads; A between phases 1 and 2, B between 2 and 4 (the received updates
+become winners whose ranges are allocated in phase 3 with the own ones).
+The ties being the same everywhere, the winners are the same for any
+number of processes and threads.
+
+% ======================================================================
+\section{The partitioned rounds: what is built}
+\label{pr:sec:status}
+
+\begin{center}
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  call & on a partitioned mesh & where \\
+  \midrule
+  \fn{hm\_split\_long (M, lmax)} & rounds of splits & \fn{part\_split\_long} \\
+  \fn{hm\_smooth (M, lambda, keep)} & rounds of moves & \fn{part\_smooth},
+    \fn{part\_moves} \\
+  \fn{hm\_project (M, R, keep)} & rounds of moves & \fn{part\_project},
+    \fn{part\_moves} \\
+  \fn{hm\_flip\_valence (M, sweeps)} & rounds of flips &
+    \fn{part\_flip\_valence} \\
+  \fn{hm\_collapse\_short (M, lmin, lmax)} & rounds of collapses &
+    \fn{part\_collapse\_short} \\
+  \fn{hm\_remesh} & refused ($-1$) & stage 5 \\
+  \fn{hm\_split}, \fn{hm\_collapse}, \fn{hm\_flip} (one edge) & refused
+    (\fn{HM\_NONE}) & only rounds tell the owners \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{One API.} The calls are the one-process ones; the mesh has a
+partition when \fn{hm\_part\_new (M)} set \fn{M->part} (cleared by
+\fn{hm\_part\_free}). Then each call is collective and dispatches, under
+\fn{-DEULERIAN\_LAGRANGIAN}, to its partitioned version. Without a
+partition (or without \fn{-DEULERIAN\_LAGRANGIAN}) the one-process code
+runs, unchanged except for two things every build now has: sums over a
+point's triangles in a canonical order (section~\ref{pr:sec:canon}), and ties
+of the closest point broken by position.
+
+\textbf{The rule of results.} Each partitioned call gives, by positions,
+the same mesh bit for bit on any number of processes, one included. It is
+not the one-process sequential result (the serial loops go in the order of
+the ids, one operation seeing the one before): the partitioned calls run in
+rounds, and the rounds are the result.
+
+\textbf{Files.}
 \begin{itemize}
-  \item \emph{Who decides:} the owner of the edge, $\varrho(e)$, the
-    smaller owner of its points. A split needs only $\St(e)$, which the
-    owner holds; a collapse needs both stars whole, so the owner makes it
-    a candidate only if every cycle at $a$ and $b$ is complete (no half
-    cut by the partition); else it waits for a later step.
-  \item \emph{Per round:} candidates near the cut announced to the peers
-    whose leaves their region's box meets (message A); winners decided
-    locally, with the same $\pi$ everywhere; updates sent (message B): the
-    tops removed, the new ones with their faces, the new point with its
-    global id and exact position; every holder applies them; owners
-    again by the min rule; then the next round, until an
-    \fn{MPI\_Allreduce} finds no candidate.
-  \item \emph{Global ids for new points:} the decider's counter (the gid
-    field of \fn{hmesh-mpi.c}), so no message is needed to name them.
-  \item \emph{After the rounds:} the sweep (drop what is no longer in the
-    held set), the coface counts, \fn{compact\_owned}, the cache.
-  \item \emph{Threads inside a process:} each process runs phases 1--6 on
-    its owned candidates with its threads; A between phases 1 and 2, B
-    between 2 and 4 (the received updates become winners whose ranges
-    are allocated in phase 3 with the own ones). The hash ties make the
-    winners the same for any number of processes and threads.
+  \item \fn{hmesh-remesh.c}: the one-process operations; under
+    \fn{-DEULERIAN\_LAGRANGIAN} the section ``a partitioned mesh: rounds''
+    (\fn{part\_split\_long}, \fn{part\_moves}, \fn{part\_smooth},
+    \fn{part\_project}, \fn{part\_flip\_valence},
+    \fn{part\_collapse\_short} and their helpers).
+  \item \fn{hmesh-mpi.c}: the partition (owners, global ids, held sets,
+    refresh, the step); at its end, thin exports for the rounds.
+  \item \fn{hmesh-mpi-impl.h}: private, not an API: \fn{struct HmPart},
+    \fn{HmBuf} and the exports.
+  \item \fn{tests/test\_part\_remesh.c}: the test, in \fn{tests/run.sh} on
+    1 to 4 processes in 2D and 3D.
 \end{itemize}
 
 % ======================================================================
-\section{Collapses on many processes: phases by owners}
+\section{What each process holds}
+\label{pr:sec:data}
+
+\textbf{The mesh.} Process $r$ holds $\mathcal{M}_r$, the closure of
+$\mathcal{A}_r$: the simplices it owns, and those whose bounding box grown
+by half the largest cell at their points meets one of its leaves
+(\fn{hmesh.tex}, definition ``held sets''). Positions are exact copies on
+every holder.
+
+\textbf{\fn{struct HmPart}} (\fn{hmesh-mpi-impl.h}):
+\begin{center}
+\begin{tabular}{@{}l l p{0.55\linewidth}@{}}
+  \toprule
+  member & type & what \\
+  \midrule
+  \fn{M} & \fn{Hmesh *} & the mesh \\
+  \fn{rank}, \fn{npe} & int & \\
+  \fn{gid} & a field of level 0 & each point's global id, \fn{uint64\_t}:
+    $(r_0 \ll 44) \mid c$, $r_0$ the rank that made it, $c$ its counter
+    there; after \fn{hm\_restart} the file index \\
+  \fn{owner[k]} & a field of level $k$ & \fn{int32\_t}: a point's owner by
+    its key, a simplex's the least of its points' (the min rule) \\
+  \fn{nf[k]}, $k < m$ & a field of level $k$ & \fn{uint32\_t}: the cofaces
+    in the whole mesh ($n_f$); for a point, its valence \\
+  \fn{nowned[k]} & & ids below are owned (after the order of S6) \\
+  \fn{counter} & \fn{uint64\_t} & the next new point's $c$ \\
+  \fn{K} & \fn{uint64\_t *} & the partition's first keys at the last
+    refresh \\
+  \fn{hkey}, \fn{hval}, \fn{hcap} & & global id $\to$ local id: open
+    addressing, a power of 2 at least twice the points \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Invariants between calls} (every partitioned call ends with a
+refresh, which restores them):
+\begin{enumerate}[label=(I\arabic*)]
+  \item every process holds at least $\overline{\mathcal{A}_r}$, every
+    held copy the same positions, fields and $n_f$ as the owner's;
+  \item owners by the min rule from the current positions and the
+    partition's keys;
+  \item $n_f$ exact (the owner counts its simplex's cofaces in its own
+    star, which it holds whole: \fn{hmesh.tex}, proposition ``stars'');
+  \item the owned simplices first in each level, along the curve (S6);
+    the id map up to date.
+\end{enumerate}
+
+\textbf{Within the rounds} (I1) holds for the owners only: an update goes
+to the owners of a region's points, not to every holder, so a process that
+holds a simplex as a ghost and owns none of its points may keep an old copy
+(a \emph{stale ghost}) until the refresh at the end of the call. It never
+decides on one: a decider owns a point of what it decides, and is sent
+every change at that point (section~\ref{pr:sec:why}).
+
+% ======================================================================
+\section{Building blocks}
+\label{pr:sec:blocks}
+
+\subsection{Peers and exchanges}
+\label{pr:sec:exchange}
+
+\textbf{Peers} (\fn{hm\_part\_peers}, from libb-amr's plan,
+\fn{tree\_mpi\_plan ()->peers}): the ranks of $N(p)$ for this process's
+nodes, sorted; symmetric. By \fn{hmesh.tex}'s propositions ``locality'' and
+``remeshing talks to peers only'' every message of a round is between
+peers. A message meant for a rank that is not a peer is a bug: the rounds
+set their fault flag and return $-1$ on every process.
+
+\textbf{An exchange} (\fn{hm\_part\_exchange (np, peers, send, recv,
+tag)}): with every peer, both ways, empty messages included:
+\begin{enumerate}
+  \item the sizes: \fn{Irecv} and \fn{Isend} of 8 bytes on \fn{tag},
+    \fn{Waitall};
+  \item the bytes: \fn{Irecv} and \fn{Isend} on \fn{tag + 1} where the size
+    is not 0, \fn{Waitall}.
+\end{enumerate}
+So an exchange is two blocking waits. Buffers are \fn{HmBuf} (bytes, a
+length, a capacity, a read position), filled by \fn{hm\_part\_put},
+read by \fn{hm\_part\_get}.
+
+\textbf{A sum} (\fn{hm\_part\_reduce\_sum}): \fn{MPI\_Allreduce} of a
+\fn{long}; one blocking wait over all processes.
+
+\subsection{Owners}
+\label{pr:sec:owners}
+
+\fn{hm\_part\_set\_owners} (\fn{set\_owners} in \fn{hmesh-mpi.c}; S3):
+every held simplex's owner, stored in an \fn{int32} field a level
+(\fn{P->owner[k]}), computed here from the positions alone, no message.
+$K_0 \le K_1 \le \cdots \le K_{npe}$ are the partition's first keys
+(\fn{key\_first}, libb-amr's table, the same on every process): process
+$r$ owns the Morton keys in $[K_r, K_{r+1})$.
+
+\begin{algorithm}[H]
+  \caption{\fn{set\_owners (P)} on any process}
+  \begin{algorithmic}[1]
+    \Statex \emph{1. a point: the owner of the place it is at}
+    \ForAll{held points $v$, at $x$}
+      \State $i_d \gets \lfloor (x_d - o_d)\, 2^L / h_0 \rfloor$, clamped to
+        $[0, 2^L - 1]$ \Comment{$L$ the deepest level, $o$, $h_0$ the
+        domain}
+      \State $\kappa \gets$ the Morton key of the node $(L, i)$
+        \Comment{\fn{point\_key}}
+      \State $\varrho(v) \gets$ the $r$ with $K_r \le \kappa < K_{r+1}$
+        \Comment{\fn{key\_owner}: a binary search}
+    \EndFor
+    \Statex \emph{2. a simplex: the least of its points' owners (the min
+      rule)}
+    \For{$k = 1, \ldots, m$}
+      \ForAll{held $k$-simplices $s = (v_0, \ldots, v_k)$}
+        \State $\varrho(s) \gets \min_i \varrho(v_i)$
+      \EndFor
+    \EndFor
+  \end{algorithmic}
+\end{algorithm}
+\noindent Without a partitioned tree (\fn{tree\_get\_partition} null) every
+point is this process's.
+
+\textbf{Why so.}
+\begin{itemize}
+  \item \emph{No message, the same everywhere}: the positions are exact
+    copies on every process that holds a point, and the key table is the
+    same everywhere, so every process computes the same owners for what it
+    holds, ghosts included. A point of a fetched star or far beyond any
+    leaf here still has an owner: the key intervals cover the domain.
+  \item \emph{By the place, not by a leaf}: the key of the deepest-level
+    node, not a search of the tree's leaves, so it needs no leaf here
+    (what a process holds may reach past its own leaves and layer). The
+    key lies in exactly one interval, whatever the leaf there.
+  \item \emph{The min rule}: unique, and the owner of a simplex owns one of
+    its points, so it holds that point's star whole (proposition ``stars''
+    in \fn{hmesh.tex}): every coface of what it owns. The owners' copies
+    are therefore the true ones (section~\ref{pr:sec:refresh}), and an owned
+    simplex's region lies within two ghost cells of its owner's leaves.
+  \item \emph{Ghosts too}: the rounds read the owners of held ghosts (the
+    receivers of a change, the candidates $\varrho(e) = me$, the stale
+    copies dropped at a fetched point), and the refresh compares them with
+    each peer.
+\end{itemize}
+
+\textbf{When.} Whenever positions or connections change: in
+\fn{hm\_part\_distribute}, the step (\fn{hm\_part\_advect}, S3), the
+refresh (after the insertions, before the drop), and every round: once in
+the splits, moves and flips, twice in the collapses (after the fetched
+stars, after the changes), and at the start of each call.
+
+\textbf{What it costs.} A point: $L$ levels of bit interleaving and $\log_2
+npe$ comparisons; a simplex: $k + 1$ reads. So $O(n_0 (L + \log npe) +
+\sum_k (k + 1)\, n_k)$ over the \emph{held} mesh, every call, though a round
+changes few positions: on the profile (section~\ref{pr:sec:weak}) 93 calls,
+1.43 s on one process; 120 calls, 2.27 s on 8.
+
+\textbf{Savings the code shows} (not made): in a round only the moved
+points (a collapse's $a$, the moves) and the new ones (a split's) change
+owner, and only the simplices at them: their owners alone could be made
+again, from a list the round keeps; the point keys could be kept in a
+field and made again only for those points.
+
+\subsection{Entries and their insertion}
+\label{pr:sec:entries}
+
+An \emph{entry} is a simplex as bytes (\fn{put\_entry}): its level $k$
+(\fn{int}), its points' global ids in its stored order ($k + 1$ times 8
+bytes), a point's position ($D$ doubles), $n_f$ below the top (4 bytes),
+then every user field of its level (the partition's own fields left out).
+\fn{hm\_part\_put\_closure (P, b, k, s)} puts $s$ and every face of it.
+\fn{hm\_part\_insert (P, nb, recv)} reads all the buffers a level at a time,
+points first: a point not held is added with its global id (and into the
+id map); a simplex is found by \fn{hm\_find} or made by \fn{hm\_add} in the
+sender's order (so its orientation is the sender's), the edges' fit to the
+cells not checked; positions, $n_f$ and fields are overwritten by the
+entry's.
+
+\subsection{The refresh}
+\label{pr:sec:refresh}
+
+\fn{hm\_part\_refresh} (\fn{refresh} in \fn{hmesh-mpi.c}; S5, S6), the end
+of every partitioned call: each process is made to hold exactly its set
+\begin{align*}
+  A_r = {} & \{\, s : \varrho(s) = r \,\} \\
+  {} \cup {} & \{\, s : \text{the box of } s \text{ grown by } \tfrac12
+    \max h \text{ at its points meets a leaf of } r \,\},
+\end{align*}
+closed under faces,
+with current copies, its own simplices first. Between rounds a process
+may keep stale ghosts (section~\ref{pr:sec:data}); the refresh is what makes
+them harmless: the owners send the truth, and what is not sent goes.
+
+\begin{algorithm}[H]
+  \caption{\fn{refresh (P)} on process $me$, peers $p_0, \ldots, p_{n_p -
+    1}$ ($n_p \le 64$)}
+  \begin{algorithmic}[1]
+    \Statex \emph{1. who must hold each simplex: a bit a peer}
+    \For{$k = m, \ldots, 0$}
+      \ForAll{held $k$-simplices $s$} \Comment{owned or ghost}
+        \State $B \gets$ the box of $s$, grown by $\frac12$ the largest cell
+          at its points (\fn{grown\_box})
+        \For{$i = 0, \ldots, n_p - 1$}
+          \If{$\varrho(s) = p_i$ \textbf{or} $B$ meets a leaf of $p_i$
+            (\fn{box\_meets\_rank}: a tree walk)}
+            \State $\mathit{mask}_k[s] \gets \mathit{mask}_k[s] \mid 2^i$
+          \EndIf
+        \EndFor
+      \EndFor
+    \EndFor
+    \Statex \emph{2. closed under faces: who holds a simplex holds its faces}
+    \For{$k = m, \ldots, 1$}
+      \ForAll{held $k$-simplices $s$, each facet $f$ of $s$}
+        \State $\mathit{mask}_{k-1}[f] \gets \mathit{mask}_{k-1}[f] \mid
+          \mathit{mask}_k[s]$
+      \EndFor
+    \EndFor
+    \Statex \emph{3. each owner sends what it owns, current, to who must
+      hold it}
+    \For{$k = 0, \ldots, m$}
+      \ForAll{$k$-simplices $s$ with $\varrho(s) = me$}
+        \If{$k < m$} $n_f[s] \gets$ the cofaces of $s$ held here
+          \Comment{the owner holds its star}
+        \EndIf
+        \ForAll{peers $i$ with bit $i$ of $\mathit{mask}_k[s]$}
+          \State append $s$'s entry to $\mathit{send}_i$: level, its points'
+            global ids in its orientation (a point: its position), $n_f$,
+            fields
+        \EndFor
+      \EndFor
+    \EndFor
+    \State exchange with the peers (tag 300) \Comment{sizes, then bytes:
+      two waits}
+    \Statex \emph{4. the receivers add what they lack, faces first}
+    \For{$k = 0, \ldots, m$; every entry received}
+      \If{a point} known global id: its position overwritten; else
+        \fn{hm\_vertex\_add}, its id into the hash
+      \Else{} \fn{hm\_find} by its points, else \fn{hm\_add} (the edge
+        length not checked)
+      \EndIf
+      \State $n_f$ and fields set; $s$ marked \emph{seen}
+    \EndFor
+    \Statex \emph{5. owners again, then what is neither owned nor sent
+      goes}
+    \State \fn{set\_owners (P)} \Comment{S3: points by position, the rest
+      by the min rule}
+    \For{$k = m, \ldots, 0$} \Comment{tops first: a face loses its cofaces
+      first}
+      \ForAll{held $k$-simplices $s$ with $\varrho(s) \ne me$, not seen}
+        \State \fn{hm\_remove (M, k, s)}
+      \EndFor
+    \EndFor
+    \Statex \emph{6. order}
+    \State \fn{compact\_owned (P)}: owned simplices first, along the curve;
+      the id map rebuilt
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{Why each step.}
+\begin{itemize}
+  \item \emph{The owner's bit} (step 1): an owner holds its simplex even
+    where the box test would miss it.
+  \item \emph{The grown box} (step 1): the ghost criterion; a peer must
+    hold every simplex near its leaves for its cell-local work (the volume
+    fractions $c$ on its leaves and layer).
+  \item \emph{The closure} (step 2): a held triangle needs its edges and
+    points.
+  \item \emph{Only owners send} (step 3): the owner of a point holds its
+    whole star, and every change at a point is sent to its owner, so its
+    copies are the true ones, $n_f$ included; a ghost's may be stale or
+    partial. Ghost tops still matter in step 2, as cofaces of faces owned
+    here: the owner of a face holds every coface of it (it owns a point of
+    the face, the min rule), so their bits reach the face.
+  \item \emph{Overwritten} (step 4): positions and fields replaced, so an
+    existing ghost copy becomes current.
+  \item \emph{Not sent, dropped} (step 5): this removes the stale ghosts,
+    among them triangles whose points' owners never told this process of a
+    change. Tops first, as \fn{hm\_remove} refuses a face with cofaces.
+\end{itemize}
+
+\textbf{What it costs.}
+\begin{itemize}
+  \item \emph{The box tests}: one a held simplex, a peer and a level, each
+    a recursive walk from the root (\fn{meets}) that descends while a
+    node's key range is split between owners and the node meets the box:
+    $O(n_{\text{held}}\, n_p\, L\, 2^D)$ at worst. On 8 processes, 57.7 M
+    of the 85.8 M walks of the profile (section~\ref{pr:sec:weak}): the
+    refresh 0.74 s on one process, 7.86 s on 8.
+  \item \emph{One exchange} (two waits); entries of 28 to 40 bytes and the
+    fields a simplex, to every peer that must hold it.
+\end{itemize}
+
+\textbf{Savings the code shows} (not made):
+\begin{itemize}
+  \item a simplex well inside the owned region meets no peer: a cheap test
+    of its distance to the cut, or the boxes of the peers' leaves near it
+    kept, would skip most walks;
+  \item masks are made for every held simplex, though only owners send:
+    the owned simplices and the stars of the owned points suffice (the
+    ghosts' bits matter only through faces owned here);
+  \item the walk starts again at the root for each peer: one walk giving
+    the set of ranks met would replace $n_p$ walks.
+\end{itemize}
+
+\subsection{Keys: the order of candidates}
+\label{pr:sec:keys}
+
+\textbf{An edge's key} (\fn{EdgeKey}, 56 bytes): 64 bits, a level in the
+top 12 (the length class $\lfloor 2 \log_2 (l / l_{\mathrm{ref}})
+\rfloor$, clamped, turned so that the first is the smallest: the longest
+for splits), then 52 bits of a hash (\fn{mix64}, a SplitMix finaliser,
+over the bits of the six coordinates of the edge's points, the lower point
+first); then the six coordinates themselves, compared in turn
+(\fn{key\_cmp}). For the flips the level is cleared: the hash alone.
+
+\textbf{A point's key} (\fn{PointKey}, 32 bytes): the hash of its three
+coordinates, then the coordinates.
+
+\textbf{Why positions, not global ids.} A new point's global id carries the
+rank whose counter made it; an order by ids would change with the number of
+processes from the second round on. Positions are exact copies everywhere.
+An exact tie (two edges on the same two positions) makes both wait.
+
+\subsection{Overlaps found}
+\label{pr:sec:overlap}
+
+Each round a process keeps the top simplices it removed, as sorted tuples
+of global ids (\fn{Tuples}, \fn{tuples\_push}), sorted. An update from
+another process removing one of them means two winners overlapped (a
+competitor never announced): the fault flag, $-1$ on every process. Two
+overlapping winners otherwise make a valid complex with a junction, which
+no invariant check sees.
+
+\subsection{Applying the others' changes}
+\label{pr:sec:apply}
+
+\fn{apply\_changes (P, np, peers, rem, ent, mine)}: two exchanges (the
+removals on tags 710/711, the entries on 720/721), then:
+\begin{enumerate}
+  \item each removal, a level and global ids: the overlap test against
+    \fn{mine}; if the simplex is held and is an edge, the triangles still
+    on it here are stale ghosts (section~\ref{pr:sec:data}): removed first;
+    if it is a point (a collapse's $b$), the triangles and edges still at
+    it here, stale ghosts too, removed first; then the simplex (refused if a
+    coface is left: a fault);
+  \item the entries inserted (section~\ref{pr:sec:entries}).
+\end{enumerate}
+
+\subsection{Canonical sums and closest-point ties}
+\label{pr:sec:canon}
+
+\paragraph{The problem.} Floating-point addition is not associative:
+$(a + b) + c$ and $a + (b + c)$ may differ in the last bit. Three sums run
+over the triangles of a point's star $T(v)$ (\fn{triangles\_at}):
+\begin{itemize}
+  \item the smoothing target (\fn{smooth\_target}): the area-weighted
+    centroid $g = \sum_t a_t c_t / \sum_t a_t$ and the normal
+    $n = \sum_t n_t$, $n_t = (q_1 - q_0) \times (q_2 - q_0)$;
+  \item the volume gradient (\fn{hm\_volume\_gradient}, used to keep the
+    volume): $\nabla V = \frac16 \sum_t (a - x) \times (b - x)$, $a$, $b$
+    the other two points of $t$ in its order.
+\end{itemize}
+\fn{triangles\_at} gives $T(v)$ in the order of the twin cycles, from
+\fn{hm\_use}: that order follows the local ids, the stack of freed ids
+and which half \fn{use} points to, so each process's history. The same
+star, held by two processes, comes out in two orders; the sums differ in
+the last bits; the moved point does; and the rule of results (the same
+mesh bit for bit on any number of processes) fails.
+
+\paragraph{The rule.} Before summing, the star is sorted by a key from
+positions alone (\fn{canonical (M, 2, \&T)}, \fn{hmesh-remesh.c}):
+
+\begin{algorithm}[H]
+  \caption{\fn{canonical (M, k, T)}: the $k$-simplices in $T$ in an order
+    from positions}
+  \begin{algorithmic}[1]
+    \Statex \emph{the key of a simplex $s$ (\fn{canon\_points})}
+    \State $Q(s) \gets$ its $k + 1$ points $(x, y, z)$, sorted
+      lexicographically (an insertion sort: $k + 1 \le 4$)
+    \Statex \emph{two simplices compared (\fn{canon\_cmp})}
+    \State compare $Q(s)$ and $Q(s')$ component by component: $Q_0$'s $x$,
+      $y$, $z$, then $Q_1$'s, \ldots; the first that differs decides
+    \Statex \emph{the sort}
+    \State \fn{qsort} $T$ with that comparison
+  \end{algorithmic}
+\end{algorithm}
+
+\paragraph{Why it is enough.}
+\begin{itemize}
+  \item \emph{The same everywhere.} The key reads positions only, and a
+    held point's position is the same bits on every process that holds
+    it (positions are what the rounds send). Ids, ranks and histories do
+    not enter.
+  \item \emph{A total order.} Two distinct triangles of a mesh never have
+    the same three points, so no two keys are equal, and \fn{qsort}'s
+    instability does not matter.
+  \item \emph{Inside a triangle} the order of its points also changes
+    bits ($n_t$, $q_0 + q_1 + q_2$). The sort does not fix it: it relies
+    on a triangle's vertex order being the same on every process, which
+    holds because an entry carries its vertices' global ids in their order
+    and is added in that order (\fn{hm\_add (M, k, v)},
+    section~\ref{pr:sec:entries}). The bit-for-bit
+    tests check both together.
+  \item \emph{On a curve} each sum has two terms, $a + b = b + a$ exactly,
+    so no sort is needed: the 2D test passed without it, the 3D test did
+    not (the deliberate bug ``smoothing sums not canonical'',
+    section~\ref{pr:sec:tests}: in 3D no check fails on one process, four
+    on three).
+\end{itemize}
+
+\paragraph{Cost and limits.} A star has about six triangles; the
+comparison reads the positions again each time, $O(n \log n)$ reads of
+three points, small beside the sums. The one-process code sorts too (so
+one process and many agree: one API, one result). \fn{qsort} passes no
+context, so the mesh and $k$ go through two static variables
+(\fn{canon\_M}, \fn{canon\_k}): not thread-safe. Threads or a GPU
+kernel would sort the keys in a small fixed array of their own instead
+(a sorting network on six to twelve keys), with no globals.
+
+The same principle elsewhere: winners by keys from positions
+(section~\ref{pr:sec:keys}), never global ids; closest-point ties by
+position, below.
+
+\fn{hm\_ref\_closest}: of two elements as near, the one whose closest point
+is the smaller by position; no element as near as the best is passed over.
+(The bins of each process's reference differ, so the order elements are
+seen in does.) On the test's meshes two triangles of a shared edge give the
+same bits anyway, so the rule decides nothing there and no test can tell it
+from its absence: a guard.
+
+% ======================================================================
+\section{The rounds}
+\label{pr:sec:rounds}
+
+All three engines share a shape: candidates decided by their owner,
+announced, winners by a key, made by the decider, the changes to those who
+must know, another round while any process has a candidate, a refresh at
+the end.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.18cm]
+  \node[work] (c) {candidates\\(owned)};
+  \node[msg, right=of c] (a) {A: announce\\(exchange)};
+  \node[work, right=of a] (w) {winners\\(keys / tags)};
+  \node[work, right=of w] (m) {make own\\winners};
+  \node[msg, right=of m] (b) {B: changes\\(1 or 2 exch.)};
+  \node[work, right=of b] (o) {owners\\(S3)};
+  \node[sync, right=of o] (s) {sum: any\\left?};
+  \draw[arr] (c) -- (a); \draw[arr] (a) -- (w); \draw[arr] (w) -- (m);
+  \draw[arr] (m) -- (b); \draw[arr] (b) -- (o); \draw[arr] (o) -- (s);
+  \draw[arr] (s.south) -- ++(0,-0.45) -| node[pos=0.25, below,
+    font=\scriptsize] {another round} (c.south);
+  \node[sync, right=0.5cm of s] (r) {refresh\\(end)};
+  \draw[arr] (s) -- node[above, font=\scriptsize] {none} (r);
+\end{tikzpicture}
+\caption{A round. Orange: peer exchanges, two blocking waits each; red: a
+  reduction over all processes; blue: local work.}
+\end{figure}
+
+\subsection{Splits: \fn{part\_split\_long}}
+\label{pr:sec:splits}
+
+\begin{algorithm}[H]
+  \caption{\fn{part\_split\_long (P, lmax)} on process $me$}
+  \begin{algorithmic}[1]
+    \State owners (S3)
+    \Repeat
+      \State $C \gets$ edges $e$ with $\varrho(e) = me$, $|e| > l_{\max}$,
+        not refused by this call \Comment{a scan of every held edge}
+      \State \textbf{A} (tag 700): each $e \in C$, as 2 global ids, to the
+        owners of the points of the triangles on $e$ (not $me$)
+      \State mark $C$ and the announced edges held here as candidates
+      \State $W \gets \{ e \in C$ : no candidate $f$ on a triangle of
+        $e$ with $\mathrm{key}(f) < \mathrm{key}(e) \}$
+      \ForAll{$e \in W$}
+        \State receivers $\gets$ owners of the points of $e$'s triangles
+          $\cup$ owner of the midpoint
+        \State record the triangles on $e$ and $e$ as global ids; push the
+          triangles' tuples into \fn{mine}
+        \State $p \gets$ \fn{split\_core (M, e, NULL)} \Comment{the
+          one-process split, its tests and fields}
+        \If{refused} mark $e$ refused (its id and length), drop its tuples
+        \Else
+          \State $p$'s global id $\gets (me \ll 44) \mid
+            \mathit{counter}{+}{+}$
+          \State to each receiver: the removals, and the closures of the
+            triangles at $p$
+        \EndIf
+      \EndFor
+      \State the id map rebuilt if points were made
+      \State \textbf{B}: \fn{apply\_changes} (tags 710, 720)
+      \State owners (S3)
+    \Until{the sum of $|C|$ over the processes is 0}
+    \State refresh
+    \State \Return the sum of the splits, or $-1$ on a fault
+  \end{algorithmic}
+\end{algorithm}
+
+On a curve a split's region is its edge alone: no two compete, every
+candidate wins. A refused split (a turned triangle, an edge not fitting its
+cells, a point off the box) is not tried again by the call, as on one
+process.
+
+\subsection{Moves: \fn{part\_moves}, \fn{part\_smooth}, \fn{part\_project}}
+\label{pr:sec:moves}
+
+\begin{algorithm}[H]
+  \caption{\fn{part\_moves (P, to, go, adjust)} on process $me$}
+  \begin{algorithmic}[1]
+    \State $C \gets$ owned points with \fn{go}; the owners fixed through
+      the rounds \Comment{once}
+    \Repeat
+      \State \textbf{A} (tag 730): each $v \in C$, its global id, to the
+        owners of its neighbours (not $me$)
+      \State $W \gets \{ v \in C$ : $\mathrm{key}(v) <
+        \mathrm{key}(u)$ for every candidate neighbour $u \}$
+      \ForAll{$v \in W$}
+        \State \fn{go[v]} $\gets 0$; receivers $\gets$ peers whose leaves
+          meet $v$'s leaf's box (its old leaf)
+        \State \fn{adjust (M, v, to[v])} \Comment{smoothing: the volume's
+          gradient plane, the turns again}
+        \State \fn{hm\_vertex\_move} \Comment{the box, the cells}
+        \State to each receiver: global id and the new position
+      \EndFor
+      \State \textbf{B} (tag 740): the new positions written where held
+      \State $C \gets C \setminus W$
+    \Until{the sum of $|C|$ (before) over the processes is 0}
+    \State owners (S3); refresh
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{Smoothing} (\fn{part\_smooth}): each owned point not kept gets its
+target from the positions as they are (\fn{smooth\_target}, the
+one-process Jacobi step and turn test), then the moves with
+\fn{smooth\_adjust}. \textbf{Projection} (\fn{part\_project}): each owned
+point not kept and not on a face of the box gets its closest point on the
+reference \fn{R} (built by each process from what it holds), then the moves
+with no adjustment.
+
+Why the old leaf's peers suffice: its new owner is among them (a move is
+within the margin: for smoothing, proposition ``a smoothed point stays
+within two ghost cells'' of \fn{hmesh.tex}: under (A1), $|y - x_v|_2 <
+\tfrac23 \lambda h_{\min}$ on a surface and $\lambda h_{\min}$ on a
+curve, as the centroid is within $\tfrac23$ of an edge and the tangent
+and volume projections only shorten the move; so the point stays in the
+owner's leaves or within one cell, inside the two ghost layers, of its old
+leaf, whose touching leaves are peers'; for the projection, proposition ``a
+projected point stays within two ghost cells'': the move is the distance to
+the reference, below one edge if the point or a neighbour lies on it, below
+the smoothing passes' total drift if the point was a vertex of it; within
+one cell after the test's three passes with $\lambda = \frac12$), and so
+are the owners of its neighbours, who move next
+to it (a neighbour is less than a stretched edge away, so its leaf touches
+this one, lemma ``span'' of \fn{hmesh.tex}). A first version also sent to
+the neighbours' owners by name: redundant, so a break of either route
+could not show; it went.
+
+\subsection{Flips: \fn{part\_flip\_valence}}
+\label{pr:sec:flips}
+
+\begin{algorithm}[H]
+  \caption{\fn{part\_flip\_valence (P, sweeps)} on process $me$}
+  \begin{algorithmic}[1]
+    \State owners (S3); each owned point's valence and kind counted here
+      (\fn{valences\_kinds}), sent with its global id (tag 760) to the
+      peers whose leaves meet its leaf's box
+    \For{round $= 0, \ldots, 4\,\mathit{sweeps} - 1$}
+      \State $C \gets$ edges $e = pq$ with $\varrho(e) = me$, two
+        triangles, no junction among $p, q, c, d$, whose flip lowers
+        $\sum (\mathrm{val} - \mathrm{target})^2$ by the valences and kinds
+        known, not refused \Comment{a scan of every held edge}
+      \State tag at each of $p, q, c, d$ $\gets$ the least key of the
+        candidates at it
+      \State \textbf{tags} (tag 750): each tagged point, global id and tag,
+        to the peers whose leaves meet its leaf's box; the least kept
+      \State $W \gets \{ e \in C$ : $e$ holds the tags of $p, q, c, d \}$
+      \ForAll{$e \in W$}
+        \State receivers $\gets$ owners of $p, q, c, d$
+        \State record the triangles on $e$ and $e$; \fn{flip\_core (M, e,
+          val, kind)}
+        \If{refused} mark $e$ refused (its key) \Else
+          \State to each receiver: the removals, the closures of the two
+            new triangles
+        \EndIf
+      \EndFor
+      \State \textbf{B}: \fn{apply\_changes}; owners (S3)
+      \State the owned points' valences counted again; those changed sent
+        (tag 760)
+      \State \textbf{if} the sum of $|C|$ over the processes is 0
+        \textbf{then} stop
+    \EndFor
+    \State refresh
+  \end{algorithmic}
+\end{algorithm}
+
+Two flips conflict if their quads share a point (each flip moves an edge
+from $p$, $q$ to $c$, $d$): then each flip of a round sees valences no other
+changes, lowers the sum, and the rounds end. The valences and kinds are the
+whole mesh's, from the owners (a ghost point's held edges are not all its
+edges). The kinds do not change in flips; the valences are sent again where
+they change.
+
+
+\subsection{Collapses: \fn{part\_collapse\_short}}
+\label{pr:sec:collapses}
+
+A collapse of $e = ab$ removes $b$ and everything at it, moves $a$ to the
+midpoint $\bar x$ and makes again on $a$ the triangles (a surface) or edges
+(a curve) that were at $b$, but those on $e$. The one-process tests
+(\fn{collapse\_allowed (M, e, a, b, }$\bar x$\fn{, lmax)}, \fn{hmesh-remesh.c},
+called by \fn{collapse\_core}) read more than the edge's star. All run on
+the mesh as it is, before anything changes; one failing refuses the
+collapse, and the mesh is left bit for bit.
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l X X@{}}
+  \toprule
+  & condition & why \\
+  \midrule
+  0 & (\fn{collapse\_core}) $m = 1$ or $2$; $e$ alive; $\bar x$ in the
+    domain's box (\fn{hm\_inside})
+    & the point must stay in the tree \\
+  1 & $a$ and $b$ are inner points (\fn{inside\_point}): a surface, three
+    edges or more, each with exactly two triangles; a curve, exactly two
+    edges
+    & no boundary (after a clip), junction or open star is collapsed onto
+    or away \\
+  \midrule
+  \multicolumn{3}{@{}l}{\emph{a surface ($m = 2$): $e$ in the triangles
+    $(a, b, c)$ and $(b, a, d)$}} \\
+  2 & $e$ has exactly two triangles, and $c \ne d$
+    & a manifold edge \\
+  3 & the \emph{link condition}: the neighbours common to $a$ and $b$ are
+    exactly $c$ and $d$ (two of them)
+    & a third, $u$, would leave the edge $(a, u)$ twice: a fold, a
+    non-manifold \\
+  4 & $c$ and $d$ have four edges or more each
+    & each loses one ($cb$ joins $ca$): three are left \\
+  5 & $|E(a)| + |E(b)| \ge 7$
+    & $a$ has $|E(a)| + |E(b)| - 4$ edges after ($e$ counted twice,
+    $cb$, $db$ joined): three at least \\
+  6 & no triangle turns: each triangle of $\St(a) \cup \St(b)$ but the two
+    on $e$, with $a$ and $b$ at $\bar x$, keeps its normal within
+    \fn{HM\_REMESH\_TURN} (a cosine, $0.5$: $60^\circ$) of before and is
+    not flat (\fn{turns}; one flat before is let be)
+    & no fold or inverted triangle \\
+  \midrule
+  \multicolumn{3}{@{}l}{\emph{a curve ($m = 1$): $u$ the other neighbour
+    of $b$, $w$ of $a$}} \\
+  7 & $u \ne w$; $u \ne a$; $u$ not a neighbour of $a$
+    & no closed curve of three edges (to two edges on the same points),
+    of two, nor an edge $(a, u)$ twice \\
+  \midrule
+  8 & each edge at $a$ after, $(\bar x, u)$ for every neighbour $u$ of
+    $a$ or $b$: $|\bar x - x_u| \le l_{\max}$ (when $l_{\max} > 0$), and
+    it fits its cells (\fn{fits}: \fn{hm\_edge\_fits} under
+    \fn{-DEULERIAN\_LAGRANGIAN}, else true)
+    & no edge the splits would split again; edges shorter than their
+    cells \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+Not tested here: the volume (\fn{hm\_remesh} keeping it moves $\bar x$
+after); the triangles' shape but their turning (angles, aspect); and
+conflicts with other collapses, the rounds' business (tags on $V(e)$,
+below): \fn{collapse\_allowed} says whether one collapse, alone, is valid.
+So the decider needs $\St(a)$, $\St(b)$ and the edges at $c$ and $d$, whole.
+It owns one of $a$, $b$ (the min rule), whose star it holds whole; the other
+end and $c$, $d$ may be ghosts here with stars held in part, or stale. Each
+round therefore \emph{fetches} them from their owners first.
+
+\begin{algorithm}[H]
+  \caption{\fn{part\_collapse\_short (P, lmin, lmax)} on process $me$}
+  \begin{algorithmic}[1]
+    \State owners (S3)
+    \For{round $= 0, 1, \ldots$}
+      \State $C_0 \gets$ edges $e$ with $\varrho(e) = me$, $|e| < l_{\min}$,
+        not refused at this length \Comment{a scan of every held edge}
+      \State \textbf{fetch} (tag 770): for $e \in C_0$, each of $a$, $b$
+        (and $c$, $d$) not owned here: its global id to its owner, once
+      \State \textbf{stars} (tag 780): each owner answers with the closures
+        of its tops at each point asked
+      \State at each fetched point: the tops here not owned here removed,
+        and (a surface) the edges not owned here left without a triangle;
+        the stars received inserted; owners (S3)
+      \State $C \gets \{ e \in C_0$ alive: $\bar x$ inside,
+        \fn{collapse\_allowed (M, e, a, b, }$\bar x$\fn{, lmax)}$\}$
+      \State $V(e) \gets$ the points of the tops at $a$ and $b$ (with $a$,
+        $b$): $N[a] \cup N[b]$
+      \State tag at each point of $V(e)$ $\gets$ the least key of the
+        candidates at it
+      \State \textbf{tags} (tag 790): each tagged point, global id and tag,
+        to the peers whose leaves meet its leaf's box; the least kept
+      \State $W \gets \{ e \in C$ : $e$ holds the tags of all of $V(e)\}$
+      \ForAll{$e \in W$}
+        \State receivers $\gets$ owners of $V(e)$'s points and of $\bar x$
+        \State record the tops at $b$ (removals), the edges at $b$, $b$
+        \State $s \gets$ \fn{collapse\_core (M, e, NULL, lmax)}; $a$'s global
+          id put back
+        \If{$s$ = \fn{HM\_NONE}} $e$ refused at its length \Else
+          \State to each receiver: the removals, $a$'s star reset, the
+            closures of the tops at $a$ (moved)
+        \EndIf
+      \EndFor
+      \State \textbf{B}: \fn{apply\_changes}; owners (S3)
+      \State \textbf{if} the sum of $|C|$ over the processes is 0
+        \textbf{then} stop
+    \EndFor
+    \State refresh
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{The conflict} is at distance two (section~\ref{sec:batch}): two
+collapses conflict if their regions $V(e)$ and $V(f)$ share a point. With
+disjoint regions each one's tests and result read nothing the other
+changes: a triangle or edge that $e$'s collapse changes has $a$ or $b$
+(of $e$) as a point; were it in $f$'s star, or an edge at $f$'s $c$ or $d$,
+or were the moved $a$ a neighbour of $f$'s ends, a point of $e$ would be in
+$V(f)$.
+
+\textbf{The key}: \fn{edge\_key (M, e, lmin, -1)}: the length class
+$\lfloor 2 \log_2 (|e| / l_{\min}) \rfloor$, the shorter first, then the
+hash of the two positions; ties by the positions (\fn{key\_cmp}). The
+least candidate of all wins its round, so the rounds end: at most one a
+point.
+
+\textbf{Refused}: a winner refused by \fn{collapse\_core} (its tests
+passed on the same region: not expected) is recorded with its length and
+not tried again by the call; a candidate failing the tests is not a
+candidate this round and is tested again in the next (its region may
+change).
+
+\textbf{The global id.} \fn{collapse\_core} makes $a$'s fields between $a$'s
+and $b$'s (\fn{point\_fields\_between}); the partition's global id is a
+point field (not real: the nearer end's), so $a$ could take $b$'s id: the
+rounds put $a$'s back (a bug the test found: on three processes the
+receivers' entries named a dead point).
+
+\textbf{The moved point's star, reset.} With each collapse the removals
+carry a record of level $-1$ and $a$'s global id: each receiver drops the
+tops at $a$ it holds, and the edges at $a$ left without one, before the
+entries put $a$'s star back as it is. Why: the move can make a receiver
+$a$'s new owner (the midpoint's owner), and that process may hold an old
+copy of $a$'s star, with triangles changed by earlier collapses it was not
+told of (it owned none of their points then: stale ghosts). Without the
+reset it owned a star with a dead point in it, and handed it out when
+asked (found by the benchmark on 4 and 8 processes, then by the test's
+second, heavier collapse call on 3). Only the collapses move a point while
+the connections change: the splits make new points, the flips move none,
+the moves change no connection.
+
+\textbf{The fetch}, why: the owners hold their points' stars whole and
+current (every change at a point goes to its owner); a ghost copy here
+may miss triangles (held is not whole) or hold stale ones from earlier
+rounds. The copies of what is not owned here at the fetched points are
+dropped before the owners' stars go in, so no stale triangle is left at
+them (the ones owned here are current).
+
+% ======================================================================
+\section{The messages}
+\label{pr:sec:messages}
+
+\begin{center}
+\footnotesize
+\begin{tabular}{@{}l l p{0.14\linewidth} p{0.27\linewidth} p{0.25\linewidth}@{}}
+  \toprule
+  tag & call & from & to & contents, a record \\
+  \midrule
+  700/701 & splits A & the edge's owner & owners of its triangles' points &
+    int $k = 1$, 2 global ids: 20 B \\
+  710/711 & B removals & the decider & owners of the region's points (and of
+    a split's new point) & int $k$, $k + 1$ global ids: 20 or 28 B \\
+  720/721 & B entries & the same & the same & closures of the new tops
+    (section~\ref{pr:sec:entries}) \\
+  730/731 & moves A & the point's owner & owners of its neighbours & a
+    global id: 8 B \\
+  740/741 & moves B & the mover & peers touching its old leaf & global id,
+    $D$ doubles: $8 + 8D$ B \\
+  750/751 & flip tags & the tag's holder & peers touching the point's leaf &
+    global id, \fn{EdgeKey}: 64 B \\
+  760/761 & valences & the point's owner & peers touching its leaf & global
+    id, valence, kind: 13 B \\
+  770/771 & collapse fetch & the edge's owner & owners of $a$, $b$, $c$, $d$
+    & a global id: 8 B \\
+  780/781 & collapse stars & the point's owner & who asked & closures of
+    its tops \\
+  790/791 & collapse tags & the tag's holder & peers touching the point's leaf
+    & global id, \fn{EdgeKey}: 64 B \\
+  300/301 & refresh & each owner & peers that must hold & entries \\
+  --- & sums & all & all & \fn{MPI\_Allreduce} of a \fn{long} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+An entry of a triangle in 3D with no user field is $4 + 24 + 0 + 0 = 28$
+bytes, of an edge $4 + 16 + 4 = 24$, of a point $4 + 8 + 24 + 4 = 40$,
+plus the user fields; a closure of a triangle is the triangle, its three
+edges and three points: 220 bytes and the fields.
+
+\textbf{Blocking waits a round} (each exchange two, each sum one):
+
+\begin{center}
+\begin{tabular}{@{}l c c c c@{}}
+  \toprule
+  & exchanges & waits & sums & total waits \\
+  \midrule
+  splits & A, removals, entries & 6 & 1 & 7 \\
+  moves & A, positions & 4 & 1 & 5 \\
+  flips & tags, removals, entries, valences & 8 & 1 & 9 \\
+  collapses & fetch, stars, tags, removals, entries & 10 & 1 & 11 \\
+  \midrule
+  each call, besides & refresh (and flips' first valences) & 2 (4) & 2 & 4
+    (6) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+% ======================================================================
+\section{The work of a round}
+\label{pr:sec:work}
+
+$n_k$: held $k$-simplices; $|C|$: candidates; $|W|$: winners; $n_p$:
+peers; $L$: the tree's depth.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l p{0.72\linewidth}@{}}
+  \toprule
+  splits & a scan of every held edge ($n_1$); $|C|$ announcements; the
+    winner test, $O(|C|)$ (the edges of $\le 2$ triangles); each winner a
+    split and its closures; the id map rebuilt ($n_0$) if points were made;
+    owners ($n_0 + n_1 + n_2$) \\
+  moves & announcements and the winner test over the candidates left
+    (the list kept, the marks cleared one by one); each winner a leaf
+    search (\fn{hm\_tree\_locate}) and $n_p$ box walks ($O(L\,2^D)$ each);
+    the adjustment ($O(\text{valence})$) \\
+  flips & a scan of every held edge ($n_1$, with \fn{triangles\_on});
+    a scan of every held point for tags ($n_0$, $n_p$ box walks a tagged
+    point); \fn{valences\_kinds} ($n_1$); owners ($n_0 + n_1 + n_2$) \\
+  collapses & a scan of every held edge ($n_1$); up to four fetched stars a
+    candidate, inserted; owners twice ($n_0 + n_1 + n_2$ each); each
+    candidate \fn{collapse\_allowed} ($O$ of its stars) and $V(e)$ three
+    times; a scan of every held point for tags ($n_p$ box walks a tagged
+    point) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The splits, flips and collapses scan the whole held mesh each round although few
+candidates remain in the later rounds: their work is $O(\text{rounds}
+\times n)$, not $O(\text{changes})$. The moves keep their candidate list.
+
+% ======================================================================
+\section{Why it is right, and the same on any number of processes}
+\label{pr:sec:why}
+
+\begin{enumerate}
+  \item \emph{The decider's region is up to date.} A split or flip of $e$
+    is decided by $\varrho(e)$, who owns a point $u$ of $e$ and so holds
+    $\St(u)$ whole (proposition ``stars''). Every change to a triangle at
+    $u$, in any round, is sent to the owners of that triangle's points, $u$'s
+    owner among them; every new triangle at $u$ too. So the decider's
+    $\St(e)$ is the current one, and stale ghosts are never in it.
+  \item \emph{Every competitor is seen.} Splits: a competitor $f$ shares a
+    triangle with $e$; its decider owns a point of that triangle and
+    announces $f$ to the owners of the points of $f$'s triangles, among
+    them the owner of $e$'s point in it. Moves: the candidates go to the
+    owners of their neighbours. Flips: the tags at $c$ go to every peer
+    touching $c$'s leaf, among them the owner of $p$ (a neighbour of $c$).
+    Collapses: a competitor $f$ tags every point $u$ of $V(f)$; the tag goes
+    to every peer touching $u$'s leaf, and $e$'s decider holds $u$ (in a
+    star it owns or fetched), so its leaves are within two ghost cells of
+    $u$ (proposition ``stars'').
+  \item \emph{Winners commute.} Splits: no shared triangle; moves: no two
+    neighbours, each move reading only its star; flips: no shared point;
+    collapses: no shared point of their regions $N[a] \cup N[b]$
+    (section~\ref{pr:sec:collapses}).
+  \item \emph{The same decisions everywhere.} Candidates by owners, keys
+    from positions (exact copies), competitors all seen, and each winner
+    made by the one-process code on an up-to-date region: the winners and
+    their results do not depend on the partition. Sums over triangles in a
+    canonical order; closest-point ties by position.
+  \item \emph{Every owner applies.} A triangle on $e$ may be owned by a
+    lower rank than $e$ ($\varrho(t) \le \varrho(e)$); split by $e$'s owner
+    alone, its owner would send it back at the refresh. So the changes go
+    to every owner of a point of the region; new points' owners too.
+  \item \emph{The ghosts at the end.} The refresh sends from the owners
+    what each peer must hold and drops the rest: stale ghosts never owned
+    (an owner of a point of a changed triangle is told), so dropped.
+\end{enumerate}
+
+% ======================================================================
+\section{Rounds, measured}
+\label{pr:sec:measured}
+
+\textbf{Rounds} (\fn{test\_part\_remesh.c}; the same rounds, candidates and
+winners on 1 and 3 processes; the counts include the last, empty round):
+
+\begin{center}
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{2D curve, 8878 edges} & \multicolumn{2}{c}{3D
+    sphere, 380 thousand triangles} \\
+  call & rounds & 90\,\% by & rounds & 90\,\% by \\
+  \midrule
+  \fn{hm\_split\_long}, to $0.6$ of the mean length & 4 & 2 & 15 & 7 \\
+  \fn{hm\_split\_long}, again (few) & 2 & 1 & 5 & 1 \\
+  \fn{hm\_smooth}, each of three passes & 8--9 & 3 & 18--19 & 9 \\
+  \fn{hm\_project} & 8 & 3 & 18 & 9 \\
+  \fn{hm\_flip\_valence (M, 10)} & -- & -- & 22 & 10 \\
+  \fn{hm\_collapse\_short}, below $0.8\,L$ & 5 & -- & 24 & -- \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Winners a round, 3D:
+\begin{itemize}
+  \item splits: 9570, 13493, 20797, 27517, 29279, 23547, 14438, 7248, \ldots
+    (a split makes edges to the opposite corners, some still long: the
+    candidates grow before they fall); 150544 in all;
+  \item smoothing: 28825 of 189795 candidates in the first round (15\,\%:
+    about one point in valence $+ 1$, Luby's rate), 23908, 23089, \ldots;
+  \item flips: 18145 of 192863 candidates in the first (9\,\%: four points
+    a quad to keep clear), 16605, 15814, \ldots; 138040 in all, the sum of
+    $(\mathrm{val} - 6)^2$ from 663740 to 71482;
+  \item collapses: 15257 in 3D (439 in 2D), 118657 edges left below
+    $0.8\,L$ (refused by the tests: the link, a turn, $\frac43 L$).
+\end{itemize}
+On a curve the splits never compete and the rounds count the halvings of
+the longest edge; a third of the points win a smoothing round (two
+neighbours each).
+
+\textbf{Time}: about 30 to 40 s a 3D run of the test under ASan and UBSan
+(the forked MPI stand-in, one machine): not a measure of the rounds' cost.
+
+% ======================================================================
+\section{Tests of the partitioned rounds}
+\label{pr:sec:tests}
+
+\fn{tests/test\_part\_remesh.c}, built with \fn{-DEULERIAN\_LAGRANGIAN
+-D\_MPI} and libb-amr's forked MPI stand-in, run on 1 to 4 processes in 2D
+(a circle: a curve) and 3D (a sphere: a surface), ASan and UBSan, warnings
+failing:
+\begin{enumerate}
+  \item the interface from a function on the whole tree (2D: depth 4; 3D:
+    depth 2, radius $0.15$, as a tree of one level is one family of leaves,
+    which the partition never cuts); a field linear in position on the
+    points;
+  \item (3D, before the partition) two references of the same triangles in
+    opposite orders, queried just off every shared edge: the same bits;
+  \item partitioned, distributed; the cut checked to be real (two
+    processes or more own top simplices, some straddle it);
+  \item the refusals: \fn{hm\_remesh}, one process's split;
+  \item splits to $0.6$ of the mean edge length; a step of
+    \fn{hm\_part\_advect}; splits again; three passes of smoothing (points
+    must change hands: 318 in 3D on 3 processes); the projection onto the
+    mesh as before the smoothing; the flips (3D); the collapses of the
+    edges shorter than $0.8\,L$ with $l_{\max} = \frac43 L$ ($L$ the mean
+    length); collapses again, heavier, below $L$ with $l_{\max} = 2L$
+    (94056 in 3D: many points move into another process's leaves).
+\end{enumerate}
+After each: the same count on every process; \fn{hm\_check}; (splits) every
+owned edge within $l_{\max}$, the linear field exact at the new midpoints;
+(smoothing) the enclosed volume (an area in 2D) to $10^{-12}$; (flips) the
+sum of $(\mathrm{val} - 6)^2$ down; (collapses) no more edges above
+$\frac43 L$ than before; the whole mesh gathered (every point's
+position, every top as its points' positions, sorted) bit for bit that of
+one process (\fn{HM\_REF}: one process writes it, the others compare); the
+held sets by brute force from the gathered mesh and the gathered leaf boxes
+(each point's owner by the box holding it, each simplex's by the min rule,
+held if owned or its grown box meets a leaf here, closed under faces),
+compared level by level as sets, with the owners and the coface counts.
+
+\textbf{Deliberate bugs}, one line each, in a copy (checks failed on 1 and 3
+processes; ``crash'': a sanitizer or the stand-in stopped):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l l l l@{}}
+  \toprule
+  & bug & 2D & 3D \\
+  \midrule
+  splits & A never sent & 0 / 0 (a curve: no competition) & 0 / 69348 \\
+   & B not to the new point's owner & 0 / 0 & 0 / 0 (never arises) \\
+   & key from global ids & 0 / 1 & 0 / 6 \\
+   & no closing refresh & 0 / 121 & 582086 / crash \\
+   & removals skipped & 0 / 16 & 0 / 2898 \\
+   & stale ghosts kept & 0 / 0 & 0 / 14 \\
+   & owners not again & 0 / crash & 0 / crash \\
+  \midrule
+  moves & not to the old leaf's peers & 0 / crash & 0 / crash \\
+   & neighbours together & 0 / 3 & 0 / 7 \\
+   & smoothing sums not canonical & 0 / 0 (a curve) & 0 / 4 \\
+   & closest: ties not broken & 0 / 0 & 0 / 0 (never decides) \\
+   & no gradient plane & 1 / 3 & 1 / 5 \\
+   & no refresh after & 0 / 15 & 0 / 5326 \\
+  \midrule
+  flips & tags not exchanged & -- & 0 / crash \\
+   & valences not again & -- & 1 / 3 \\
+   & $c$ and $d$'s tags not read & -- & 0 / 0 (see below) \\
+   & first valences not shared & -- & 0 / 5 \\
+   & the local valences changed & -- & 0 / 2 \\
+  \midrule
+  collapses & stars not fetched & 0 / 0 & 0 / 3544 \\
+   & stale copies kept at fetched points & 0 / 0 & 0 / 1 \\
+   & tags not exchanged & 0 / crash & 0 / crash \\
+   & only the ends' tags read & 0 / 0 & 0 / 4 \\
+   & not to the midpoint's owner & 0 / 0 & 0 / 0 (never arises) \\
+   & $a$'s global id not kept & 0 / 0 & 0 / crash \\
+   & a removed point's star kept & 0 / 0 & 0 / 3 \\
+   & key without the hash & 0 / 0 & 0 / 0 (not a fault) \\
+  & the moved point's star not reset & -- & 0 / fails (``went wrong'') \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Not caught, and why: a split's update to a new point's owner who owns none
+of the region's points does not arise in the test; the closest-point tie
+rule decides nothing on these meshes; reading only $p$ and $q$'s tags makes
+flips sharing $c$ or $d$ win together, which changes the result the same way
+on any number of processes and overlaps no triangle: it guards the argument
+that each flip lowers the sum (and so that the rounds end), not the
+agreement, and only a test of that argument could see it. For the
+collapses: the midpoint's owner is always among the region's owners here
+(the midpoint lies between $a$ and $b$); a key without the hash still
+orders by the class, then the positions, a total order the same everywhere
+(the hash only spreads the winners). On a curve the collapses rarely meet
+across the cut, so the 2D column sees little; the 3D one is the test.
+
+% ======================================================================
+\section{Weak scaling, measured}
+\label{pr:sec:weak}
+
+\textbf{The run} (\fn{tests/bench\_part\_remesh.c}, \fn{.sh}, \fn{.py}).
+The same number of triangles a process on 1, 2, 4 and 8 processes. Not
+timed: a sphere of radius $0.3$ made on a tree of depth 3 refined near it
+(456 leaves), made even by the one-process \fn{hm\_remesh} to $2L_1$ on
+every process alike; the tree partitioned by weight (a leaf's: 1 and the
+mesh points in it, so the mesh is balanced, not the cells), the mesh
+distributed and split to $L = L_1 / \sqrt{npe}$, $L_1 = 0.0051$. Then
+timed, each call after a barrier, the slowest process's time: a step
+(\fn{hm\_part\_advect}), and one remeshing iteration's calls to $L' = 0.6L$
+in \fn{hm\_remesh}'s order: splits above $\frac43 L'$, collapses below
+$\frac45 L'$ (up to $\frac43 L'$), one sweep of flips, one smoothing pass,
+the projection. The MPI calls are intercepted (PMPI): the time in them
+(waits for the slowest peer included), the bytes sent, the
+\fn{MPI\_Allreduce} calls (one a round, two or three more a call).
+\emph{Machine}: a laptop, Intel i9-11950H, 8 cores (16 threads), 14 GB;
+Open MPI 4.1.6, \fn{--bind-to core}, one process a core; \fn{-O2}, no
+sanitizers. The median of three runs (their spread: 0 to 2\,\% mostly, up
+to 38\,\% for the shortest calls).
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+  \toprule
+  & & & & & \multicolumn{2}{c}{a call made} & & & \\
+  call & npe & time (s) & $E$ & made/npe ($10^3$) & $\mu$s & $E_{op}$ &
+    MPI (\%) & sums & MB sent \\
+  \midrule
+  \fn{hm\_part\_advect} & 1 & 0.91 & 1.00 & -- & -- & -- & 0 & 3 & 0 \\
+   & 2 & 0.95 & 0.95 & -- & -- & -- & 3 & 3 & 32 \\
+   & 4 & 1.52 & 0.60 & -- & -- & -- & 9 & 3 & 95 \\
+   & 8 & 2.03 & 0.45 & -- & -- & -- & 11 & 3 & 206 \\
+  \midrule
+  \fn{hm\_split\_long} & 1 & 0.66 & 1.00 & 71 & 9.3 & 1.00 & 0 & 8 & 0 \\
+   & 2 & 1.32 & 0.50 & 102 & 12.9 & 0.72 & 2 & 10 & 2 \\
+   & 4 & 1.64 & 0.41 & 74 & 22.1 & 0.42 & 7 & 8 & 8 \\
+   & 8 & 3.35 & 0.20 & 96 & 35.0 & 0.27 & 15 & 11 & 23 \\
+  \midrule
+  \fn{hm\_collapse\_short} & 1 & 11.87 & 1.00 & 86 & 138.0 & 1.00 & 0 & 28 & 0 \\
+   & 2 & 17.76 & 0.67 & 78 & 227.1 & 0.61 & 1 & 35 & 185 \\
+   & 4 & 17.64 & 0.67 & 83 & 213.5 & 0.65 & 10 & 32 & 808 \\
+   & 8 & 27.61 & 0.43 & 73 & 375.8 & 0.37 & 16 & 37 & 2594 \\
+  \midrule
+  \fn{hm\_flip\_valence} & 1 & 0.34 & 1.00 & 29 & 11.9 & 1.00 & 0 & 6 & 0 \\
+   & 2 & 0.94 & 0.37 & 47 & 19.9 & 0.60 & 5 & 6 & 31 \\
+   & 4 & 1.40 & 0.25 & 32 & 43.5 & 0.27 & 9 & 6 & 98 \\
+   & 8 & 3.19 & 0.11 & 46 & 69.9 & 0.17 & 14 & 6 & 538 \\
+  \midrule
+  \fn{hm\_smooth} & 1 & 0.79 & 1.00 & 152 & 5.2 & 1.00 & 0 & 21 & 0 \\
+   & 2 & 1.16 & 0.68 & 158 & 7.3 & 0.71 & 2 & 22 & 5 \\
+   & 4 & 1.57 & 0.51 & 153 & 10.2 & 0.51 & 9 & 21 & 25 \\
+   & 8 & 2.92 & 0.27 & 157 & 18.6 & 0.28 & 19 & 22 & 91 \\
+  \midrule
+  \fn{hm\_project} & 1 & 0.46 & 1.00 & 152 & 3.0 & 1.00 & 0 & 20 & 0 \\
+   & 2 & 0.80 & 0.58 & 157 & 5.1 & 0.60 & 3 & 20 & 5 \\
+   & 4 & 1.33 & 0.35 & 150 & 8.8 & 0.34 & 12 & 21 & 25 \\
+   & 8 & 2.11 & 0.22 & 148 & 14.2 & 0.21 & 13 & 22 & 86 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent $E = T(1)/T(npe)$, the weak-scaling efficiency (1 is ideal);
+$\mu$s: the time over the operations made a process (\fn{made}$/npe$); $E_{op}$
+the same ratio on that time, fairer as the operations made a process are
+not quite the same on every $npe$ (the mesh's edges do not split alike at
+each $L$). The triangles: 333, 537, 1295, 2166 thousand after the setup
+(333, 269, 324, 271 thousand a process).
+
+\textbf{The load.} In a weak-scaling run the total work grows as $npe$:
+the work a process stays the same. The triangles after the setup and the
+operations each call made, summed over the processes, against $npe$
+(thousands; the dashed line, $npe$ times the one-process load):
+
+\begin{center}
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.62\linewidth, height=0.42\linewidth,
+    xlabel={processes $npe$}, ylabel={total load ($10^3$)},
+    xtick={1,2,4,8}, xticklabels={1,2,4,8}, xmin=0.9, xmax=9,
+    ymin=20, ymax=3000,
+    legend pos=outer north east, legend style={font=\footnotesize},
+    grid=major, grid style={gray!20}]
+  \addplot[color=black!60, mark=*, thick] coordinates {(1,333) (2,537) (4,1295) (8,2166)};
+  \addlegendentry{triangles}
+  \addplot[color=blue, mark=square*, thick] coordinates {(1,71) (2,204) (4,296) (8,768)};
+  \addlegendentry{splits}
+  \addplot[color=red, mark=triangle*, thick] coordinates {(1,86) (2,156) (4,332) (8,584)};
+  \addlegendentry{collapses}
+  \addplot[color=orange, mark=diamond*, thick] coordinates {(1,29) (2,94) (4,128) (8,368)};
+  \addlegendentry{flips}
+  \addplot[color=teal, mark=pentagon*, thick] coordinates {(1,152) (2,316) (4,612) (8,1256)};
+  \addlegendentry{smoothed}
+  \addplot[color=violet, mark=o, thick] coordinates {(1,152) (2,314) (4,600) (8,1184)};
+  \addlegendentry{projected}
+  \addplot[black, dashed, domain=1:8, samples=2] {333 * x};
+  \addplot[black, dashed, domain=1:8, samples=2] {152 * x};
+  \addplot[black, dashed, domain=1:8, samples=2] {29 * x};
+\end{loglogaxis}
+\end{tikzpicture}
+\end{center}
+\noindent Slope 1 is ideal. The triangles and the points moved follow it
+(a process: 269 to 333 thousand triangles, 148 to 158 thousand points);
+the splits and flips wander by up to a factor 1.6 a process (71 to 102,
+29 to 47 thousand), as the edges of the mesh do not split alike at each
+$L$. That is why the time is also given per operation made
+($T_{op}$, $E_{op}$).
+
+\begin{center}
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.62\linewidth, height=0.42\linewidth,
+    xlabel={processes $npe$}, ylabel={$T_{op}(npe)\,/\,T_{op}(1)$},
+    xtick={1,2,4,8}, xticklabels={1,2,4,8}, ytick={1,2,4,8},
+    yticklabels={1,2,4,8}, ymin=0.8, ymax=8, xmin=0.9, xmax=9,
+    legend pos=outer north east, legend style={font=\footnotesize},
+    grid=major, grid style={gray!20}]
+  \addplot[color=black!60, mark=*, thick] coordinates {(1,1.000) (2,1.050) (4,1.677) (8,2.244)};
+  \addlegendentry{advect}
+  \addplot[color=blue, mark=square*, thick] coordinates {(1,1.000) (2,1.387) (4,2.368) (8,3.753)};
+  \addlegendentry{split}
+  \addplot[color=red, mark=triangle*, thick] coordinates {(1,1.000) (2,1.645) (4,1.547) (8,2.723)};
+  \addlegendentry{collapse}
+  \addplot[color=orange, mark=diamond*, thick] coordinates {(1,1.000) (2,1.668) (4,3.641) (8,5.853)};
+  \addlegendentry{flip}
+  \addplot[color=teal, mark=pentagon*, thick] coordinates {(1,1.000) (2,1.403) (4,1.958) (8,3.551)};
+  \addlegendentry{smooth}
+  \addplot[color=violet, mark=o, thick] coordinates {(1,1.000) (2,1.678) (4,2.905) (8,4.688)};
+  \addlegendentry{project}
+  \addplot[black, dashed, very thick, domain=1:8, samples=2] {1};
+  \addlegendentry{ideal}
+\end{loglogaxis}
+\end{tikzpicture}
+\end{center}
+\noindent The time per operation made a process, relative to one process
+(for the step: its time); flat is ideal.
+
+\textbf{What it is not.}
+\begin{itemize}
+  \item \emph{Not the messages}: the time inside MPI is 11 to 19\,\% on 8
+    processes, the waits for the slowest peer included.
+  \item \emph{Not the ghosts}: the triangles held over those owned, summed
+    over the processes: 1.016, 1.034, 1.054 on 2, 4, 8.
+  \item \emph{Not the balance, mostly}: the most owned triangles over the
+    mean, 1.004, 1.088, 1.174 (a family of leaves is never cut: 456 leaves
+    for 8 processes); at most 17\,\%.
+  \item \emph{Not the machine}: 8 independent one-process runs at once,
+    each on its core, took within 6\,\% of one alone (a quarter-size
+    problem: 8 full copies do not fit in memory; 2 full copies took the
+    one-process times to 2\,\%).
+\end{itemize}
+So the processes \emph{compute} more on more processes, for the same mesh
+a process.
+
+\textbf{Profile} (\fn{gprof}, \fn{-pg -fno-inline}: the times inflated;
+rank 0; seconds with the callees, the setup's included where it calls them):
+
+\begin{center}
+\footnotesize
+\begin{tabular}{@{}l r r l@{}}
+  \toprule
+  function & 1 process & 8 processes & \\
+  \midrule
+  \fn{part\_collapse\_short} & 13.6 & 25.6 & \\
+  \quad \fn{collapse\_allowed} & 10.3 & 16.7 & calls 4.28 M, 7.88 M \\
+  \fn{refresh} (7 calls) & 0.74 & 7.86 & the box tests below \\
+  \fn{box\_meets\_rank} & 0 & 9.60 & 85.8 M calls: refresh 57.7 M,
+    \fn{touching} 24.4 M \\
+  \fn{touching} (tags: flips, collapses) & 0.02 & 2.93 & \\
+  \fn{part\_split\_long} & 2.18 & 5.34 & \\
+  \fn{part\_moves} (smooth, project) & 1.04 & 3.51 & \\
+  \fn{part\_flip\_valence} & 0.38 & 2.50 & \\
+  \fn{set\_owners} (S3) & 1.43 & 2.27 & 93, 120 calls \\
+  \fn{insert\_entries} & 0.00 & 0.86 & \\
+  \fn{hm\_part\_advect} & 0.96 & 1.90 & \\
+  \midrule
+  not timed: \fn{hm\_remesh}, \fn{hm\_tree\_from\_function} & 6.7, 3.3 &
+    7.3, 3.7 & the same work \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Where the time goes.}
+\begin{enumerate}
+  \item \emph{The box tests} (\fn{box\_meets\_rank}: does a box meet a
+    peer's leaves, a walk of the tree from the root): the refresh asks it
+    for every held simplex and every peer (section~\ref{pr:sec:refresh}), and
+    the tags and valences (\fn{touching}) for every tagged point and every
+    peer. Their count grows with the peers ($n_p$ = 0, 1, 3, 7 here), for
+    the same mesh: 0 on one process, 9.6 s on 8, a fifth of the run. A
+    simplex well inside the owned region meets no peer; a test of its
+    leaf's distance to the cut first, or the boxes of the peers' leaves
+    near it kept, would answer most of them without a walk.
+  \item \emph{Collapses tested again}: a candidate failing the tests is
+    tested again in every round (section~\ref{pr:sec:collapses}); on 8
+    processes the calls to \fn{collapse\_allowed} are 1.8 times as many
+    for 0.86 times the collapses (more rounds, 37 against 28, and the
+    fetched stars making more candidates testable near the cut).
+  \item \emph{The whole held mesh each round}: owners (S3) twice a round
+    in the collapses, the scans for candidates; their share is the same on
+    any $npe$ but they make the collapses $O(\text{rounds} \times n)$: 138
+    $\mu$s a collapse on one process, against 6 to 15 $\mu$s for the
+    one-process loop without a partition (\fn{README}, remeshing).
+  \item \emph{Messages}: 2.6 GB sent by the collapses on 8 processes, most
+    of it the fetched stars (each candidate's, each round); 11 to 19\,\%
+    of the time in MPI.
+\end{enumerate}
+
+\textbf{Can it scale, if costs are $O(n \log n)$?} Yes, up to a
+factor $\log npe$. Weak scaling keeps the load a process, $n$, fixed; the
+whole mesh is $N = npe \cdot n$.
+\begin{itemize}
+  \item \emph{Local work does not grow.} A process sorting its own $n$
+    items pays $n \log n$ on one process and on ten thousand alike: a
+    local cost, even above linear, cancels in $T(npe)/T(1)$.
+  \item \emph{Global work adds a logarithm.} If the whole work is
+    $O(N \log N)$, shared evenly, a process pays $n \log (npe\, n) = n
+    \log n + n \log npe$, so the best ratio is
+    \[
+      \frac{T(npe)}{T(1)} = 1 + \frac{\log npe}{\log n},
+    \]
+    for $n = 3 \cdot 10^5$: 1.16 on 8 processes, 1.33 on 64, 1.55 on
+    1024, 1.91 on $10^5$. The reference is then this curve, not a flat
+    line: it grows without bound, but slowly (as for parallel sorts, FFTs,
+    multigrid).
+  \item \emph{The sorts here are not $n \log n$.} \fn{hm\_sort\_keys}
+    (radix: a fixed number of passes, 64-bit keys, 11 bits a pass), its
+    insertion path on nearly sorted keys, the counting sort of
+    \fn{orders\_by\_ranks}: $O(n)$. The gid map: a hash, $O(1)$ a lookup.
+    The \fn{qsort}s are of small local sets; the heap, $O(n \log n)$, is
+    the one-process loop's only, not the rounds'.
+  \item \emph{What does depend on $npe$}: a point's owner, a binary search
+    in the partition table ($O(\log npe)$); the sums, one
+    \fn{MPI\_Allreduce} a round and a few a call ($O(\log npe)$ latency);
+    the rounds, as long as the longest chain of candidates in conflict
+    (which may grow slowly with $N$, as rounds of independent sets do);
+    and the partition table gathered on every process, $O(npe)$ in memory
+    and time: the one term linear in $npe$, to be removed.
+\end{itemize}
+The measured slowdown is not this logarithm: 2.2 to 5.9 on 8 processes,
+where $1 + \log npe / \log n$ allows 1.16. It is the costs above, which
+grow with the peers, the rounds and the held mesh, not with $N$, and can
+be cut without changing an algorithm's order: a test of a simplex's
+distance to the cut before the box walk, candidates that failed not tested
+again, scans near the cut only, fewer and merged exchanges.
+
+One more caution on the baseline: one process has no peer, and up to 8 a
+piece has few. The peers of a piece level off (about 26 in 3D for compact
+pieces), and with them the costs that grow with the peers; the
+$\log npe$ terms keep growing, slowly. A fairer study goes to tens or
+hundreds of processes and compares with $T(8)$ or $T(27)$ as well as with
+$T(1)$.
+
+% ======================================================================
+\section{Strong scaling, measured}
+\label{pr:sec:strong}
+
+\textbf{The run.} The weak run's mesh on 4 processes, fixed, on 1, 2, 4
+and 8 processes: \fn{STRONG=4 CONTROL=0 sh tests/bench\_part\_remesh.sh}
+(\fn{STRONG=$k$} sets $L = L_1/\sqrt{k}$ on every $npe$), the setup and the
+calls as in section~\ref{pr:sec:weak}: 1\,295\,352 triangles after the
+setup on every $npe$. Five runs a $npe$, the median; their spread at most
+5\,\%. Then \fn{python3 tests/bench\_part\_remesh.py} \emph{dir}
+\fn{strong}.
+
+\textbf{The same mesh on every $npe$.} Every call made the same
+operations on 1, 2, 4 and 8 processes (296\,676 splits, 330\,586
+collapses, 128\,662 flips, 613\,453 points smoothed, 601\,239 projected),
+and \fn{hm\_check} passed: the rounds decide as one process does
+(section~\ref{pr:sec:weak}'s ``made'' varied with $L$; here $L$ is fixed).
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r@{}}
+  \toprule
+  call & npe & time (s) & $S$ & $E$ & MPI (\%) & MB sent & imbalance \\
+  \midrule
+  \fn{hm\_part\_advect} & 1 & 1.84 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 1.36 & 1.35 & 0.68 & 2 & 38 & 1.003 \\
+   & 4 & 1.05 & 1.76 & 0.44 & 7 & 95 & 1.089 \\
+   & 8 & 0.94 & 1.96 & 0.24 & 13 & 175 & 1.176 \\
+  \midrule
+  \fn{hm\_split\_long} & 1 & 1.76 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 1.44 & 1.22 & 0.61 & 2 & 3 & 1.001 \\
+   & 4 & 1.13 & 1.56 & 0.39 & 6 & 8 & 1.085 \\
+   & 8 & 1.02 & 1.73 & 0.22 & 10 & 12 & 1.168 \\
+  \midrule
+  \fn{hm\_collapse\_short} & 1 & 31.54 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 17.32 & 1.82 & 0.91 & 1 & 329 & 1.002 \\
+   & 4 & 10.97 & 2.87 & 0.72 & 8 & 808 & 1.088 \\
+   & 8 & 7.71 & 4.09 & 0.51 & 13 & 1429 & 1.174 \\
+  \midrule
+  \fn{hm\_flip\_valence} & 1 & 0.99 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 1.06 & 0.93 & 0.47 & 4 & 39 & 1.002 \\
+   & 4 & 0.94 & 1.05 & 0.26 & 7 & 98 & 1.089 \\
+   & 8 & 0.98 & 1.00 & 0.13 & 12 & 177 & 1.174 \\
+  \midrule
+  \fn{hm\_smooth} & 1 & 1.96 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 1.40 & 1.40 & 0.70 & 2 & 10 & 1.002 \\
+   & 4 & 1.05 & 1.87 & 0.47 & 7 & 25 & 1.088 \\
+   & 8 & 0.91 & 2.17 & 0.27 & 11 & 45 & 1.174 \\
+  \midrule
+  \fn{hm\_project} & 1 & 1.13 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 0.97 & 1.17 & 0.58 & 2 & 10 & 1.002 \\
+   & 4 & 0.80 & 1.42 & 0.36 & 6 & 25 & 1.088 \\
+   & 8 & 0.75 & 1.51 & 0.19 & 11 & 44 & 1.174 \\
+  \midrule
+  all six & 1 & 39.21 & 1.00 & 1.00 & & & \\
+   & 2 & 23.55 & 1.67 & 0.83 & & & \\
+   & 4 & 15.93 & 2.46 & 0.62 & & & \\
+   & 8 & 12.31 & 3.19 & 0.40 & & & \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent $S = T(1)/T(npe)$, the speedup; $E = S/npe$, the efficiency
+(1 is ideal); time, the slowest process's; imbalance, the most owned
+triangles over the mean.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.62\linewidth, height=0.42\linewidth,
+    xlabel={processes $npe$}, ylabel={speedup $T(1)/T(npe)$},
+    xtick={1,2,4,8}, xticklabels={1,2,4,8}, ytick={1,2,4,8},
+    yticklabels={1,2,4,8}, ymin=0.8, ymax=9, xmin=0.9, xmax=9,
+    legend pos=outer north east, legend style={font=\footnotesize},
+    grid=major, grid style={gray!20}]
+  \addplot[color=black!60, mark=*, thick] coordinates {(1,1) (2,1.35) (4,1.76) (8,1.96)};
+  \addlegendentry{advect}
+  \addplot[color=blue, mark=square*, thick] coordinates {(1,1) (2,1.22) (4,1.56) (8,1.73)};
+  \addlegendentry{split}
+  \addplot[color=red, mark=triangle*, thick] coordinates {(1,1) (2,1.82) (4,2.87) (8,4.09)};
+  \addlegendentry{collapse}
+  \addplot[color=orange, mark=diamond*, thick] coordinates {(1,1) (2,0.93) (4,1.05) (8,1.00)};
+  \addlegendentry{flip}
+  \addplot[color=teal, mark=pentagon*, thick] coordinates {(1,1) (2,1.40) (4,1.87) (8,2.17)};
+  \addlegendentry{smooth}
+  \addplot[color=violet, mark=o, thick] coordinates {(1,1) (2,1.17) (4,1.42) (8,1.51)};
+  \addlegendentry{project}
+  \addplot[color=black, mark=x, very thick] coordinates {(1,1) (2,1.67) (4,2.46) (8,3.19)};
+  \addlegendentry{all six}
+  \addplot[black, dashed, very thick, domain=1:8, samples=2] {x};
+  \addlegendentry{ideal}
+\end{loglogaxis}
+\end{tikzpicture}
+\end{center}
+
+\textbf{What it shows.}
+\begin{itemize}
+  \item \emph{The collapses scale, the rest hardly.} The collapses, 80\,\%
+    of the one-process time, run 4.1 times faster on 8 processes; all six
+    calls together 3.2 times ($E = 0.40$). The flips do not speed up at
+    all (about 1\,s on every $npe$); the splits and the projection 1.5 to
+    1.7 times.
+  \item \emph{A fixed share, not a growing overhead.} The serial fraction
+    of Karp and Flatt, $e = (1/S - 1/npe)/(1 - 1/npe)$, is nearly the same
+    on 2, 4 and 8 processes for each call: collapses 0.10 to 0.14, smooth
+    0.38 to 0.43, advect 0.42 to 0.48, split 0.52 to 0.64, project 0.61 to
+    0.71, flips about 1; all six 0.20 to 0.22. Each call behaves as if a
+    fixed part of its one-process work did not shrink with $npe$ (Amdahl):
+    $S \le 1/e$, about 5 for all six however many processes.
+  \item \emph{What that part is}: mostly the box tests of the refresh
+    and of the tags, profiled below.
+  \item \emph{The balance caps it too}: a family of leaves is never cut
+    (456 leaves), the most loaded of 8 processes holds 17\,\% more than the
+    mean, so $E \le 0.85$ on 8 whatever the rest.
+  \item \emph{Not the messages, mostly}: 10 to 13\,\% of the time in MPI
+    on 8 processes (the waits included).
+\end{itemize}
+
+\textbf{The serial part, profiled.} The same run built with \fn{-pg
+-fno-inline -DBENCH\_GPROF}, on 1 and on 8 processes: \fn{moncontrol ()}
+samples the timed calls only, not the setup every process repeats. The
+times are inflated (no inlining, \fn{mcount}) and gprof sees the
+library's code only, not \fn{libc} or MPI: compare them with each other.
+For each function, its time on 1 process $t_1$, the largest on the 8,
+$t_8$, and what perfect scaling would leave, $t_1/8$:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r l@{}}
+  \toprule
+  function (with what it calls) & $t_1$ (s) & $t_8$ (s) & $t_1/8$ &
+    \\
+  \midrule
+  all sampled (the timed calls) & 36.20 & 10.31 & 4.53 & mean of the 8:
+    9.03 \\
+  \fn{box\_meets\_rank} & 0 & 3.43 & 0 & 34.4\,M calls \\
+  \quad from \fn{refresh} & 0 & 2.19 & 0 & 22.1\,M: every held
+    simplex, every peer \\
+  \quad from \fn{touching} (tags) & 0 & 1.05 & 0 & 10.6\,M, mostly
+    the collapses \\
+  \fn{refresh} (6 calls) & 1.42 & 2.62 & 0.18 & 0.43\,s a call on 8,
+    0.24 on 1 \\
+  \fn{part\_collapse\_short} & 28.83 & 6.67 & 3.60 & \\
+  \quad \fn{collapse\_allowed} & 19.09 & 3.13 & 2.39 & \\
+  \fn{part\_flip\_valence} & 0.86 & 0.79 & 0.11 & the refresh 0.42 of
+    it \\
+  \fn{set\_owners} & 2.84 & 0.64 & 0.36 & \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \emph{The box tests are most of the serial part}: 3.4\,s of the
+    5.8\,s above $t_1/8$ (59\,\%), none on one process. A test walks the
+    tree from the root (\fn{meets}, 320\,M recursive calls on a process)
+    and calls libb-amr's \fn{tree\_get\_origin} (728\,M calls),
+    \fn{tree\_get\_size} and \fn{tree\_morton\_key} on every step: functions
+    of another file, not inlined without LTO, even at \fn{-O2}.
+  \item \emph{Why a fixed share}: the refresh tests each held simplex
+    against each peer. A process holds $n/npe$ simplices but has more
+    peers (0, 1, 3, 7 here), so the product hardly falls: the refresh
+    takes 0.43\,s a call on 8 processes, more than the 0.24\,s on one.
+    Every call ends with one, so the calls with little work (flips,
+    splits, projection) are mostly refresh: the flips' 0.79\,s is 0.42 of
+    refresh and 0.22 of valences and tags.
+  \item \emph{The balance}: the slowest process sampled 10.31\,s, the mean
+    9.03 (14\,\%), the process with the most edges (below).
+  \item \emph{Ways to cut it} (not done): test a leaf, not each simplex
+    (the cache groups the points by leaf; a simplex's grown box lies in
+    its leaf's box grown by a cell and a half, as its edges are shorter
+    than the cells), leaves times peers instead of simplices times peers,
+    a superset of the ghosts; skip a simplex whose grown box lies in a
+    leaf of this process away from the cut; read the tree's origin and
+    size once, not at every step of the walk; refresh once a remeshing
+    pass, not once a call.
+\end{itemize}
+
+\textbf{The load, rank by rank.} The edges each process owns at the start
+of the splits and the operations each made (the call's own count, the
+input of its last sum), over the mean of the processes; 4 and 8
+processes, the same mesh. Each process's count adds to the call's total
+(checked by the benchmark).
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=3pt, width=0.48\linewidth,
+    height=0.34\linewidth, ymin=0.75, ymax=1.2,
+    xlabel={rank}, ylabel={over the mean}, title={$npe = 4$},
+    xtick={0,1,2,3}, enlarge x limits=0.2,
+    grid=major, grid style={gray!20}, legend to name=rankleg,
+    legend columns=4, legend style={font=\footnotesize}]
+  \addplot[fill=black!50] coordinates {(0,1.087) (1,0.916) (2,1.000) (3,0.996)};
+  \addlegendentry{owned edges}
+  \addplot[fill=blue] coordinates {(0,1.080) (1,0.918) (2,1.007) (3,0.995)};
+  \addlegendentry{splits}
+  \addplot[fill=red] coordinates {(0,1.079) (1,0.918) (2,1.005) (3,0.998)};
+  \addlegendentry{collapses}
+  \addplot[fill=orange] coordinates {(0,1.096) (1,0.912) (2,1.003) (3,0.989)};
+  \addlegendentry{flips}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=2pt, width=0.48\linewidth,
+    height=0.34\linewidth, ymin=0.75, ymax=1.2,
+    xlabel={rank}, title={$npe = 8$},
+    xtick={0,1,2,3,4,5,6,7}, enlarge x limits=0.08,
+    grid=major, grid style={gray!20}]
+  \addplot[fill=black!50] coordinates {(0,1.173) (1,1.002) (2,1.001) (3,0.832) (4,1.001) (5,0.999) (6,0.996) (7,0.995)};
+  \addplot[fill=blue] coordinates {(0,1.156) (1,1.004) (2,1.002) (3,0.834) (4,1.009) (5,1.004) (6,1.007) (7,0.984)};
+  \addplot[fill=red] coordinates {(0,1.156) (1,1.003) (2,1.001) (3,0.835) (4,1.003) (5,1.006) (6,1.006) (7,0.990)};
+  \addplot[fill=orange] coordinates {(0,1.178) (1,1.014) (2,0.995) (3,0.829) (4,0.997) (5,1.009) (6,0.989) (7,0.989)};
+\end{axis}
+\end{tikzpicture}
+
+\pgfplotslegendfromname{rankleg}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+  \toprule
+  $npe = 8$, rank & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & total \\
+  \midrule
+  owned edges ($10^3$) & 284.9 & 243.4 & 243.2 & 202.0 & 243.2 & 242.7 &
+    241.9 & 241.7 & 1943.0 \\
+  splits & 42\,874 & 37\,218 & 37\,173 & 30\,923 & 37\,406 & 37\,247 &
+    37\,346 & 36\,489 & 296\,676 \\
+  collapses & 47\,762 & 41\,452 & 41\,382 & 34\,493 & 41\,452 & 41\,572 &
+    41\,582 & 40\,891 & 330\,586 \\
+  flips & 18\,939 & 16\,304 & 16\,003 & 13\,337 & 16\,042 & 16\,224 &
+    15\,906 & 15\,907 & 128\,662 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Each process makes operations in proportion to the edges it
+owns: about 15 splits, 17 collapses and 6.6 flips a hundred edges owned
+at the start of the splits, on every rank. The spread is the
+partition's, not the remeshing's: six of the 8 processes are within 2\,\% of the mean, one holds 17\,\% more (rank 0)
+and one 17\,\% less (rank 3), as a family of leaves is never cut and a
+process has about 57 of the 456 leaves; on 4, 9\,\% and $-8$\,\%. The
+slowest process is the most loaded one, so the balance alone keeps $E$
+below $1/1.17 = 0.85$ on 8. A finer tree, a weight closer to the work
+(edges, not points), or cut families would even it.
+
+\textbf{The two runs compared.} The npe = 4 row is the weak run's mesh on
+4 processes, so the weak table's npe = 4 row is the same problem; it was
+measured on another day and is slower there (the collapses 17.6\,s
+against 11.0\,s): a laptop's clock and temperature vary between sessions,
+so each study is compared within itself only. A first attempt at this run,
+on a busy machine, spread by 22 to 72\,\% on 8 processes; the one above,
+on an idle machine, by at most 5\,\%.
+
+% ======================================================================
+\section{What the partitioned rounds do not do (yet)}
+\label{pr:sec:limits}
+
+\begin{itemize}
+  \item \emph{\fn{hm\_remesh}} on a partitioned mesh (stage 5), with the volume option (the flip that keeps
+    the volume, the collapse at the volume's point, the projection's give
+    backs summed at the owners in an order of global ids).
+  \item \emph{One operation alone} (\fn{hm\_split}, \fn{hm\_collapse},
+    \fn{hm\_flip}) refuses a partitioned mesh.
+  \item \emph{The collapses' cap}: none; a round makes at least the least
+    candidate's collapse, so the rounds are at most the points.
+  \item \emph{Held is not whole}: a decider holds the stars of the points it
+    owns, not of its edge's other point (\fn{hmesh.tex}); the splits and
+    flips need only $\St(e)$; the collapses fetch the rest each round (up
+    to four stars a candidate, from their owners).
+  \item \emph{Whole-mesh scans each round} in splits, flips and collapses, and the id
+    map rebuilt each round of splits.
+  \item \emph{Blocking exchanges}: 5 to 9 waits a round, each as long as
+    the slowest peer (\fn{hmesh.tex}, ``Rounds and messages'', for the
+    ways to fewer: one message an exchange, B and the next A together, the
+    interior while the messages travel, no sum a round; and a colouring
+    made once for smoothing and projection).
+  \item \emph{At most 64 peers} (the refresh's bit masks).
+  \item \emph{The flips' cap}: $4\,\mathit{sweeps}$ rounds; the serial
+    \fn{sweeps} counts whole sweeps.
+\end{itemize}
+
+% ======================================================================
+\section{Collapses across processes: other ways (not built)}
+\label{sec:across}
 \label{sec:phases}
 
-Section~\ref{sec:mpi} decides every operation in rounds: each round
+The partitioned collapses as built (section~\ref{pr:sec:collapses}) take
+the batches across the cut by tags: each process tags the points of its
+candidates' regions, sends the tags to the peers touching them, and keeps
+the least; the decider fetches the stars it does not hold whole. Every
+round is then a few peer exchanges and an \fn{MPI\_Allreduce}, and the
+result is the same on any number of processes. This section keeps the
+other ways that were weighed: phases by the number of processes a
+collapse touches, with the pairs of a band scheduled by an edge colouring
+of the process graph (sections~\ref{sec:touch} to~\ref{sec:cutsmove});
+the deciders scheduled by a colouring of the peer graph
+(section~\ref{sec:deciders}); and moving the cut instead (ParMmg,
+section~\ref{cb:sec:lit}).
+
+
+The rounds (section~\ref{sec:mpi}) decide every operation: each round
 announces the candidates near the cut (A), sends the winners' updates (B)
 and ends with an \fn{MPI\_Allreduce}. With $O(\log n)$ rounds that is
 $O(\log n)$ global synchronisations, and an operation next to the cut
@@ -1621,6 +3783,7 @@ a cut touch two and are done pair by pair in a fixed number of steps
 between neighbours; the few at a junction of three are put off.
 
 \subsection{Who a collapse touches}
+\label{sec:touch}
 
 $\rho(v)$ is the owner of a point (of its leaf, from the keys $K$, with no
 message) and $\varrho(s) = \min_{v \in s} \rho(v)$ that of a simplex
@@ -2254,6 +4417,7 @@ surface of $N/P$ edges has a border of some $\sqrt{N/P}$ edges, so the
 masters' serial work is a fraction $O(1/\sqrt{N/P})$ of the whole.
 
 \subsection{Another way: cuts that move}
+\label{sec:cutsmove}
 
 If two partitions $K$ and $K'$ have cuts at least $4\ell$ apart on the
 surface, every edge is inside a process in one of them
@@ -2263,9 +4427,144 @@ $K'$. The price is a migration between them each step (libb-amr's
 repartition moves blocks, which is not cheap), and a space-filling curve
 gives no control over where its cuts fall; so this is a possibility to
 measure, not the plan.
+\subsection{Deciders scheduled by a colouring of the peers}
+\label{sec:deciders}
+
+A second way to schedule the bands: not pairs of processes, but the
+deciders. With $V(e)$ the points of the closed region (section
+\ref{sec:batch}), a collapse is \emph{interior} when all of $V(e)$ is one
+process's (the inside edges of definition~\ref{def:touch}, the new point's
+owner aside) and in the \emph{band} otherwise.
+
+\begin{definition}[the decider of a band collapse]
+  \label{cb:def:band}
+  $\delta(e) = \min \{ \rho(u) : u \in V(e) \}$, the least owner in its
+  region.
+\end{definition}
+
+The radius of the minimum is one, not two: the decider needs to own a
+point of what is written, and every competitor is caught by the colouring
+below, not by the minimum.
+
+Interior collapses of different processes never race
+(lemma~\ref{lem:inside}).
+
+\begin{proposition}[racing band collapses have peer deciders]
+  \label{cb:prop:peer}
+  Under (A1) of \fn{hmesh.tex} (edges shorter than $h_{\min}$; it holds
+  for collapses, which run after the splits), if band collapses $e$,
+  $e'$ race, $\delta(e)$ and $\delta(e')$ are equal or peers.
+\end{proposition}
+\begin{proof}
+  They share a point $x$. $\delta(e)$ owns a point $p \in V(e)$, three
+  edges at most from $x$ (from $N[a]$ to $N[b]$ through $a$ and $b$);
+  likewise $\delta(e')$ a point $p' \in V(e')$. So $|x_p - x_{p'}|_2 < 6
+  h_{\min} \le 6 h(q) < w(q)/2$,
+  $q$ the leaf of $p$ ($m \ge 16$), and by the lemma ``band'' of
+  \fn{hmesh.tex} $p'$ is in a leaf touching $q$: its owner is $\delta(e)$
+  or a peer of it.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  % ranks A 0, D 1, C 2, B 3, F 4, E 5; greedy colours in rank order:
+  % A 1, D 2, C 1, B 3, F 2, E 4 (fill: colour 1 c0, 2 c2, 3 c1, 4 c3)
+  \foreach \x/\y/\c in {0/0/c0, 2.6/0/c1, 5.2/0/c0, 0/2.2/c2,
+    2.6/2.2/c3, 5.2/2.2/c2}
+    \fill[\c!18] (\x,\y) rectangle ++(2.6,2.2);
+  \foreach \x in {0,2.6,5.2,7.8} \draw[black!40] (\x,0) -- (\x,4.4);
+  \foreach \y in {0,2.2,4.4} \draw[black!40] (0,\y) -- (7.8,\y);
+  \foreach \x/\y/\n/\r/\k in {1.3/1.1/A/0/1, 3.9/1.1/B/3/3,
+    6.5/1.1/C/2/1, 1.3/3.3/D/1/2, 3.9/3.3/E/5/4, 6.5/3.3/F/4/2}
+    \node[circle, draw, fill=white, inner sep=1.2pt, font=\scriptsize,
+      align=center] (\n) at (\x,\y) {$\n$\\[-3pt]{\tiny r\r\,c\k}};
+  \foreach \u/\v in {A/B, B/C, D/E, E/F, A/D, B/E, C/F, A/E, B/D, B/F,
+    C/E}
+    \draw[black!55, line width=0.6pt] (\u) -- (\v);
+  % band collapses: blue on the cut A | B (decided by A, rank 0), orange
+  % on the cut B | C (decided by C, rank 2): both colour 1
+  \draw[thick edge] (2.35,0.55) -- (2.85,0.7);
+  \draw[thick edge] (2.4,1.75) -- (2.8,1.55);
+  \draw[thick edge2] (4.95,0.5) -- (5.45,0.7);
+  \node[font=\small, align=left, anchor=west] at (8.1,2.2) {six processes
+    ($r$ the rank, $c$ the colour, the fill),\\ the peer graph
+    (touching parts, corners\\ included), coloured greedily in rank
+    order:\\ 4 colours ($A$ and $C$, $D$ and $F$ are not peers).\\
+    Sub-phase 1: $A$ makes the blue band\\ collapses ($\delta = 0$),
+    $C$ the orange ones\\ ($\delta = \min(3, 2) = 2$), at the same
+    time};
+\end{tikzpicture}
+\caption{Band collapses scheduled by a colouring of the processes. Two
+  deciders of one colour are not peers, so by
+  proposition~\ref{cb:prop:peer} their collapses cannot race.}
+\label{cb:fig:procs}
+\end{figure}
+
+\begin{algorithm}[H]
+  \caption{\textsc{CollapseByPhases} on process $me$}
+  \label{cb:alg:mpi}
+  \begin{algorithmic}[1]
+    \State colour the peer graph once a partition (greedy, by rank:
+      $\chi_P \le$ the most peers $+ 1$) \Comment{peers only}
+    \Repeat
+      \State \textbf{phase 0}: \textsc{CollapseRounds} on the interior
+        candidates \Comment{no message (lemma~\ref{lem:inside})}
+      \State send the updates (message B) to the peers holding what
+        changed
+      \For{$c = 1, \ldots, \chi_P$}
+        \If{the colour of $me$ is $c$}
+          \State \textsc{CollapseRounds} on the band candidates with
+            $\delta(e) = me$
+        \EndIf
+        \State exchange the updates with the peers
+          \Comment{every process, every sub-phase}
+      \EndFor
+    \Until{$\textsc{Allreduce}_{\max}$(a candidate left) $= 0$, or a cap}
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{What it removes.} No announcement of candidates across the cut
+(message A of \fn{hmesh.tex}), no per-round handshake between processes:
+a decider knows its competitors cannot act at the same time. The price:
+$\chi_P$ sub-phases a pass, each a peer exchange, with most processes
+idle in each. A peer graph of a 3D partition has some 10 to 26 peers a
+process, so $\chi_P$ of that order; with surfaces only a few processes
+have band collapses at all.
+
+\textbf{The other way: tags across the cut}, the one built
+(section~\ref{pr:sec:collapses}): after pass 1 the tags of the points
+held by several processes are reduced by min with the peers, then pass 2.
+One peer exchange a round, no process colouring, every process busy; but
+a round trip a round, and rounds are $O(\log n)$. By proposition
+``region'' of \fn{hmesh.tex} every point involved is a peer's, so both
+ways stay within peers, and neither needs \fn{MPI\_Alltoall}.
+
+\textbf{What both need.} The decider must read $C(e)$ whole, both stars
+and their link, which the held set of \fn{hmesh.tex} does not promise:
+held deeper (lemma~\ref{lem:halo}), or fetched from the owners each round,
+as built.
+
+\begin{figure}[H]
+\centering
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  & process colouring & tags across the cut \\
+  \midrule
+  messages a round & updates only & tags (min) and updates \\
+  sub-phases a pass & $1 + \chi_P$ & 1 \\
+  processes busy & one colour at a time & all \\
+  needs & a colouring of the peer graph & a min-reduce of halo tags \\
+  \bottomrule
+\end{tabular}
+\caption*{The two ways across the cut.}
+\end{figure}
+% ======================================================================
+\part{Tests planned, literature, decisions}
+\label{part:end}
 
 % ======================================================================
-\section{Tests}
+\section{Tests of the design}
 \label{sec:tests}
 
 \begin{center}
@@ -2288,46 +4587,123 @@ measure, not the plan.
   threads & 1, 2, 4, 8 threads: positions bit for bit, connectivity as
     sets of global-id tuples \\
   GPU & against the threaded version, the same \\
-  MPI & 1--4 processes against one, as \fn{test\_part} does \\
   \bottomrule
 \end{tabular}
 \end{center}
 
-Bugs made on purpose, each caught: a split's new triangle in the wrong
+The partitioned rounds have their own tests
+(section~\ref{pr:sec:tests}). Bugs to make on purpose, each to be caught: a split's new triangle in the wrong
 orientation; the link condition skipped; a flip onto an existing edge;
 two winners sharing a point under (P); a record dropped in the sorted
 splice; a scan offset off by one; the hash on local ids (threads agree,
 processes do not).
-
 % ======================================================================
-\section{Decisions left open}
+\section{The literature on batches and colourings}
+\label{cb:sec:lit}
+
+\textbf{Independent sets by local minima.} Luby \cite{luby} gives the
+parallel maximal independent set: every node draws a random number, the
+local minima (or maxima) join, they and their neighbours leave, repeat;
+$O(\log n)$ rounds are expected, as each round removes in expectation
+a constant fraction of the edges. Alon, Babai and Itai \cite{abi} give the same idea with
+fewer random bits. Proposition~\ref{cb:prop:luby} is one round of it on $H$,
+and algorithm~\ref{cb:alg:tags} the rounds; we stop after one independent
+set a round (not a maximal one) because the graph changes after every
+batch. Linial \cite{linial} shows that some rounds cannot be avoided: a
+deterministic colouring of even a ring with $O(1)$ colours needs $\Omega
+(\log^* n)$ rounds of messages, so the locality of the problem, not the
+algorithm, sets the floor.
+
+\textbf{Colourings from priorities.} Jones and Plassmann \cite{jones} colour
+by random weights: a node takes the least colour unused by its
+neighbours once all its neighbours of larger weight are coloured; the
+rounds are $O(\log n / \log\log n)$ in expectation for graphs of bounded
+degree, and at most $\Delta + 1$ colours. On a static graph it is the
+whole colouring at once; ours is its first colour, made again on the new
+graph each round (section~\ref{cb:sec:stale}). Freitag, Jones and Plassmann
+\cite{freitagpar} use such independent sets to smooth meshes in parallel: no
+two neighbouring points move at once (a distance-1 colouring of the
+points), enough for smoothing, which writes one point and reads its ring;
+a collapse writes a ring and so needs the distance-2 rule of
+lemma~\ref{cb:lem:two}.
+
+\textbf{Speculative colouring.} Gebremedhin and Manne \cite{gebremedhinmanne}
+colour in parallel without locks, then find the edges whose ends got one
+colour and colour those again; few passes in practice, good on shared
+memory. Rokos, Gorman and Kelly \cite{rokoscol} make it fast on multi- and
+many-core processors (from the work on thread-parallel mesh adaptation).
+Bozdağ et al.\ \cite{bozdag} carry it to distributed memory: interior
+nodes coloured locally, boundary nodes in supersteps with messages to
+neighbouring processes: the interior and band split of
+section~\ref{sec:deciders}. Gebremedhin, Manne and Pothen \cite{gmp} survey
+distance-2 colourings (for sparse Jacobians and Hessians), the vertex
+analogue of ours.
+
+\textbf{Strong and distance-$t$ edge colourings.} Fouquet and Jolivet
+\cite{fouquet} define the strong edge colouring (each colour an induced
+matching); Erdős and Nešetřil \cite{erdos} conjectured that $\frac54
+\Delta^2$ colours always suffice; Molloy and Reed \cite{molloyreed} proved
+$(2 - \epsilon) \Delta^2$. Kaiser and Kang \cite{kaiserkang} study the
+distance-$t$ chromatic index, of which ours (the condition of
+section~\ref{cb:sec:edgecol}) is a member: colours of the order of
+$\Delta^t$ suffice and are needed in general, and our bounds on the triangulation (30 to 38 for all
+edges) are what that order gives for $\Delta = 6$ with the geometry's
+sparsity.
+
+\textbf{Parallel mesh adaptation.} De Cougny and Shephard
+\cite{decougny} refine and coarsen tetrahedral meshes in parallel,
+working on the part's interior and moving the partition so that what was
+on the boundary becomes interior. ParMmg \cite{parmmg} does the same
+iteratively: remesh each part with its boundary frozen, repartition so
+that the frozen band moves inside, repeat. That is a third way across the
+cut, with no colouring at all: freeze the band, let a repartition (a
+change of the key intervals, \fn{tree\_mpi\_repartition}) bring it
+inside. It costs a migration instead of sub-phases; with a surface
+carried by the flow the cut moves anyway, so a band collapse that waits
+is often done a few steps later.
+% ======================================================================
+\section{Decisions, taken and open}
 \label{sec:decisions}
 
 \begin{enumerate}[label=D\arabic*.]
   \item \label{dec:splitpos} The split's new point: the midpoint (no
     volume change, the surface kept) or projected onto a smooth surface
     (closer to the true interface, a volume change to correct).
+    \emph{Taken}: the midpoint unless a point is given.
   \item \label{dec:collapseid} The collapse: a new point, or $x$ reusing
     $a$'s id (fewer simplices rebuilt, $a$'s global id kept).
+    \emph{Taken}: $a$ keeps its id.
   \item \label{dec:flip} The flip's criterion: valences (Botsch and
-    Kobbelt) or Delaunay angles.
+    Kobbelt) or Delaunay angles. \emph{Taken}: valences.
   \item \label{dec:volume} The volume: corrected or not; if so, locally
     (each operation's $\Delta V$ given back by its own points along the
     normal) or globally (a uniform shift of the whole interface).
+    \emph{Taken}: locally, as an option (\fn{hm\_remesh}'s \fn{volume}).
   \item \label{dec:api} A variant of \fn{hm\_add} with the facets given,
     for operations that know them (no search).
   \item \label{dec:conflict} Threads: (P) in place first, then (R) with
     the sorted splice; or (R) from the start.
-  \item \label{dec:prio} The priority's length class (eighths of an
-    octave) and the hash.
+  \item \label{dec:prio} The priority: a hash alone, the length alone,
+    or a length class then the hash; the class's width.
+    \emph{Taken} for the partitioned rounds: half an octave, then a hash
+    of the positions (section~\ref{pr:sec:keys}).
   \item \label{dec:smooth} Smoothing and projection every step, or only
     when the shapes fall below a measure (\fn{hm\_quality}).
   \item \label{dec:phases} Collapses on many processes: the rounds of
     section~\ref{sec:mpi} (the same result on any number of processes,
-    $O(\log n)$ rounds of exchanges and an \fn{Allreduce}) or the phases
+    $O(\log n)$ rounds of exchanges and an \fn{Allreduce}), the phases
     of section~\ref{sec:phases} (a fixed number of exchanges between
     neighbours, most collapses with no message, the result depending on
-    the cut).
+    the cut), the deciders by a colouring of the peers
+    (section~\ref{sec:deciders}), or freezing the band and letting the
+    partition move (ParMmg). \emph{Taken} for now: the rounds, with tags
+    reduced with the peers.
+  \item \label{dec:batch} The batch rule on threads and a GPU: tags
+    (algorithm~\ref{cb:alg:tags}), recommended; a colouring made once only
+    with a check of every colour (section~\ref{cb:sec:stale}).
+  \item \label{dec:ghosts} The ghost depth: two rings about owned points,
+    so that a collapse's decider holds both stars, or the stars fetched
+    each round, as built (section~\ref{pr:sec:collapses}).
   \item \label{dec:features} Boundaries, junctions and features: which
     points are fixed, and how a boundary edge is split (along the box face,
     as \fn{hm\_clip} tags it).
@@ -2373,6 +4749,33 @@ processes do not).
   pseudorandom number generators, Proc.\ OOPSLA, 453--472, 2014.
 \bibitem{misragries} J.~Misra, D.~Gries, A constructive proof of
   Vizing's theorem, Inform.\ Process.\ Lett.\ 41 (3), 131--133, 1992.
+\bibitem{abi} N.~Alon, L.~Babai, A.~Itai, A fast and simple randomized
+  parallel algorithm for the maximal independent set problem, J.\
+  Algorithms 7(4) (1986) 567--583.
+\bibitem{linial} N.~Linial, Locality in distributed graph algorithms,
+  SIAM J.\ Comput.\ 21(1) (1992) 193--201.
+\bibitem{gebremedhinmanne} A.~H.~Gebremedhin, F.~Manne, Scalable parallel
+  graph coloring algorithms, Concurrency: Pract.\ Exper.\ 12(12) (2000)
+  1131--1146.
+\bibitem{rokoscol} G.~Rokos, G.~Gorman, P.~H.~J.~Kelly, A fast and scalable
+  graph coloring algorithm for multi-core and many-core architectures,
+  Euro-Par 2015, LNCS 9233 (2015) 414--425.
+\bibitem{bozdag} D.~Bozdağ, A.~H.~Gebremedhin, F.~Manne, E.~G.~Boman,
+  Ü.~V.~Çatalyürek, A framework for scalable greedy coloring on
+  distributed-memory parallel computers, J.\ Parallel Distrib.\ Comput.\
+  68(4) (2008) 515--535.
+\bibitem{gmp} A.~H.~Gebremedhin, F.~Manne, A.~Pothen, What color is your
+  Jacobian? Graph coloring for computing derivatives, SIAM Rev.\ 47(4)
+  (2005) 629--705.
+\bibitem{fouquet} J.-L.~Fouquet, J.-L.~Jolivet, Strong edge colorings of
+  graphs and applications to multi-$k$-gons, Ars Combin.\ 16-A (1983)
+  141--150.
+\bibitem{erdos} P.~Erdős, Problems and results in combinatorial analysis
+  and graph theory, Discrete Math.\ 72 (1988) 81--92.
+\bibitem{molloyreed} M.~Molloy, B.~Reed, A bound on the strong chromatic
+  index of a graph, J.\ Combin.\ Theory Ser.\ B 69(2) (1997) 103--109.
+\bibitem{kaiserkang} R.~Kaiser, R.~J.~Kang, The distance-$t$ chromatic
+  index of graphs, Combin.\ Probab.\ Comput.\ 23(1) (2014) 90--101.
 \end{thebibliography}
 
 \end{document}

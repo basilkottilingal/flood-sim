@@ -23,8 +23,15 @@
 .. and the Allreduce calls (one a round, a few more a call); the
 .. triangles held (owned and ghosts) over those owned, summed.
 ..
-.. Environment: TRI (default 100000), DEPTH. Output: one line a call on
-.. rank 0, as key=value pairs. Build and run: bench_part_remesh.sh.
+.. Strong scaling: STRONG=k fixes L = L1 / sqrt (k) on every npe, the
+.. whole mesh of the weak run on k processes, shared by npe.
+..
+.. Built with -pg -DBENCH_GPROF, gprof samples the timed calls only
+.. (moncontrol ()), not the setup that every process repeats.
+..
+.. Environment: TRI (default 100000), DEPTH, STRONG. Output: one line a
+.. call on rank 0, as key=value pairs. Build and run:
+.. bench_part_remesh.sh.
 */
 
 #include <stdio.h>
@@ -33,6 +40,9 @@
 #include <math.h>
 #include <time.h>
 #include <mpi.h>
+#ifdef BENCH_GPROF
+# include <sys/gmon.h>      /* moncontrol (): only the timed calls */
+#endif
 #include "tree.h"
 #include "tree-mpi.h"
 #include "block-ghosts.h"
@@ -80,9 +90,15 @@ int MPI_Waitall (int n, MPI_Request * req, MPI_Status * st)
   return r;
 }
 
+/* the input of the last sum of one long: a call's own count, as every
+   partitioned remeshing call ends with hm_part_reduce_sum (made) */
+static long last_sum = 0;
+
 int MPI_Allreduce (const void * a, void * b, int n, MPI_Datatype type,
                    MPI_Op op, MPI_Comm comm)
 {
+  if (n == 1 && type == MPI_LONG && op == MPI_SUM)
+    last_sum = *(const long *) a;
   double t = now ();
   int r = PMPI_Allreduce (a, b, n, type, op, comm);
   mpi_time += now () - t, mpi_sums++;
@@ -177,14 +193,26 @@ static Hmesh * M;
 
 typedef struct {
   double t0, m0;
-  long b0, n0, s0;
+  long b0, n0, s0, edges, held;     /* owned and held edges at the start */
 } Mark;
+
+static long owned_edges (void)
+{
+  long n = 0;
+  hm_foreach (M, 1, e)
+    n += hm_part_owner (P, 1, e) == rank;
+  return n;
+}
 
 static void start (Mark * k)
 {
+  k->edges = owned_edges (), k->held = (long) hm_count (M, 1);
   MPI_Barrier (MPI_COMM_WORLD);
   k->m0 = mpi_time, k->b0 = mpi_bytes, k->n0 = mpi_msgs, k->s0 = mpi_sums;
   k->t0 = now ();
+#ifdef BENCH_GPROF
+  moncontrol (1);
+#endif
 }
 
 static long owned_tops (void)
@@ -200,6 +228,9 @@ static long owned_tops (void)
 static void stop (Mark * k, const char * name, long made)
 {
   double t = now () - k->t0, m = mpi_time - k->m0;
+#ifdef BENCH_GPROF
+  moncontrol (0);
+#endif
   long sums = mpi_sums - k->s0, own = owned_tops ();
   double v[4] = { t, m, (double) own, (double) hm_count (M, 2) }, mx[4],
     sm[4];
@@ -217,6 +248,28 @@ static void stop (Mark * k, const char * name, long made)
             "imbalance=%.3f held=%.3f\n", npe, name, mx[0], sm[1] / npe,
             mx[1], made, sums, cs[0], cs[1], sm[2], mx[2] / (sm[2] / npe),
             sm[3] / sm[2]);
+  /* each rank's owned and held edges at the start and its own count (the
+     advection's is not one), checked against the total */
+  long mine[3] = { k->edges, k->held, last_sum }, * all = NULL;
+  if (rank == 0)
+    all = malloc ((size_t) 3 * npe * sizeof (long));
+  PMPI_Gather (mine, 3, MPI_LONG, all, 3, MPI_LONG, 0, MPI_COMM_WORLD);
+  if (rank == 0) {
+    long sum = 0;
+    for (int i = 0; i < 3; i++) {
+      printf ("npe=%d op=%s per_rank=%s ", npe, name,
+              i == 0 ? "edges" : i == 1 ? "held" : "made");
+      for (int r = 0; r < npe; r++)
+        printf ("%s%ld", r ? "," : "", all[3 * r + i]);
+      printf ("\n");
+    }
+    for (int r = 0; r < npe; r++)
+      sum += all[3 * r + 2];
+    if (strcmp (name, "advect") && sum != made)
+      printf ("npe=%d op=%s per_rank_check=FAILED (%ld, not %ld)\n", npe,
+              name, sum, made);
+    free (all);
+  }
   fflush (stdout);
 }
 
@@ -226,11 +279,17 @@ int main (int argc, char ** argv)
   double tri = s ? atof (s) : 1e5;
   s = getenv ("DEPTH");
   int depth = s ? atoi (s) : 3;
+#ifdef BENCH_GPROF
+  moncontrol (0);                 /* the setup is not profiled */
+#endif
   tree_replicated (depth, 4);
   rank = tree_rank (), npe = tree_npe ();
   refine_near (depth);
   double area = 4. * M_PI * R0 * R0;
-  double L1 = sqrt (area / (0.433 * tri)), L = L1 / sqrt ((double) npe);
+  s = getenv ("STRONG");                /* the whole mesh fixed */
+  int strong = s ? atoi (s) : 0;
+  double L1 = sqrt (area / (0.433 * tri)),
+    L = L1 / sqrt ((double) (strong > 0 ? strong : npe));
   double h = tree_get_size () / ((double) tree_get_block_m () *
                                  (double) (1L << depth));
 
@@ -273,8 +332,9 @@ int main (int argc, char ** argv)
   PMPI_Allreduce (&own, &all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
   if (rank == 0)
     printf ("npe=%d setup=%.2f depth=%d h=%.5f L=%.5f tri_per_process=%.0f "
-            "leaves=%d marching=%ld even=%ld tops=%ld\n", npe,
-            now () - t0, depth, h, L, tri, nleaves, marching, even, all);
+            "strong=%d leaves=%d marching=%ld even=%ld tops=%ld\n", npe,
+            now () - t0, depth, h, L, tri, strong, nleaves, marching, even,
+            all);
 
   Mark k;
   face_vector uf;

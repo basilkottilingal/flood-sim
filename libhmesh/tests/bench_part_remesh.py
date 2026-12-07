@@ -1,7 +1,10 @@
 """Tables of a weak-scaling run of bench_part_remesh (bench_part_remesh.sh):
 python3 tests/bench_part_remesh.py <output directory>. The median of the
 repeats; E = T(1) / T(npe) on the time, and on the time per operation made
-a process (the work a process is not exactly the same on every npe)."""
+a process (the work a process is not exactly the same on every npe).
+A strong-scaling run (STRONG=k): python3 tests/bench_part_remesh.py
+<output directory> strong, the speedup S = T(1) / T(npe) and the
+efficiency S / npe; the operations made must be the same on every npe."""
 import sys, os, re, glob, statistics as st
 
 d = sys.argv[1]
@@ -9,7 +12,7 @@ def parse(f):
   rows = {}
   for line in open(f):
     kv = dict(re.findall(r'(\w+)=(\S+)', line))
-    if 'op' in kv:
+    if 'op' in kv and not any (k.startswith ('per_rank') for k in kv):
       rows[kv['op']] = kv
     elif 'setup' in kv:
       rows['_setup'] = kv
@@ -62,3 +65,24 @@ for op in ops:
       med(n, op, 'sums'), med(n, op, 'bytes') / 1e6, med(n, op, 'imbalance'),
       cs, 100 * spread))
   print()
+
+if len(sys.argv) > 2 and sys.argv[2] == 'strong':
+  print('strong scaling: S = T(1)/T(npe), E = S/npe')
+  print('%-9s %4s %9s %7s %6s %6s %10s %8s %9s %7s' % (
+    'op', 'npe', 'time s', 'S', 'E', 'mpi%', 'made', 'sums', 'MB sent',
+    'imbal'))
+  for op in ops:
+    t1 = med(nps[0], op, 'time')
+    made0 = med(nps[0], op, 'made')
+    for n in nps:
+      t = med(n, op, 'time')
+      made = med(n, op, 'made')
+      flag = '' if made == made0 else '  made differs!'
+      print('%-9s %4d %9.3f %7.2f %6.2f %5.0f%% %10.0f %8.0f %9.1f %7.3f%s' % (
+        op if n == nps[0] else '', n, t, t1 / t, t1 / t / n,
+        100 * med(n, op, 'mpi_mean') / t, made, med(n, op, 'sums'),
+        med(n, op, 'bytes') / 1e6, med(n, op, 'imbalance'), flag))
+  tot = {n: sum(med(n, op, 'time') for op in ops) for n in nps}
+  for n in nps:
+    print('total     %4d %9.3f %7.2f %6.2f' % (n, tot[n], tot[nps[0]] / tot[n],
+                                             tot[nps[0]] / tot[n] / n))
