@@ -2463,6 +2463,223 @@ Details:
     compaction.
 \end{itemize}
 % ======================================================================
+\section{The literature on remeshing on GPUs}
+\label{sec:gpulit}
+
+What others have done to make split, collapse, flip and smooth run on a
+GPU, and how it bears on section~\ref{sec:gpu}. The earlier literature
+section (section~\ref{cb:sec:lit}) has the theory: Luby's independent
+sets, colourings from priorities, speculative colouring, strong edge
+colourings, parallel adaptation on CPUs and clusters. This one is about
+GPUs.
+
+\subsection{The problem, and three answers}
+
+A remeshing operation reads and writes a small region, its \emph{cavity}:
+for us, the stars of $V(e)$ (section~\ref{cb:sec:rw}). On a GPU,
+thousands of threads each take one candidate, and three things make that
+harder than smoothing or assembly:
+\begin{itemize}[nosep]
+  \item \emph{Conflicts.} Two operations whose cavities overlap cannot run
+    at once (section~\ref{cb:sec:race}).
+  \item \emph{The graph changes.} Every operation changes the mesh, so a
+    schedule made once goes stale (section~\ref{cb:sec:stale}).
+  \item \emph{Memory changes size.} Elements appear and disappear, and a
+    kernel cannot call \fn{malloc} cheaply.
+\end{itemize}
+The literature has three answers to conflicts, often mixed:
+\begin{enumerate}[label=(\alph*), nosep]
+  \item \emph{An independent set first}: choose operations whose cavities
+    are disjoint, run them, repeat in rounds. Ours (the tags,
+    algorithm~\ref{cb:alg:tags}), Omega\_h \cite{ibanez16}, Papageorgiou
+    and Platis \cite{papageorgiou15}, Ströter et al.\ \cite{stroter23},
+    PaMO \cite{pamo25}, the flips of Navarro et al.\ \cite{navarro11}.
+  \item \emph{A colouring first}: colour the conflict graph once, then run
+    one colour at a time. Natural on a static mesh (assembly, smoothing:
+    \cite{komatitsch09, cecka11, freitagpar}); for remeshing it goes
+    stale after the first colour.
+  \item \emph{Speculation}: run everything, detect the conflicts after,
+    undo or redo the losers. Morph algorithms \cite{nasre13}, the
+    dynamic RXMesh \cite{mahmoud25}, and PaMO's undo of collapses that
+    make the surface intersect itself \cite{pamo25}.
+\end{enumerate}
+
+\subsection{The conflict graph and the cavity}
+
+\emph{Omega\_h.} Ibanez and Shephard \cite{ibanez16, ibanezthesis} state
+the problem as ours is stated: the nodes of a graph are the candidate
+modifications, an edge joins two whose cavities overlap, and each pass
+makes an independent set of it. Their library, written with Kokkos, runs
+the same source on multicore CPUs, on an Intel Knights Landing and on an
+NVIDIA K80, with no architecture-specific algorithm; the modifications are
+scheduled by quality, and the refinement marks the edges longer than
+$\tfrac32$ of the desired length. This is our section~\ref{cb:sec:min}
+and proposition~\ref{cb:prop:luby}, on tetrahedra and with MPI across
+nodes.
+
+\emph{RXMesh.} Mahmoud, Porumbescu and Owens first built a static GPU
+mesh structure \cite{mahmoud21}: the mesh cut into small patches, each
+stored compactly with a \emph{ribbon} of the elements around it, so that
+one thread block works on one patch in shared memory without talking to
+the others. The dynamic version \cite{mahmoud25} adds the \emph{cavity
+operator}: any update removes a set of elements and fills the hole. It
+handles conflicts by speculation, keeping rollbacks cheap,
+and applies it to isotropic remeshing (split, collapse, flip, smooth: our
+loop), surface tracking, decimation and Delaunay flips. Its patches and
+ribbons are close to our leaves and their ghosts (\fn{hmesh.tex}, the
+partitioned mesh in the tree): a region worked on alone, with a margin
+read from its neighbours.
+
+\emph{Morph algorithms.} Nasre, Burtscher and Pingali \cite{nasre13}
+study GPU algorithms that add and remove nodes and edges of a graph,
+Delaunay refinement among them, with ways to add and delete subgraphs
+concurrently and to detect conflicts; the operations that lose a
+conflict are tried again in a later iteration. On a mesh of 10 million triangles their
+refinement was 80 times faster than Triangle run serially and 2.3 times
+faster than 48 CPU threads. That is (c): the conflicts found after the
+work, not before it.
+
+\subsection{Independent sets in rounds}
+
+\emph{Maximal independent sets on GPUs.} ECL-MIS \cite{burtscher18}
+builds on Luby's rule with priorities from the degrees (a node of small
+degree first, ties by a deterministic hash) and a node's status and
+priority packed in one byte; its sets are within 6\,\% of the largest,
+and it was 3.9 to 100 times faster than other GPU codes. NVIDIA's
+\fn{csrcolor} colours by repeated Luby sets \cite{naumov15}. These are
+the GPU forms of what proposition~\ref{cb:prop:luby-general} analyses.
+
+\emph{How many rounds.} The rounds are the cost that does not shrink with
+more threads: each is a few kernels and a global test. Ströter, Stork and
+Fellner \cite{stroter23} collapse edges of tetrahedral meshes on the GPU
+and find a compact set of conflict-free sub-meshes each round, with up to
+59\,\% fewer rounds than earlier massively parallel conflict detection.
+Their mesh optimisation by flips \cite{stroter22} is up to 318 times
+faster in parallel. Chen, Tan and Ong \cite{chen20} give rules for GPU
+mesh refinement that are about the same cost: waste is work a thread does
+that a conflict throws away, so when there is much work, do not schedule
+what is likely to conflict. Our rounds (tens a call, section~\ref{sec:mpi})
+are the same question; Luby's bound (proposition~\ref{cb:prop:luby-general})
+holds for random keys, and our length classes trade some rounds for the
+serial order (D7).
+
+\emph{Collapses on surfaces.} Papageorgiou and Platis \cite{papageorgiou15}
+collapse edges of a triangular surface on the GPU by quadric error: each
+round picks independent areas, each simplified by one collapse, and
+repeats. Mousa and Hussein \cite{mousa21} adapt the half-edge structure to
+CUDA's memory limits and collapse in disjoint regions with a lock-free
+priority queue. PaMO \cite{pamo25} remeshes, simplifies and projects on
+the GPU, with one collapse a region a round and the self-intersecting ones
+undone; a mesh of 2 million faces goes to 2000 in under 3\,s on an RTX
+4090. Gautron, Kubisch and Lorach \cite{gautron23} collapse without locks
+for interactive decimation. Shontz and Nistor \cite{shontz12} share the
+mesh between CPU and GPU; moving data between the two is what such hybrid
+schemes pay.
+
+\emph{Flips.} Navarro et al.\ \cite{navarro11} flip toward Delaunay on the
+GPU in phases: one thread an edge tests the angles, an exclusion step
+keeps only the flips that do not touch each other, the flips are made, a
+repair phase fixes the neighbour references; repeat. That is our flip
+round (tags on the four points) with an explicit repair, our splice.
+gDel3D \cite{gdel3d} inserts points and flips in parallel on the GPU to a
+nearly Delaunay mesh, then repairs the rest on the CPU (star splaying).
+
+\subsection{Colourings, and orders by colour}
+
+On a mesh that does not change, a colouring is made once and reused:
+each colour's elements touch no common data, so a kernel a colour needs
+no atomics. GPU finite elements use it for assembly
+\cite{komatitsch09, cecka11} (or atomics instead); Freitag, Jones and
+Plassmann \cite{freitagpar} smooth one colour of points at a time. On
+GPUs, Grosset et al.\ \cite{grosset11} compare colouring heuristics,
+Naumov et al.\ \cite{naumov15} colour for incomplete LU, and Deveci et al.\
+\cite{deveci16} make Gebremedhin and Manne's speculative colouring run
+on GPUs with Kokkos, by edges rather than vertices, which gives more
+parallel work and fewer colours than \fn{cuSPARSE}.
+
+For remeshing, an order by colour is attractive (the distance-$t$ edge
+colouring of section~\ref{cb:sec:edgecol}: about 30 to 38 colours for our
+collapses), but section~\ref{cb:sec:stale} shows it goes stale after the
+first colour, as the collapses change the graph. So a colouring is worth
+it only for what keeps the graph: smoothing and projection (one colour of
+points at a time is enough, distance 1), and the read-only phases. For
+the changing operations every method above recomputes an independent set
+each round, as we do.
+
+\subsection{Explicit surfaces carried by a flow}
+
+Closest to our use. Müller \cite{muller09} tracks a liquid's surface as a
+triangle mesh carried by the flow and repairs it where it intersects
+itself, from the crossings of the mesh with a regular grid: simple and,
+in his words, easy to parallelise. Chentanez, Müller, Macklin and Kim
+\cite{chentanez15} made the first surface tracker that runs wholly on the
+GPU, more than ten times faster than their CPU version, with parallel
+hole filling and mesh improvement, and a manifold mesh without boundary
+guaranteed. The dynamic RXMesh \cite{mahmoud25} includes surface tracking
+among its applications. El Topo \cite{brochu} is the robust CPU reference.
+Rokos, Gorman and Kelly \cite{rokosgpu} moved anisotropic mesh adaptivity
+to CUDA early (2011), before their thread-parallel CPU work
+\cite{rokos}; D'Amato and Vénere \cite{damato13} improve large meshes on
+CPUs and GPUs through OpenCL.
+
+\subsection{What they do to be fast}
+
+\begin{itemize}[nosep]
+  \item \emph{Locality.} Patches small enough for shared memory, with a
+    margin (RXMesh \cite{mahmoud21, mahmoud25}); graphs in CSR
+    \cite{nasre13}; for us, the tree's leaves in Morton order and the
+    points sorted by leaf.
+  \item \emph{No allocation in kernels.} Counts first, a prefix sum, then
+    the writes into reserved ranges; or pools sized ahead with the free
+    elements reused (Omega\_h's arrays, the dynamic RXMesh's patches).
+    Ours: kernels K4 and K5 of section~\ref{sec:gpu}, and the free-id
+    stacks.
+  \item \emph{Little state, few atomics.} ECL-MIS packs a node's state in a
+    byte \cite{burtscher18}; priorities break ties by a hash, not by an
+    atomic race, so the result does not depend on timing (ours: keys from
+    positions).
+  \item \emph{Not scheduling likely conflicts} \cite{chen20}, and fewer
+    rounds from larger conflict-free sets each round \cite{stroter23}.
+  \item \emph{Hybrid repair.} Let the GPU do the bulk and the CPU the rare
+    hard cases \cite{gdel3d, shontz12}; with transfers to pay for.
+  \item \emph{Portability.} Kokkos (Omega\_h, Deveci et al.), or OpenMP
+    target offload as libb-amr does now (\fn{CLAUDE.md}).
+\end{itemize}
+
+\subsection{Where libhmesh stands}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  question & the literature & libhmesh \\
+  \midrule
+  conflicts & sets (a), colours (b), speculation (c) & sets: tags, (a) \\
+  conflict graph & cavities overlap \cite{ibanez16, mahmoud25} &
+    $d (e, e') \le 2$, regions $V (e)$ \\
+  priority & random, degree, quality & length class, then a hash \\
+  determinism & rarely asked & bit for bit on any npe \\
+  rounds & a concern \cite{stroter23, chen20} & tens a call (measured) \\
+  locality & patches with ribbons \cite{mahmoud21} & leaves with ghosts \\
+  memory & pools, prefix sums & free-id stacks, prefix sums \\
+  surfaces in a flow & \cite{muller09, chentanez15, mahmoud25} & the aim \\
+  \bottomrule
+\end{tabular}
+\end{center}
+What we take from it, for when the rounds go to the device:
+\begin{itemize}[nosep]
+  \item the tags of algorithm~\ref{cb:alg:tags} are already the GPU form
+    (a pass over candidates, a min over points, a check), an independent
+    set chosen each round as in Omega\_h;
+  \item a leaf, with its ghost layer, can be the unit of a thread block,
+    as a patch with its ribbon is in RXMesh;
+  \item the rounds, not the operations, are what to cut: larger sets a
+    round \cite{stroter23}, or fewer, longer kernels;
+  \item a colouring helps smoothing and projection only;
+  \item speculation would lose our bit-for-bit result across process
+    counts unless the winners are still chosen by keys.
+\end{itemize}
+% ======================================================================
 \part{Many processes}
 \label{part:mpi}
 
@@ -5226,6 +5443,75 @@ is often done a few steps later.
   index of a graph, J.\ Combin.\ Theory Ser.\ B 69(2) (1997) 103--109.
 \bibitem{kaiserkang} R.~Kaiser, R.~J.~Kang, The distance-$t$ chromatic
   index of graphs, Combin.\ Probab.\ Comput.\ 23(1) (2014) 90--101.
+\bibitem{ibanez16} D.~Ibanez, M.~S.~Shephard, Mesh adaptation for moving
+  objects on shared memory hardware, Proc.\ 25th International Meshing
+  Roundtable, 2016.
+\bibitem{ibanezthesis} D.~A.~Ibanez, Conformal mesh adaptation on
+  heterogeneous supercomputers, PhD thesis, Rensselaer Polytechnic
+  Institute, 2016.
+\bibitem{mahmoud21} A.~H.~Mahmoud, S.~D.~Porumbescu, J.~D.~Owens, RXMesh:
+  a GPU mesh data structure, ACM Trans.\ Graph.\ 40(4), article 104, 2021.
+\bibitem{mahmoud25} A.~H.~Mahmoud, S.~D.~Porumbescu, J.~D.~Owens, Dynamic
+  mesh processing on the GPU, ACM Trans.\ Graph.\ 44(4), 2025.
+\bibitem{nasre13} R.~Nasre, M.~Burtscher, K.~Pingali, Morph algorithms on
+  GPUs, Proc.\ PPoPP, 2013.
+\bibitem{burtscher18} M.~Burtscher et al., A high-quality and fast maximal
+  independent set implementation for GPUs, ACM Trans.\ Parallel Comput.,
+  2018.
+\bibitem{naumov15} M.~Naumov, P.~Castonguay, J.~Cohen, Parallel graph
+  coloring with applications to the incomplete-LU factorization on the
+  GPU, NVIDIA Technical Report NVR-2015-001, 2015.
+\bibitem{grosset11} P.~Grosset, P.~Zhu, S.~Liu, S.~Venkatasubramanian,
+  M.~Hall, Evaluating graph coloring on GPUs, Proc.\ PPoPP, 297--298, 2011.
+\bibitem{deveci16} M.~Deveci, E.~G.~Boman, K.~D.~Devine, S.~Rajamanickam,
+  Parallel graph coloring for manycore architectures, Proc.\ IEEE IPDPS,
+  2016.
+\bibitem{stroter23} D.~Ströter, A.~Stork, D.~W.~Fellner, Massively
+  parallel adaptive collapsing of edges for unstructured tetrahedral
+  meshes, Proc.\ High-Performance Graphics, 89--99, 2023.
+\bibitem{stroter22} D.~Ströter, J.~S.~Mueller-Roemer, D.~Weber,
+  D.~W.~Fellner, Fast harmonic tetrahedral mesh optimization, Visual
+  Comput., 2022.
+\bibitem{chen20} Z.~Chen, T.-S.~Tan, H.-Y.~Ong, On designing GPU
+  algorithms with applications to mesh refinement, arXiv:2007.00324,
+  2020.
+\bibitem{papageorgiou15} A.~Papageorgiou, N.~Platis, Triangular mesh
+  simplification on the GPU, Visual Comput.\ 31 (2015) 235--244.
+\bibitem{mousa21} M.~H.~Mousa, M.~K.~Hussein, High-performance
+  simplification of triangular surfaces using a GPU, PLOS ONE 16(8),
+  e0255832, 2021.
+\bibitem{pamo25} S.~Oh et al., PaMO: parallel mesh optimization for
+  intersection-free low-poly modeling on the GPU, Comput.\ Graph.\ Forum
+  (Pacific Graphics), 2025.
+\bibitem{gautron23} P.~Gautron, C.~Kubisch, J.~Lorach, Interactive
+  GPU-based decimation of large meshes, SIGGRAPH Talks, 2023.
+\bibitem{shontz12} S.~M.~Shontz, D.~M.~Nistor, CPU-GPU algorithms for
+  triangular surface mesh simplification, Proc.\ 21st International
+  Meshing Roundtable (2012), Springer, 2013.
+\bibitem{navarro11} C.~A.~Navarro, N.~Hitschfeld-Kahler et al., A parallel
+  GPU-based algorithm for Delaunay edge-flips, Proc.\ European Workshop on
+  Computational Geometry (EuroCG), 75--78, 2011.
+\bibitem{gdel3d} T.-T.~Cao, A.~Nanjappa, M.~Gao, T.-S.~Tan, A GPU
+  accelerated algorithm for 3D Delaunay triangulation, Proc.\ ACM I3D,
+  2014.
+\bibitem{komatitsch09} D.~Komatitsch, D.~Michéa, G.~Erlebacher, Porting a
+  high-order finite-element earthquake modeling application to NVIDIA
+  graphics cards using CUDA, J.\ Parallel Distrib.\ Comput.\ 69(5) (2009)
+  451--460.
+\bibitem{cecka11} C.~Cecka, A.~J.~Lew, E.~Darve, Assembly of finite
+  element methods on graphics processors, Int.\ J.\ Numer.\ Meth.\ Engng\
+  85(5) (2011) 640--669.
+\bibitem{muller09} M.~Müller, Fast and robust tracking of fluid surfaces,
+  Proc.\ ACM SIGGRAPH/Eurographics SCA, 237--245, 2009.
+\bibitem{chentanez15} N.~Chentanez, M.~Müller, M.~Macklin, T.-Y.~Kim,
+  Grid-free surface tracking on the GPU, Proc.\ VRIPHYS (Eurographics),
+  91--100, 2015.
+\bibitem{rokosgpu} G.~Rokos, G.~Gorman, P.~H.~J.~Kelly, Accelerating
+  anisotropic mesh adaptivity on nVIDIA's CUDA using texture
+  interpolation, Euro-Par 2011, 387--398.
+\bibitem{damato13} J.~P.~D'Amato, M.~Vénere, A CPU-GPU framework for
+  optimizing the quality of large meshes, J.\ Parallel Distrib.\ Comput.\
+  73(8) (2013) 1127--1134.
 \end{thebibliography}
 
 \end{document}
