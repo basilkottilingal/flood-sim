@@ -2331,6 +2331,104 @@ graph. A colouring made once is fine for operations that do not move the
 graph's distances, as smoothing (the points move, the graph does not).
 
 % ======================================================================
+\subsection{Independent sets and colourings, compared}
+\label{cb:sec:miscol}
+
+Both split a graph's nodes into sets that can run at once. On any graph
+$G = (V, E)$ with $n$ nodes and largest degree $\Delta$:
+\begin{itemize}[nosep]
+  \item an \emph{independent set} $I \subset V$ holds no edge; it is
+    \emph{maximal} (an MIS) when every node outside it has a neighbour
+    in it;
+  \item a \emph{proper $k$-colouring} is a map $c : V \to \{1, \dots,
+    k\}$ with $c (u) \ne c (v)$ on every edge; its classes $C_i = c^{-1}
+    (i)$ are independent sets that cover $V$. The least $k$ is the
+    chromatic number $\chi (G)$, at least the largest clique $\omega
+    (G)$.
+\end{itemize}
+An MIS is one set, chosen so that nothing more fits; a colouring is a
+partition, chosen so that nothing is left out.
+
+\begin{center}
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  & an MIS & a colouring \\
+  \midrule
+  what it gives & one batch & every batch, an order of $k$ \\
+  size & $|I| \ge n / (\Delta + 1)$ & a class of $\ge n / k$ \\
+  how many & --- & $\omega (G) \le \chi (G) \le k \le \Delta + 1$ (greedy) \\
+  parallel rounds & $O (\log n)$ expected (Luby) & $O (\log n / \log \log n)$
+    expected,\\
+  & & bounded degree (Jones--Plassmann \cite{jones}) \\
+  if $G$ changes & made again, on the new graph & stale (lemma
+    \ref{cb:lem:contract}) \\
+  suits & split, collapse, flip & smoothing, projection \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The size of an MIS: every node is in $I$ or next to one in $I$, and a
+node of $I$ covers itself and at most $\Delta$ others, so $n \le |I|
+(\Delta + 1)$. A class of a $k$-colouring is at least $n / k$ by
+pigeonhole, but need not be maximal.
+
+\begin{proposition}[each from the other]
+  \label{cb:prop:miscol}
+  \leavevmode
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item \emph{Colours by repeated MIS.} Let $I_1$ be an MIS of $G$,
+      $I_2$ an MIS of $G - I_1$, and so on. The $I_i$ are the classes of
+      a colouring with at most $\Delta + 1$ colours, each class maximal
+      in what was left.
+    \item \emph{An MIS by sweeping colours.} Given a $k$-colouring, let
+      sweep $i$ add to $I$ every node of $C_i$ with no neighbour in $I$.
+      After $k$ sweeps $I$ is an MIS, and each sweep is one parallel
+      step with no draw: the result is deterministic.
+    \item \emph{One problem in the other.} Let $G \,\square\, K_{\Delta +
+      1}$ have nodes $(v, c)$, $c = 1, \dots, \Delta + 1$, with $(v, c)$
+      joined to $(v, c')$ for $c \ne c'$ and to $(u, c)$ for $uv \in E$.
+      An MIS of it holds exactly one $(v, c)$ for each $v$, and $v
+      \mapsto c$ is a proper $(\Delta + 1)$-colouring of $G$.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) The $I_i$ are disjoint and independent. Every node left after
+  $I_i$ has a neighbour in $I_i$, so its degree in what is left drops by
+  one at least. After $\Delta$ sets the nodes left have no neighbours,
+  and $I_{\Delta + 1}$ takes them all.
+
+  (b) Nodes of one colour are never joined, and each is checked against
+  the $I$ built before it, so $I$ stays independent. A node is left out
+  only when a neighbour is in $I$, so $I$ is maximal.
+
+  (c) The copies of $v$ form a clique: at most one is in the MIS. If none
+  were, each $(v, c)$ would have a neighbour $(u, c)$ in it, $u \in N
+  (v)$, for $\Delta + 1$ values of $c$; but $v$ has at most $\Delta$
+  neighbours, each with one copy in the MIS. Two neighbours $u, v$ with
+  the same $c$ would give joined nodes $(u, c)$, $(v, c)$ in the MIS: so
+  the colouring is proper.
+\end{proof}
+
+(a) is Johnson's greedy colouring \cite{johnson74} made parallel and is
+noted in Luby's paper \cite{luby}; (b) is how deterministic distributed
+MIS algorithms work, after a colour reduction (Linial \cite{linial}),
+with as many rounds as colours instead of $O (\log n)$; (c) is Luby's
+and Linial's reduction of colouring to an MIS. One priority serves both:
+in a round, the nodes whose priority is the least of their
+neighbourhood (still uncoloured) are independent; Luby's rule puts them
+in $I$ and removes their neighbours, Jones and Plassmann's gives each
+the least colour no coloured neighbour has \cite{jones}.
+
+For remeshing. If $H$ stayed fixed, any schedule of batches would be a
+colouring of $H$: a pass needs $\chi (H) \ge \omega (H)$ batches,
+30 at least on the regular triangulation with every edge a candidate
+(figure~\ref{cb:fig:clique}). But a collapse changes $H$, so a colouring
+of the start is not a schedule (section~\ref{cb:sec:stale}): we make
+one independent set a round on the current graph, and
+keep colourings for the moves, where (b) and the tags' keys would give
+a sweep with a fixed number of steps.
+
+% ======================================================================
 \subsection{Rounds by tags on points}
 \label{cb:sec:tags}
 
@@ -5375,143 +5473,198 @@ is often done a few steps later.
 \bibitem{botsch} M.~Botsch, L.~Kobbelt, A remeshing approach to
   multiresolution modeling, Proc.\ Eurographics/ACM SIGGRAPH Symposium on
   Geometry Processing (SGP), 185--192, 2004.
+  \url{https://doi.org/10.1145/1057432.1057457}
 \bibitem{pmp} M.~Botsch, L.~Kobbelt, M.~Pauly, P.~Alliez, B.~L\'evy,
   \emph{Polygon Mesh Processing}, A K Peters, 2010, chapter~6.
+  \url{https://doi.org/10.1201/b10688}
 \bibitem{hoppe} H.~Hoppe, T.~DeRose, T.~Duchamp, J.~McDonald,
   W.~Stuetzle, Mesh optimization, Proc.\ SIGGRAPH '93, 19--26, 1993.
+  \url{https://doi.org/10.1145/166117.166119}
 \bibitem{dey} T.~K.~Dey, H.~Edelsbrunner, S.~Guha, D.~V.~Nekhayev,
   Topology preserving edge contraction, Publications de l'Institut
   Math\'ematique (Beograd) 66 (80), 23--45, 1999.
+  \url{http://elib.mi.sanu.ac.rs/files/journals/publ/86/n080p023.pdf}
 \bibitem{rivara} M.-C.~Rivara, Algorithms for refining triangular grids
   suitable for adaptive and multigrid techniques, Int.\ J.\ Numer.\ Meth.\
   Engng 20, 745--756, 1984.
+  \url{https://doi.org/10.1002/nme.1620200412}
 \bibitem{lindstrom} P.~Lindstrom, G.~Turk, Fast and memory efficient
   polygonal simplification, Proc.\ IEEE Visualization '98, 279--286, 1998.
+  \url{https://doi.org/10.1109/VISUAL.1998.745314}
 \bibitem{luby} M.~Luby, A simple parallel algorithm for the maximal
   independent set problem, SIAM J.\ Comput.\ 15 (1986) 1036--1053.
+  \url{https://doi.org/10.1137/0215074}
 \bibitem{metivier} Y.~M\'etivier, J.~M.~Robson, N.~Saheb-Djahromi,
   A.~Zemmari, An optimal bit complexity randomized distributed MIS
   algorithm, \emph{Distributed Computing} 23 (2011) 331--340.
+  \url{https://doi.org/10.1007/s00446-010-0121-5}
 \bibitem{jones}M.~T.~Jones, P.~E.~Plassmann, A parallel graph coloring
   heuristic, SIAM J.\ Sci.\ Comput.\ 14 (1993) 654--669.
+  \url{https://doi.org/10.1137/0914041}
 \bibitem{freitagpar} L.~Freitag, M.~Jones, P.~Plassmann, A parallel
   algorithm for mesh smoothing, SIAM J.\ Sci.\ Comput.\ 20 (1999)
   2023--2040.
+  \url{https://doi.org/10.1137/S1064827597323208}
 \bibitem{decougny} H.~L.~de~Cougny, M.~S.~Shephard, Parallel refinement
   and coarsening of tetrahedral meshes, Int.\ J.\ Numer.\ Meth.\ Engng\ 46
   (1999) 1101--1125.
+  \url{https://doi.org/10.1002/(SICI)1097-0207(19991110)46:7<1101::AID-NME741>3.0.CO;2-E}
 \bibitem{rokos} G.~Rokos, G.~J.~Gorman, J.~Southern, P.~H.~J.~Kelly, A
   thread-parallel algorithm for anisotropic mesh adaptation, arXiv
   preprint, 2013.
+  \url{https://arxiv.org/abs/1308.2480}
 \bibitem{blelloch} G.~E.~Blelloch, J.~T.~Fineman, P.~B.~Gibbons, J.~Shun,
   Internally deterministic parallel algorithms can be fast, Proc.\ PPoPP,
   181--192, 2012.
+  \url{https://doi.org/10.1145/2145816.2145840}
 \bibitem{brochu} T.~Brochu, R.~Bridson, Robust topological operations for
   dynamic explicit surfaces, SIAM J.\ Sci.\ Comput.\ 31 (4), 2472--2493,
   2009.
+  \url{https://doi.org/10.1137/080737617}
 \bibitem{parmmg} L.~Cirrottola, A.~Froehly, Parallel unstructured mesh
   adaptation using iterative remeshing and repartitioning, Inria Research
   Report RR-9307, 2019.
+  \url{https://inria.hal.science/hal-02386837}
 \bibitem{splitmix} G.~L.~Steele, D.~Lea, C.~H.~Flood, Fast splittable
   pseudorandom number generators, Proc.\ OOPSLA, 453--472, 2014.
+  \url{https://doi.org/10.1145/2660193.2660195}
 \bibitem{misragries} J.~Misra, D.~Gries, A constructive proof of
   Vizing's theorem, Inform.\ Process.\ Lett.\ 41 (3), 131--133, 1992.
+  \url{https://doi.org/10.1016/0020-0190(92)90041-S}
 \bibitem{abi} N.~Alon, L.~Babai, A.~Itai, A fast and simple randomized
   parallel algorithm for the maximal independent set problem, J.\
   Algorithms 7(4) (1986) 567--583.
+  \url{https://doi.org/10.1016/0196-6774(86)90019-2}
+\bibitem{johnson74} D.~S.~Johnson, Approximation algorithms for
+  combinatorial problems, J.\ Comput.\ System Sci.\ 9(3) (1974)
+  256--278.
+  \url{https://doi.org/10.1016/S0022-0000(74)80044-9}
 \bibitem{linial} N.~Linial, Locality in distributed graph algorithms,
   SIAM J.\ Comput.\ 21(1) (1992) 193--201.
+  \url{https://doi.org/10.1137/0221015}
 \bibitem{gebremedhinmanne} A.~H.~Gebremedhin, F.~Manne, Scalable parallel
   graph coloring algorithms, Concurrency: Pract.\ Exper.\ 12(12) (2000)
   1131--1146.
+  \url{https://doi.org/10.1002/1096-9128(200010)12:12<1131::AID-CPE528>3.0.CO;2-2}
 \bibitem{rokoscol} G.~Rokos, G.~Gorman, P.~H.~J.~Kelly, A fast and scalable
   graph coloring algorithm for multi-core and many-core architectures,
   Euro-Par 2015, LNCS 9233 (2015) 414--425.
+  \url{https://doi.org/10.1007/978-3-662-48096-0_32}
 \bibitem{bozdag} D.~Bozdağ, A.~H.~Gebremedhin, F.~Manne, E.~G.~Boman,
   Ü.~V.~Çatalyürek, A framework for scalable greedy coloring on
   distributed-memory parallel computers, J.\ Parallel Distrib.\ Comput.\
   68(4) (2008) 515--535.
+  \url{https://doi.org/10.1016/j.jpdc.2007.08.002}
 \bibitem{gmp} A.~H.~Gebremedhin, F.~Manne, A.~Pothen, What color is your
   Jacobian? Graph coloring for computing derivatives, SIAM Rev.\ 47(4)
   (2005) 629--705.
+  \url{https://doi.org/10.1137/S0036144504444711}
 \bibitem{fouquet} J.-L.~Fouquet, J.-L.~Jolivet, Strong edge colorings of
   graphs and applications to multi-$k$-gons, Ars Combin.\ 16-A (1983)
   141--150.
 \bibitem{erdos} P.~Erdős, Problems and results in combinatorial analysis
   and graph theory, Discrete Math.\ 72 (1988) 81--92.
+  \url{https://doi.org/10.1016/0012-365X(88)90196-3}
 \bibitem{molloyreed} M.~Molloy, B.~Reed, A bound on the strong chromatic
   index of a graph, J.\ Combin.\ Theory Ser.\ B 69(2) (1997) 103--109.
+  \url{https://doi.org/10.1006/jctb.1997.1724}
 \bibitem{kaiserkang} R.~Kaiser, R.~J.~Kang, The distance-$t$ chromatic
   index of graphs, Combin.\ Probab.\ Comput.\ 23(1) (2014) 90--101.
+  \url{https://doi.org/10.1017/S0963548313000473}
 \bibitem{ibanez16} D.~Ibanez, M.~S.~Shephard, Mesh adaptation for moving
   objects on shared memory hardware, Proc.\ 25th International Meshing
   Roundtable, 2016.
+  \url{https://scorec.rpi.edu/reports/view_report.php?id=709}
 \bibitem{ibanezthesis} D.~A.~Ibanez, Conformal mesh adaptation on
   heterogeneous supercomputers, PhD thesis, Rensselaer Polytechnic
   Institute, 2016.
+  \url{https://dspace.rpi.edu/items/bc1adb10-763f-4117-b4fa-5390ab7972a2}
 \bibitem{mahmoud21} A.~H.~Mahmoud, S.~D.~Porumbescu, J.~D.~Owens, RXMesh:
   a GPU mesh data structure, ACM Trans.\ Graph.\ 40(4), article 104, 2021.
+  \url{https://doi.org/10.1145/3450626.3459748}
 \bibitem{mahmoud25} A.~H.~Mahmoud, S.~D.~Porumbescu, J.~D.~Owens, Dynamic
   mesh processing on the GPU, ACM Trans.\ Graph.\ 44(4), 2025.
+  \url{https://doi.org/10.1145/3731162}
 \bibitem{nasre13} R.~Nasre, M.~Burtscher, K.~Pingali, Morph algorithms on
   GPUs, Proc.\ PPoPP, 2013.
+  \url{https://doi.org/10.1145/2442516.2442531}
 \bibitem{burtscher18} M.~Burtscher et al., A high-quality and fast maximal
   independent set implementation for GPUs, ACM Trans.\ Parallel Comput.,
   2018.
+  \url{https://doi.org/10.1145/3291525}
 \bibitem{naumov15} M.~Naumov, P.~Castonguay, J.~Cohen, Parallel graph
   coloring with applications to the incomplete-LU factorization on the
   GPU, NVIDIA Technical Report NVR-2015-001, 2015.
+  \url{https://research.nvidia.com/publication/parallel-graph-coloring-applications-incomplete-lu-factorization-gpu}
 \bibitem{grosset11} P.~Grosset, P.~Zhu, S.~Liu, S.~Venkatasubramanian,
   M.~Hall, Evaluating graph coloring on GPUs, Proc.\ PPoPP, 297--298, 2011.
+  \url{https://doi.org/10.1145/1941553.1941597}
 \bibitem{deveci16} M.~Deveci, E.~G.~Boman, K.~D.~Devine, S.~Rajamanickam,
   Parallel graph coloring for manycore architectures, Proc.\ IEEE IPDPS,
   2016.
+  \url{https://doi.org/10.1109/IPDPS.2016.54}
 \bibitem{stroter23} D.~Ströter, A.~Stork, D.~W.~Fellner, Massively
   parallel adaptive collapsing of edges for unstructured tetrahedral
   meshes, Proc.\ High-Performance Graphics, 89--99, 2023.
+  \url{https://doi.org/10.2312/hpg.20231139}
 \bibitem{stroter22} D.~Ströter, J.~S.~Mueller-Roemer, D.~Weber,
   D.~W.~Fellner, Fast harmonic tetrahedral mesh optimization, Visual
   Comput., 2022.
+  \url{https://doi.org/10.1007/s00371-022-02547-6}
 \bibitem{chen20} Z.~Chen, T.-S.~Tan, H.-Y.~Ong, On designing GPU
   algorithms with applications to mesh refinement, arXiv:2007.00324,
   2020.
+  \url{https://arxiv.org/abs/2007.00324}
 \bibitem{papageorgiou15} A.~Papageorgiou, N.~Platis, Triangular mesh
   simplification on the GPU, Visual Comput.\ 31 (2015) 235--244.
+  \url{https://doi.org/10.1007/s00371-014-1039-x}
 \bibitem{mousa21} M.~H.~Mousa, M.~K.~Hussein, High-performance
   simplification of triangular surfaces using a GPU, PLOS ONE 16(8),
   e0255832, 2021.
+  \url{https://doi.org/10.1371/journal.pone.0255832}
 \bibitem{pamo25} S.~Oh et al., PaMO: parallel mesh optimization for
   intersection-free low-poly modeling on the GPU, Comput.\ Graph.\ Forum
   (Pacific Graphics), 2025.
+  \url{https://doi.org/10.1111/cgf.70267}
 \bibitem{gautron23} P.~Gautron, C.~Kubisch, J.~Lorach, Interactive
   GPU-based decimation of large meshes, SIGGRAPH Talks, 2023.
+  \url{https://doi.org/10.1145/3587421.3595422}
 \bibitem{shontz12} S.~M.~Shontz, D.~M.~Nistor, CPU-GPU algorithms for
   triangular surface mesh simplification, Proc.\ 21st International
   Meshing Roundtable (2012), Springer, 2013.
+  \url{https://doi.org/10.1007/978-3-642-33573-0_28}
 \bibitem{navarro11} C.~A.~Navarro, N.~Hitschfeld-Kahler et al., A parallel
   GPU-based algorithm for Delaunay edge-flips, Proc.\ European Workshop on
   Computational Geometry (EuroCG), 75--78, 2011.
+  \url{https://www.dcc.uchile.cl/TR/2011/TR_DCC-20110315-003.pdf}
 \bibitem{gdel3d} T.-T.~Cao, A.~Nanjappa, M.~Gao, T.-S.~Tan, A GPU
   accelerated algorithm for 3D Delaunay triangulation, Proc.\ ACM I3D,
   2014.
+  \url{https://doi.org/10.1145/2556700.2556710}
 \bibitem{komatitsch09} D.~Komatitsch, D.~Michéa, G.~Erlebacher, Porting a
   high-order finite-element earthquake modeling application to NVIDIA
   graphics cards using CUDA, J.\ Parallel Distrib.\ Comput.\ 69(5) (2009)
   451--460.
+  \url{https://doi.org/10.1016/j.jpdc.2009.01.006}
 \bibitem{cecka11} C.~Cecka, A.~J.~Lew, E.~Darve, Assembly of finite
   element methods on graphics processors, Int.\ J.\ Numer.\ Meth.\ Engng\
   85(5) (2011) 640--669.
+  \url{https://doi.org/10.1002/nme.2989}
 \bibitem{muller09} M.~Müller, Fast and robust tracking of fluid surfaces,
   Proc.\ ACM SIGGRAPH/Eurographics SCA, 237--245, 2009.
+  \url{https://doi.org/10.1145/1599470.1599501}
 \bibitem{chentanez15} N.~Chentanez, M.~Müller, M.~Macklin, T.-Y.~Kim,
   Grid-free surface tracking on the GPU, Proc.\ VRIPHYS (Eurographics),
   91--100, 2015.
+  \url{https://doi.org/10.2312/vriphys.20151338}
 \bibitem{rokosgpu} G.~Rokos, G.~Gorman, P.~H.~J.~Kelly, Accelerating
   anisotropic mesh adaptivity on nVIDIA's CUDA using texture
   interpolation, Euro-Par 2011, 387--398.
+  \url{https://doi.org/10.1007/978-3-642-23397-5_38}
 \bibitem{damato13} J.~P.~D'Amato, M.~Vénere, A CPU-GPU framework for
   optimizing the quality of large meshes, J.\ Parallel Distrib.\ Comput.\
   73(8) (2013) 1127--1134.
+  \url{https://doi.org/10.1016/j.jpdc.2013.03.007}
 \end{thebibliography}
 
 \end{document}
