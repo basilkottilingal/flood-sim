@@ -1819,8 +1819,11 @@ their neighbours, kept as a list made again from the winners' regions)
 rather than over the mesh: $O(n_a / P)$ for $P$ threads, plus one sort
 under (R). The first round of a step tests every edge ($O(n/P)$); after a
 step of advection a few percent of the edges are candidates. The number
-of rounds is $O(\log n)$ in expectation with hashed ties; splits usually
-end in a handful.
+of rounds is $O(\log n / \log \log n)$ with high probability for the
+moves of smoothing and projection, whose graph is fixed
+(proposition~\ref{cb:prop:rounds}); for splits, collapses and flips no
+bound is proved, and the measured rounds grow as a small multiple of
+$\log_2 n$ (section~\ref{cb:sec:nrounds}).
 
 \begin{proposition}[threads and one thread agree]
   \label{prop:det}
@@ -2240,7 +2243,8 @@ differ from the rule as stated:
     positions, the same on every process and in every run, so the
     expectation of (c) holds only as far as the hash behaves as random.
     No round draws again: an edge that loses keeps its key, and wins
-    once its smaller neighbours are gone.
+    once its smaller neighbours are gone: the rounds of Jones and
+    Plassmann, not of Luby (section~\ref{cb:sec:nrounds}).
   \item \emph{One independent set a round, then a new graph.} A batch is
     made, and $H$ is no longer the same graph: the collapses change the
     points, the edges and so the candidates. We do not remove the
@@ -2425,8 +2429,221 @@ colouring of $H$: a pass needs $\chi (H) \ge \omega (H)$ batches,
 (figure~\ref{cb:fig:clique}). But a collapse changes $H$, so a colouring
 of the start is not a schedule (section~\ref{cb:sec:stale}): we make
 one independent set a round on the current graph, and
-keep colourings for the moves, where (b) and the tags' keys would give
-a sweep with a fixed number of steps.
+keep colourings for the moves. \fn{part\_moves} already makes one on the
+fly (the round a point moves in is its colour, section
+\ref{cb:sec:nrounds}); made once, (b) would give later passes a sweep of
+a fixed number of steps.
+
+% ======================================================================
+\subsection{How many rounds}
+\label{cb:sec:nrounds}
+
+Every call with rounds (splits, collapses, flips, and the moves of
+smoothing and projection) has one rule: a candidate wins a round when its
+key is the least of the candidates it conflicts with. The losers keep
+their keys and are tried again in the next round, on the mesh as it then
+is. A winner's neighbours are not removed: this is not Luby's MIS
+(proposition~\ref{cb:prop:luby-general}), where they leave the graph. It
+is the greedy rule in key order, made in parallel: the order of
+Jones and Plassmann's colouring \cite{jones}, with the round as the
+colour.
+
+\begin{proposition}[rounds and rising paths]
+  \label{cb:prop:rounds}
+  Let the conflict graph $G$ be fixed, with $n$ candidates, largest
+  degree $\Delta$, distinct fixed keys, and let every candidate win once
+  (as a point is moved once by a pass of smoothing).
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item $v$ wins in round $r (v) = 1 + \max \{ r (u) : u \sim v,\
+      \mathrm{key} (u) < \mathrm{key} (v) \}$ (1 if there is no such
+      $u$). The rounds are the most nodes on a path whose keys rise.
+    \item If the keys are a uniform random order,
+      \[
+        P (\text{rounds} \ge k) \le \frac{n \, \Delta^{k - 1}}{k!},
+      \]
+      and the rounds are $O (\log n / \log \log n)$ for a bounded
+      $\Delta$, with high probability.
+    \item If the key is a class first (one of $K$), then a random order
+      inside each class, the rounds are at most $K$ times the most nodes
+      on a rising path inside one class, each bounded as in (b).
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) By induction on the key: $v$ waits exactly while a smaller
+  neighbour is left, and wins in the round after the last of them. A
+  chain of rounds $r (v) = k$, $k - 1$, \ldots, 1 is then a path of $k$
+  nodes with falling keys.
+
+  (b) There are at most $n \Delta^{k - 1}$ paths of $k$ nodes (a start,
+  then at most $\Delta$ choices a step), and the $k$ keys of a given path
+  are in rising order with probability $1 / k!$. Sum over the paths.
+  With $k! \ge (k / e)^k$, the bound falls below $1 / n$ once $k \log (k
+  / (e \Delta)) \ge 2 \log n$ (as $n \Delta^{k - 1} / k! \le n (e \Delta /
+  k)^k$), which holds for $k = c \log
+  n / \log \log n$ with a $c$ that depends only on $\Delta$.
+
+  (c) Along a rising path the classes never fall, so the path is at most
+  $K$ runs of one class each; each run is a rising path of the hash
+  inside one class.
+\end{proof}
+
+(b) is Jones and Plassmann's bound \cite{jones}. For the MIS form of the
+same rule, where a winner's neighbours are removed, Blelloch, Fineman and
+Shun \cite{bfs12} showed $O (\log^2 n)$ rounds with high probability for
+one random order, and Fischer and Noever \cite{fn18} $O (\log n)$, which
+is tight. Where our calls stand:
+\begin{itemize}[nosep]
+  \item \emph{Smoothing and projection} (\fn{part\_moves}, section
+    \ref{pr:sec:moves}): the proposition holds as stated. The point
+    graph does not change during a pass (points move, edges stay), and
+    every candidate point moves once. Neighbours may not move together
+    because a move's volume correction reads the current neighbours. The
+    key is a hash of the position, so (b) holds as far as the hash
+    behaves as random. The valence bounds $\Delta$, about 6 to 10.
+  \item \emph{Splits, collapses and flips}: not proved. The graph changes
+    every round (a split makes edges, some still long; a collapse moves
+    a point and makes short edges; a flip changes valences), new
+    candidates come and old ones stop being candidates. Splits and
+    collapses also put the length class first: (c) bounds a fixed graph,
+    with $K$ the classes in use (half an octave each, so a few).
+\end{itemize}
+
+\textbf{Measured} (one process, a copy of the library that counts the
+rounds; \fn{bench\_part\_remesh.c}'s refinement to $L' = 0.6\,L$ at
+growing \fn{TRI}, depth 1 for the two smallest and 2 for the others; the
+rounds are the same on any number of processes; the counts include the
+last, empty round):
+
+\begin{center}
+\begin{tabular}{@{}r r r r r r r r@{}}
+  \toprule
+  triangles & split cand. & split & split (setup) & collapse & flip &
+    smooth & project \\
+  \midrule
+  39368   & 12355   & 7  & 12 & 24 & 18 & 16 & 17 \\
+  75370   & 24805   & 9  & 13 & 29 & -- & 17 & 17 \\
+  157250  & 49884   & 8  & 14 & 26 & 18 & 17 & 17 \\
+  305056  & 97116   & 8  & 15 & 36 & -- & 19 & 17 \\
+  607276  & 200409  & 9  & 14 & 35 & 15 & 18 & 18 \\
+  1224312 & 382249  & 8  & 15 & 43 & -- & 20 & 19 \\
+  2444934 & 808848  & 10 & 15 & 35 & 17 & 19 & 19 \\
+  4890764 & 1576061 & 10 & 17 & 38 & -- & 21 & 19 \\
+  \midrule
+  \multicolumn{2}{@{}l}{rounds over $\log_2 n$} & 0.46 & 0.78 & 1.6--1.7 &
+    0.8--1.2 & 1.0 & 1.1--0.9 \\
+  \multicolumn{2}{@{}l}{added a doubling of $n$} & 0.3 & 0.6 & 2.1 & ---
+    & 0.6 & 0.4 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The triangles are those after the collapses; ``split (setup)'' is the
+setup's split of the even mesh to $L$. The flips were run with
+\fn{hm\_flip\_valence (M, 25)}, not the bench's one sweep, whose cap of
+four rounds every size reaches.
+\begin{itemize}[nosep]
+  \item Over 124 times the triangles, the rounds of every call grow by a
+    few: a constant fraction of $\log_2 n$, as for a logarithm. The range
+    cannot tell $\log n$ from $\log n / \log \log n$; the flips do not
+    grow at all here.
+  \item The collapses take the most rounds and vary most: a collapse's
+    region is large (two stars), so the conflict graph has a high degree
+    and the first rounds take about 11\,\% of the candidates each
+    (2.81, 2.50, 2.24, \ldots\ million at 4.9 million triangles); the
+    last few rounds are a tail of one to three candidates, edges that
+    earlier collapses made short.
+  \item A smoothing round takes about 15\,\% of the points at first, a
+    flip round 25 to 35\,\% of the candidates.
+\end{itemize}
+
+\textbf{Many pieces.} A mesh of several disconnected manifolds (drops,
+bubbles) takes no fewer rounds than one connected mesh of as many
+candidates, unless its pieces are very small. Pieces never conflict, so
+they share the rounds: the rounds are the most of any piece's, $\max_i
+r_i$, not their sum. But every rising path lies in one piece, and the
+count of paths in (b) sums over the pieces to the same $n \Delta^{k -
+1}$: with $c$ pieces of $n / c$ candidates,
+\[
+  P \bigl( \max_i r_i \ge k \bigr) \le \sum_i \frac{(n / c) \,
+  \Delta^{k - 1}}{k!} = \frac{n \, \Delta^{k - 1}}{k!},
+\]
+the bound of one mesh of $n$. The longest rising path is a local
+extreme, and more pieces are more chances for it. Fewer rounds come
+only (i) from pieces smaller than the bound, as a piece of $m$
+candidates ends within $m$ rounds (drops of a few dozen triangles), or
+(ii) from one piece holding most of the mesh, whose rounds are then
+those of its own size, a logarithm less (the table: 124 times fewer
+triangles, 2 to 5 rounds fewer, 14 for collapses). Not measured. On many
+processes a process holding only small pieces is done early and waits
+out the global rounds (they end when the sum of candidates is zero): a
+cost of balance, not of rounds.
+
+\textbf{Sparse candidates.} A surface remeshed every step of a flow has
+few candidates: a step moves the points by a fraction of a cell, and
+only the edges stretched or squeezed past the band qualify, a fraction
+$f$ of them, well under one percent. This is an argument, not a
+proposition: how dense the conflict graph is among the candidates
+depends on the flow and cannot be known in advance.
+\begin{itemize}[nosep]
+  \item Proposition~\ref{cb:prop:rounds} counts paths of candidates
+    only, so its $\Delta$ is a candidate's degree among the candidates.
+    Were the candidates spread at random, it would be about $\Delta_c =
+    f D$, $D$ the degree of the whole conflict graph (88 for collapses on
+    the regular triangulation, section~\ref{cb:sec:edgecol}): below one
+    for $f$ under about one percent. The candidates' conflict graph then
+    falls apart into small clusters.
+  \item A given candidate then waits $k$ rounds or more with probability
+    at most $\Delta_c^{k - 1} / k!$: almost every candidate is done in
+    one or two rounds.
+  \item The call ends with its last candidate, though: the least $k$ with
+    $n_c \, \Delta_c^{k - 1} / k! < 1$, $n_c$ the candidates, about $\log
+    n_c / \log (k / (e \Delta_c))$. It still grows with $n_c$, but
+    slowly, and the more slowly the sparser. A handful of rounds in
+    practice, not $O (1)$ in theory.
+  \item Against it: candidates are not random. A flow stretches or
+    squeezes a whole region, so they come in clusters, inside which the
+    degree is that of the whole graph and the rounds those of the
+    cluster's size. Splits and collapses also make candidates for later
+    rounds (an edge to the opposite corner still long, an edge made
+    short).
+\end{itemize}
+
+Measured: the steady case of \fn{bench\_part\_remesh.c} (\fn{STEADY=10}:
+remeshed to $L' = 0.6\,L$, then ten steps of an advection and one
+remeshing iteration, the wide band \fn{LMIN\_F=0.6667}, flips with 25
+sweeps so that their cap is not reached), one process, the copy that
+counts the rounds; the median of the ten steps and the range, the last,
+empty round included; every run passes \fn{hm\_check}:
+
+\begin{center}
+\begin{tabular}{@{}r c c c c c c@{}}
+  \toprule
+  triangles & candidates, \% of the edges & split & collapse & flip &
+    smooth & project \\
+  & split / collapse / flip & & & & & \\
+  \midrule
+  41038   & 0.10 / 0.20 / 0.17 & 2 (2--3) & 4 (2--7) & 4 (2--6) & 16
+    (15--18) & 17 (15--18) \\
+  164936  & 0.08 / 0.18 / 0.16 & 2 (2--3) & 5.5 (3--7) & 4.5 (3--8) & 17.5
+    (17--19) & 17.5 (17--19) \\
+  670940  & 0.07 / 0.16 / 0.13 & 3 (2--3) & 5 (3--10) & 6 (4--10) & 18.5
+    (17--20) & 19 (17--20) \\
+  2685486 & 0.07 / 0.16 / 0.13 & 3 (2--4) & 5.5 (4--10) & 6 (5--10) & 19
+    (18--21) & 20 (19--21) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}[nosep]
+  \item With 0.07 to 0.2\,\% of the edges as candidates, splits take one
+    or two rounds of work, collapses and flips three to five; the most
+    (ten) come in the first steps after the preparation. Against the
+    refinement (24 to 43 rounds of collapses) that is close to $O (1)$:
+    over 65 times the triangles, one or two rounds more.
+  \item Smoothing and projection are not sparse: every point moves in
+    every pass (the candidates are the points, a third of the edges' count), so
+    their rounds are those of the refinement, 16 to 21, and they now set
+    the rounds of a step. Smoothing only the points near the step's
+    changes would make them sparse too (not done).
+\end{itemize}
 
 % ======================================================================
 \subsection{Rounds by tags on points}
@@ -3823,6 +4040,8 @@ Winners a round, 3D:
   \item collapses: 15257 in 3D (439 in 2D), 118657 edges left below
     $0.8\,L$ (refused by the tests: the link, a turn, $\frac43 L$).
 \end{itemize}
+How the rounds grow with the mesh, from 39 thousand to 4.9 million
+triangles: section~\ref{cb:sec:nrounds}.
 On a curve the splits never compete and the rounds count the halvings of
 the longest edge; a third of the points win a smoothing round (two
 neighbours each).
@@ -5513,6 +5732,13 @@ is often done a few steps later.
   thread-parallel algorithm for anisotropic mesh adaptation, arXiv
   preprint, 2013.
   \url{https://arxiv.org/abs/1308.2480}
+\bibitem{bfs12} G.~E.~Blelloch, J.~T.~Fineman, J.~Shun, Greedy
+  sequential maximal independent set and matching are parallel on
+  average, Proc.\ SPAA, 308--317, 2012.
+  \url{https://doi.org/10.1145/2312005.2312058}
+\bibitem{fn18} M.~Fischer, A.~Noever, Tight analysis of parallel
+  randomized greedy MIS, Proc.\ SODA, 2152--2160, 2018.
+  \url{https://doi.org/10.1137/1.9781611975031.140}
 \bibitem{blelloch} G.~E.~Blelloch, J.~T.~Fineman, P.~B.~Gibbons, J.~Shun,
   Internally deterministic parallel algorithms can be fast, Proc.\ PPoPP,
   181--192, 2012.
