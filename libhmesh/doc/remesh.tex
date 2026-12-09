@@ -553,6 +553,171 @@ wide band's has 323\,152 triangles, smallest angle $12.6^\circ$).
     flow; more of them, or remeshing until no candidate is left, would.
 \end{itemize}
 
+\textbf{Smoothing near the changes, or now and then.} In the steady case
+the moves set a step's rounds (18 a pass, section~\ref{cb:sec:nrounds})
+and take 40\,\% of its time (1.12 of 2.83\,s below), though the
+operations change only about 200 points a step (the mean; 116 the
+median), of 160 thousand. Two ways to do
+less, and their sum:
+\begin{itemize}[nosep]
+  \item \emph{near the changes} (\fn{ring}$r$): smooth and project only
+    the points the step's splits, collapses and flips made, moved or
+    gave another valence, grown by $r$ rings (the \fn{keep} argument of
+    \fn{hm\_smooth} and \fn{hm\_project}), every step;
+  \item \emph{now and then} (\fn{every}$N$): every point, every $N$
+    steps, none between;
+  \item \emph{both} (\fn{ring}$r$\fn{full10}): the rings every step,
+    every point every tenth step.
+\end{itemize}
+The same steady case as above: 200 steps, 0.33 million triangles, the
+wide band, one process, but flips with 25 sweeps (so \fn{full} is not
+quite the wide line of figure~\ref{fig:quality}). The variants are a copy
+of the benchmark, not the library: it finds the changed points by
+comparing positions and valences before and after the operations (the
+partitioned calls renumber the points). The nine ran at once, one core
+each, so their times compare; each passes \fn{hm\_check}, and a second
+run gave the same quality bit for bit (tables
+\fn{remesh-smooth-*.dat}).
+
+\begin{figure}[H]
+\centering
+\pgfplotsset{sm/.style={width=0.47\linewidth, height=0.3\linewidth,
+    grid=major, grid style={gray!20}, xmin=0, xmax=201,
+    tick label style={font=\scriptsize}, label style={font=\small},
+    title style={font=\small, yshift=-1ex}, unbounded coords=jump,
+    every axis plot/.append style={line width=0.7pt, mark=none}},
+  sfull/.style={black}, sr1/.style={c1}, sr2/.style={c2},
+  sr2f/.style={c3, line width=1pt}, se5/.style={c0, densely dashed,
+    line width=0.5pt}, snone/.style={black!40, dashed}}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 3, horizontal sep=1.6cm,
+    vertical sep=1.5cm, xlabels at=edge bottom}, sm, xlabel={step}]
+  \nextgroupplot[title={smallest angle (degrees)}, legend to name=smleg,
+      legend columns=3, legend style={font=\small, draw=none}]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-full.dat};
+    \addlegendentry{every point, every step}
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-ring1.dat};
+    \addlegendentry{one ring}
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-ring2.dat};
+    \addlegendentry{two rings}
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-ring2full10.dat};
+    \addlegendentry{two rings, all every 10}
+    \addplot[se5] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-every5.dat};
+    \addlegendentry{all every 5}
+    \addplot[snone] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-none.dat};
+    \addlegendentry{no smoothing}
+  \nextgroupplot[title={triangles with an angle below $30^\circ$ (\%)},
+      ymode=log]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-ring2full10.dat};
+    \addplot[se5] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-every5.dat};
+    \addplot[snone] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-none.dat};
+  \nextgroupplot[title={radius ratio $2r/R$: mean}]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-ring2full10.dat};
+    \addplot[se5] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-every5.dat};
+    \addplot[snone] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-none.dat};
+  \nextgroupplot[title={edge length$/L'$: standard deviation}]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-ring2full10.dat};
+    \addplot[se5] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-every5.dat};
+    \addplot[snone] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-none.dat};
+  \nextgroupplot[title={points moved a step}, ymode=log]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=moved] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=moved] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=moved] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=moved] {remesh-smooth-ring2full10.dat};
+  \nextgroupplot[title={volume change from step 0}]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-ring2full10.dat};
+    \addplot[se5] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-every5.dat};
+    \addplot[snone] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-none.dat};
+\end{groupplot}
+\end{tikzpicture}
+
+\pgfplotslegendfromname{smleg}
+\caption{Which points to smooth and project, through 200 steps of the
+  steady case (0.33 million triangles, the wide band, one process):
+  every point every step, the points the step's operations changed and
+  one or two rings around them, two rings with every point every tenth
+  step, every point every fifth step, or none.}
+\label{fig:smoothnear}
+\end{figure}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{smallest angle} & below & $2r/R$ & steps &
+    points & moves & operations & a step \\
+  & step 200 & worst & $30^\circ$ & mean & $< 5^\circ$ & moved & (s) &
+    (thousands) & (s) \\
+  \midrule
+  every point     & 21.4 & 14.5 & 0.014\,\% & 0.954 & 0   & 158\,694 & 1.12 & 60  & 2.83 \\
+  ring 0          & 3.6  & 0.2  & 0.85\,\%  & 0.929 & 35  & 1\,132   & 0.15 & 408 & 1.71 \\
+  ring 1          & 17.9 & 12.3 & 0.23\,\%  & 0.938 & 0   & 3\,242   & 0.16 & 220 & 1.66 \\
+  ring 2          & 21.3 & 12.8 & 0.11\,\%  & 0.941 & 0   & 5\,769   & 0.17 & 153 & 1.68 \\
+  ring 1, all /10 & 23.4 & 14.2 & 0.031\,\% & 0.952 & 0   & 17\,467  & 0.24 & 115 & 1.71 \\
+  ring 2, all /10 & 23.8 & 14.5 & 0.020\,\% & 0.952 & 0   & 18\,779  & 0.24 & 80  & 1.70 \\
+  all /5          & 17.4 & 0.0  & 0.054\,\% & 0.953 & 122 & 159\,340 & 0.20 & 98  & 1.71 \\
+  all /10         & 12.5 & 0.0  & 0.082\,\% & 0.952 & 177 & 159\,634 & 0.10 & 135 & 1.66 \\
+  none            & 0.0  & 0.0  & 8.2\,\%   & 0.873 & 200 & 0        & 0    & 409 & 2.36 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The worst is the smallest angle over the 200 steps; ``points moved'' the
+mean over the steps that smooth; ``moves'' the time of smoothing and
+projection a step, over all steps; ``operations'' the splits, collapses
+and flips of the 200 steps; ``a step'' the whole step (advection,
+operations, moves, and the quality measured, the same for all).
+
+\begin{itemize}[nosep]
+  \item \emph{Smoothing repairs the step's own operations.} A step's
+    splits, collapses and flips leave nearly flat triangles (the first
+    step without smoothing: smallest angle $1.2^\circ$); that step's
+    smoothing removes them. Smoothing now and then leaves them in
+    between: an angle below $5^\circ$ in 122 of the 200 steps every
+    fifth step, 177 every tenth (below $1^\circ$ in 36 and 136), though
+    the mean $2r/R$ at step 200 looks like the full one's. A flat
+    triangle breaks the normals, the projection and the volume's
+    gradient: not an option.
+  \item \emph{Near the changes alone, the tail widens and the mesh
+    churns.} With a ring or two the angles stay away from 0 (worst
+    $12.3^\circ$, $12.8^\circ$; with none, $0.2^\circ$), but 8 to 16
+    times more triangles have an angle below $30^\circ$ and the lengths
+    spread (sd 0.13 against 0.12). The points left unrelaxed make
+    candidates for the next steps: 2.5 to 3.7 times the operations (153
+    and 220 thousand against 60). The moves cost a seventh, but the
+    step falls only to 1.68\,s, the time of every other variant.
+  \item \emph{Both keep the quality, at 60\,\% of the time.} Two rings
+    every step and every point every tenth step: smallest angle
+    $23.8^\circ$ (full: $21.4^\circ$), 0.020\,\% below $30^\circ$
+    (0.014), $2r/R$ 0.952 (0.954), never below $14.5^\circ$; 8.5 times
+    fewer points moved, 1.3 times the operations, a step 1.70\,s
+    against 2.83. One ring with the same full pass is close (0.031\,\%
+    below $30^\circ$, 115 thousand operations).
+  \item \emph{The rounds.} The moves near the changes are sparse but
+    clustered (the rings are the clusters): 10.6 to 12.7 rounds a pass
+    against 18, not the few of the sparse edge operations, the
+    ``against it'' of section~\ref{cb:sec:nrounds}.
+  \item \emph{The volume.} Fewer moves change it less: $-4.5 \cdot
+    10^{-5}$ with every point, $-1.9 \cdot 10^{-5}$ with both, $-0.2$
+    to $-0.6 \cdot 10^{-5}$ with the rings alone.
+  \item \emph{Not measured}: other flows and sizes, many processes (where
+    each round is an exchange, and the operations' rounds cost more than
+    the moves'), and a library way to pass the changed points (here
+    found by comparison; the operations could mark them).
+\end{itemize}
+
+
 % ======================================================================
 \section{The four operations}
 \label{sec:ops}
@@ -2642,8 +2807,218 @@ empty round included; every run passes \fn{hm\_check}:
     every pass (the candidates are the points, a third of the edges' count), so
     their rounds are those of the refinement, 16 to 21, and they now set
     the rounds of a step. Smoothing only the points near the step's
-    changes would make them sparse too (not done).
+    changes makes them sparse, but clustered: 11 to 13 rounds
+    (figure~\ref{fig:smoothnear}). A colouring of the points kept from
+    step to step makes every pass 7 or 8 rounds at any size
+    (section~\ref{cb:sec:movecol}).
 \end{itemize}
+
+% ======================================================================
+\subsection{The moves in a constant number of rounds}
+\label{cb:sec:movecol}
+
+Smoothing and projection move points, and a pass needs rounds only
+because a move reads its neighbours. What the round rule needs is an
+independent set of the point graph; what makes the number of rounds
+constant is a colouring of it, kept from step to step.
+
+\textbf{What a move reads.} Smoothing (\fn{smooth\_adjust}) takes the
+volume's gradient at $v$, a sum over $v$'s triangles, and tests whether
+any of them turns: it reads the positions of $v$'s neighbours.
+Projection has no adjustment, but \fn{hm\_vertex\_move} tests (A1),
+that every edge at $v$ still fits its cells, from the neighbours'
+positions. Both read the one-ring of $v$ and write $v$ alone.
+
+\begin{lemma}[the moves' conflicts]
+  \label{cb:lem:moveconf}
+  Let $G$ be the point graph (the mesh's points and edges). Moves of a
+  set $I$ of points with no edge between them, made at once, give the
+  mesh, the volume and the tests' answers that they give one after the
+  other, in any order. Two neighbours do not, in general.
+\end{lemma}
+\begin{proof}
+  A triangle's three points are pairwise joined, so no triangle holds two
+  points of $I$: their stars are disjoint. A move of $v$ reads the
+  positions of $v$'s one-ring, which holds no other point of $I$, so
+  every test and gradient is the same whichever of the others moved
+  before. The volume $\sum_t \det (a, b, c) / 6$ changes in the triangles
+  of the moved points only, each triangle in at most one of them, so the
+  changes add. Two neighbours share two triangles: the second move's
+  gradient and turn test depend on the first.
+\end{proof}
+
+So the conflict graph of the moves is $G$ itself, on the candidate
+points: a round is an independent set of $G$ (distance one), and a pass
+is a partition of the candidates into such sets, a colouring of $G$.
+Today's rounds (\fn{part\_moves}) find that colouring anew in every pass,
+by keys: the round of a point is its colour, and their number is the
+longest rising path of keys (proposition~\ref{cb:prop:rounds}), 16 to 22
+a pass, growing slowly with the mesh (table below).
+
+\begin{proposition}[a pass in as many rounds as colours]
+  \label{cb:prop:movecol}
+  \leavevmode
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item Given a proper colouring of $G$ with $k$ colours, a pass that
+      moves the candidates of colour 1, then of colour 2, and so on,
+      takes $k$ rounds, for any number of points. Only the colours that
+      candidates hold cost a round.
+    \item The colouring that gives each point the least colour no
+      neighbour has, in any order, has at most $\Delta + 1$ colours,
+      $\Delta$ the largest valence.
+    \item If the surface is closed of genus 0 (a sphere, or several
+      disjoint ones), $G$ is planar, every subgraph of it has a point of
+      valence at most 5, and the colouring in smallest-last order
+      \cite{matulabeck} has at most 6 colours, whatever the valences.
+    \item The colouring holds for every pass of a step: smoothing and
+      projection move points but make and remove no edge.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) By lemma~\ref{cb:lem:moveconf}, one colour is one round. (b) A
+  point has at most $\Delta$ coloured neighbours, so one of the colours
+  $0, \dots, \Delta$ is free. (c) A triangulation of the sphere with
+  $n$ points has $3n - 6$ edges (Euler), so its mean valence is below 6
+  and some point has valence 5 or less; a subgraph of a planar graph is
+  planar, so the same holds in it. Removing a point of least valence
+  again and again, and colouring in the reverse order, each point meets
+  at most 5 coloured neighbours. (d) The colouring is of $G$, which the
+  moves do not change.
+\end{proof}
+
+\textbf{Keeping the colouring.} The step's splits, collapses and flips
+change $G$, but only a little and only where they act. The colours ride
+along with the points (a point field, which the partitioned calls move
+with the points), and after the operations the colouring is repaired:
+\begin{enumerate}[nosep]
+  \item each point compares its colour with its neighbours' (one
+    exchange of colours on the ghosts); on an edge whose two ends hold
+    one colour, the end with the larger key drops it; a new point has
+    none;
+  \item the points without a colour take, in rounds of Jones and
+    Plassmann \cite{jones}, the least colour no neighbour has: a point
+    takes it when its key is below that of every uncoloured neighbour.
+\end{enumerate}
+After step 1 no edge has one colour at both ends among the coloured
+points, and step 2 colours each remaining point against all its
+neighbours, so the colouring is proper again, with at most $\Delta + 1$
+colours by (b). The points dropped are few and scattered, so step 2 is
+the sparse case of section~\ref{cb:sec:nrounds}: a few rounds. The keys
+are hashes of positions and the rule picks by them alone, so the
+colouring is the same on any number of processes.
+
+A step's moves then take one exchange, the repair's few rounds, and
+$k$ rounds a pass, $k \le \Delta + 1$: a number that does not depend on
+the size of the mesh.
+
+\textbf{Measured} (the steady case of \fn{bench\_part\_remesh.c}, the
+wide band, flips with 25 sweeps, one process; a copy of the benchmark
+that colours the point graph after each step's operations, repairs it as
+above, checks it on every edge, and makes a fresh colouring every
+twentieth step for comparison; 40 steps, and 200 at 0.33 million
+triangles; the counts are rounds with work, not the last, empty one):
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r c c c c c c@{}}
+  \toprule
+  & & & \multicolumn{3}{c}{a fresh colouring} &
+    \multicolumn{2}{c}{repaired, a step} & today \\
+  \cmidrule(lr){4-6} \cmidrule(lr){7-8} \cmidrule(l){9-9}
+  triangles & points & $\Delta$ & JP rounds & JP colours & smallest-last
+    & recoloured & rounds & a pass \\
+  \midrule
+  40\,816     & 20\,410     & 7--8 & 14--16 & 7 & 5   & 24  & 2 (3) & 17 (18) \\
+  164\,516    & 82\,260     & 8    & 16--17 & 7 & 5   & 47  & 2 (4) & 17.5 (19) \\
+  316\,962    & 158\,483    & 8    & 17--19 & 7 & 5--6 & 48  & 2 (3) & 18 (21) \\
+  668\,628    & 334\,316    & 8    & 17--19 & 7 & 5   & 194 & 2 (4) & 18.5 (20.5) \\
+  2\,677\,072 & 1\,338\,538 & 8--9 & 17--20 & 7 & 5   & 768 & 2 (4) & 19.5 (22) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+$\Delta$ is the largest valence; ``recoloured'' the points dropped by the
+repair, the median of the steps (the first step, just after the
+preparation, drops more: 550 to 29\,406); ``rounds'' the repair's, the
+median and (the most); ``today'' the rounds of a pass of \fn{part\_moves}
+by keys, the median of smoothing and projection and (the most). The
+repaired colouring had 7 or 8 colours at every step, was proper at
+every step (every edge checked) and did not drift over 200 steps.
+
+\begin{itemize}[nosep]
+  \item \emph{The rounds are constant.} With the colouring kept, a pass
+    of smoothing or of projection takes as many rounds as colours: 7 or
+    8 at every size, from 41 thousand to 2.7 million triangles, against
+    17 to 19.5 by keys, which keep growing with the mesh. A step's moves
+    (a smoothing and a projection) take about $2 + 2 \times 8 = 18$
+    rounds against 34 to 39, and the 18 do not grow.
+  \item \emph{The repair is sparse.} About one point in 850 to 3300 is
+    recoloured a step (24 to 768 at these sizes), in 2 rounds, never more
+    than 4: the sparse candidates of section~\ref{cb:sec:nrounds}, with
+    no clusters to make them long.
+  \item \emph{Fewer colours are possible.} Smallest-last finds 5 colours
+    (6 once), as (c) allows, against 7 for Jones and Plassmann; it is a
+    sequential order, though, and the repair's least free colour drifts
+    toward $\Delta + 1$ anyway. Seven or eight is what the parallel
+    rules give.
+  \item \emph{A fresh colouring costs as much as a pass by keys} (14 to
+    20 rounds, the same longest rising path): it is made once, at the
+    start, and the repair keeps it.
+  \item \emph{Not built.} The library's moves still find their rounds by
+    keys. Moving colour by colour changes the order of the moves, so the
+    mesh would differ from today's (but be the same on any number of
+    processes). The repair's exchange of colours could ride with the
+    ghosts' refresh after the operations.
+\end{itemize}
+
+\textbf{Does the order of the moves matter?} Moving colour by colour
+instead of by keys changes the order of the moves. What has been
+studied:
+\begin{itemize}[nosep]
+  \item \emph{The order changes how fast more than where.} Shontz and
+    Knupp \cite{shontzknupp} compare orders of the points (random, the
+    worst patch first, others) for local smoothing by optimisation,
+    which works like Gauss--Seidel, by the time to reach a given
+    quality: an order helped most when the mesh started far from its
+    best, and none was best throughout.
+  \item \emph{A sweep's result depends on its order.} That is why
+    Freitag, Jones and Plassmann \cite{freitagpar} smooth independent
+    sets at once, colour by colour: a parallel sweep is another order,
+    the same on any number of processors. The measurements they report
+    are of its scaling; we found none of its final quality against a
+    sequential sweep.
+  \item \emph{Jacobi against random orders.} Yang, Rushmeier and
+    Ivrissimtzis \cite{yangorder} compare Laplacian smoothing done
+    synchronously (Jacobi: the graph Laplacian applied to every point at
+    once) with two orders drawn at random.
+  \item \emph{The order for the cache.} Aupy, Park and Raghavan
+    \cite{aupy} order the points for locality (breadth first is best
+    there), and measure the time of a pass.
+  \item \emph{Smoothing can break a mesh.} A sweep moving each point to
+    its neighbours' centroid may not even leave a valid triangulation
+    (Amenta, Bern and Eppstein \cite{amentabern}), which our turn
+    test guards against.
+\end{itemize}
+Here the order matters little, by construction. The smoothing targets
+are computed from the positions at the start of the pass (Jacobi, after
+proposition~\ref{prop:smooth}), and the projection's are closest points
+on a fixed reference: neither depends on the order. The order enters
+in two places only:
+\begin{enumerate}[nosep]
+  \item the volume correction projects each move onto the plane of $v$'s
+    \emph{current} volume gradient, which a neighbour's earlier move
+    tilts a little: it changes the small component that is taken out,
+    not the tangential move;
+  \item a test may refuse a move (a turn, (A1), the box) depending on
+    whether a neighbour moved first, which should be rare (not
+    counted).
+\end{enumerate}
+Inside one colour, or one round, the order does not matter at all
+(lemma~\ref{cb:lem:moveconf}). So the colour order would give a mesh a
+little different from today's, the same on any number of processes, and
+of the same quality as far as the argument goes. Not measured: a copy
+of the library with the colour put before the hash in the point's key
+would compare the two orders in the steady case (quality, volume, and
+how far the meshes drift apart).
 
 % ======================================================================
 \subsection{Rounds by tags on points}
@@ -4705,6 +5080,279 @@ on a busy machine, spread by 22 to 72\,\% on 8 processes; the one above,
 on an idle machine, by at most 5\,\%.
 
 % ======================================================================
+\section{Fewer messages for the rounds}
+\label{pr:sec:comm}
+
+A round of the partitioned calls costs two exchanges with the peers (the
+candidates, then the changes: section~\ref{pr:sec:messages}) and one
+\fn{MPI\_Allreduce} to learn whether any process has a candidate left. A
+pass of smoothing or of projection takes 14 to 22 rounds
+(section~\ref{cb:sec:nrounds}), and the number grows with the mesh. On
+many processes each round costs at least the latency of its messages
+and of a reduction over all of them, whatever the work. This section
+collects what has been done to need fewer messages for an independent
+set or a colouring on a partitioned graph, states what of it holds for
+our rounds, with proofs, and measures it on our meshes.
+
+One constraint shapes the choice: our rounds give the same mesh on any
+number of processes (section~\ref{pr:sec:why}), because every decision
+is made by keys computed from positions. A method whose outcome depends
+on the partition is out, however few messages it needs.
+
+\subsection{What has been done}
+
+\begin{itemize}
+  \item \emph{Interior first, boundary later.} A point all of whose
+    neighbours a process owns is \emph{interior}; the others are
+    \emph{boundary}. Interior points can be decided with no message.
+    Bozdağ, Gebremedhin, Manne, Boman and Çatalyürek build distributed
+    greedy colouring on this split, the boundary coloured in supersteps
+    that bundle the messages, and report speedups gained in part by
+    communicating less often \cite{boman05, bozdag}.
+  \item \emph{The processor's rank as the priority.} Adams
+    \cite{adams98} (multigrid coarsening on finite-element meshes) lets a
+    process select a point only if no neighbour lies on a process of
+    higher rank; points of its own it selects in any order, with no
+    message. The number of outer iterations is at most the longest
+    \emph{weaving monotonic path}, a chain of cut edges along which the
+    rank rises (his lemma 3.2), and on a good partition of a large mesh
+    that is about the number of parts that meet at a point: some four
+    iterations in 3D, whatever the size. The synchronous version is
+    deterministic for a given partition; the asynchronous one is not.
+  \item \emph{Asynchronous, along the priorities.} Kanewala, Zalewski
+    and Lumsdaine \cite{kanewala17} orient each edge from the higher
+    priority to the lower (a directed acyclic graph) and let a vertex
+    decide as soon as those above it have: no synchronous rounds, and
+    messages only along cut edges. They report it faster than
+    distributed versions of Luby's algorithm.
+  \item \emph{Two ghost layers.} Bogle, Slota, Boman, Devine and
+    Rajamanickam \cite{bogle22} colour graphs over many GPUs with one
+    ghost layer and with two (D1 and D1-2GL): the second layer lets a
+    process settle more conflicts itself, so fewer rounds of collective
+    communication are needed, for larger exchanges; their colourings use
+    at most about 10\,\% more colours than Zoltan's in all but one case,
+    up to 76.7 billion edges on 128 GPUs.
+  \item \emph{Speculate, then repair.} Colour tentatively, find the
+    conflicts on the boundary, colour them again
+    \cite{gebremedhinmanne, bozdag}: in distributed memory this has been
+    found to scale better than Jones and Plassmann's independent sets.
+  \item \emph{Few rounds, in theory.} In the massively parallel model
+    (machines of $\tilde O (n)$ bits), Ghaffari, Gouleakis, Konrad,
+    Mitrović and Rubinfeld \cite{ghaffari18} find an MIS in $O (\log \log
+    \Delta)$ rounds: a sparsified rule for $O (\log \log \Delta)$
+    rounds, after which the degree is polylogarithmic and one machine
+    finishes. The device behind such bounds is to gather a vertex's
+    neighbourhood of radius $t$ and simulate $t$ rounds at once.
+  \item \emph{No conflicts across processes at all.} Freeze the
+    partition's interfaces, remesh the interiors, then repartition so
+    that the interfaces move (ParMmg \cite{parmmg}): no independent set
+    spans two processes, at the price of a migration each time.
+\end{itemize}
+
+\subsection{What holds for our rounds}
+
+Let $G$ be a fixed graph (for the moves, the point graph:
+lemma~\ref{cb:lem:moveconf}), $<$ the order of the keys (distinct), and
+write $u \prec v$ when $u \sim v$ and $u < v$: $u$ is a \emph{smaller
+neighbour} of $v$.
+
+\begin{proposition}[the greedy order does not depend on the schedule]
+  \label{pr:prop:greedy}
+  Let each point's decision be a function of its own data and of the
+  decisions of its smaller neighbours: for the moves, its new position,
+  from the new positions of its smaller neighbours and the old ones of
+  its larger; for the rounds, $r (v) = 1 + \max_{u \prec v} r (u)$; for
+  Jones and Plassmann's colouring, the least colour no smaller neighbour
+  has; for the MIS, $v \in I$ if and only if no smaller neighbour is.
+  Then every schedule that decides $v$ after all its smaller neighbours,
+  and before its larger ones read it, gives the same decisions: those of
+  the sequential sweep in increasing keys.
+\end{proposition}
+\begin{proof}
+  By induction along $<$: the least point has no smaller neighbour and
+  decides alone; if every $u < v$ is decided as in the sweep, $v$ sees
+  the same inputs and decides the same. A larger neighbour has not yet
+  changed anything $v$ reads.
+\end{proof}
+
+So \fn{part\_moves}, whose winners in a round are the points below all
+their candidate neighbours, makes the moves of the sequential sweep in
+key order, on any number of processes; and any other schedule with the
+same order constraint makes them too. That is the freedom the methods
+above use, and the constraint ours must keep.
+
+\begin{proposition}[settling the held points locally]
+  \label{pr:prop:local}
+  Let process $p$ own $V_p$ and hold $H_p^g$, the points within $g$
+  edges of $V_p$, with their data and adjacency inside $H_p^g$. Define,
+  along $<$, for $v \in H_p^g$,
+  \[
+    \varphi_p (v) = \max_{u \prec v} \begin{cases} \varphi_p (u) & u \in
+    H_p^g \\ \varphi (u) + 1 & \text{otherwise} \end{cases}, \qquad
+    \varphi (v) = \varphi_{\mathrm{own} (v)} (v),
+  \]
+  except that for a ghost $v \notin V_p$, $\varphi_p (v) = \varphi (v) + 1$
+  when it has a smaller neighbour outside $H_p^g$ or when that is less.
+  In phase $\varphi$ every process decides, by itself, every held point
+  with $\varphi_p (v) = \varphi$, then sends the decisions of its owned
+  points to their holders. Then:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item the decisions are those of proposition~\ref{pr:prop:greedy};
+    \item the exchanges are $E_g = \max_v \varphi (v)$;
+    \item $E_0 = C$, the most cut edges on a path of falling keys;
+      $E_{g + 1} \le E_g \le C \le R - 1$, $R$ the rounds of
+      proposition~\ref{cb:prop:rounds}.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) By induction along $<$, $p$ knows at phase $\varphi_p (v)$ every
+  input of $v$: a smaller neighbour it holds it has decided itself by
+  then, one it does not hold arrives after the exchange that follows
+  phase $\varphi (u)$; a ghost whose smaller neighbours are not all held
+  is not decided by $p$ but received. Proposition~\ref{pr:prop:greedy}
+  then gives the same decisions. (b) By the definition of the phases.
+  (c) With $g = 0$ a process holds only its own points, and $\varphi$
+  adds one for each cut edge along a falling path. Holding more only
+  turns some $\varphi (u) + 1$ into a $\varphi_p (u)$ that is no larger.
+  A path of $R$ points has $R - 1$ edges.
+\end{proof}
+
+\begin{proposition}[$g$ rounds for one exchange]
+  \label{pr:prop:compress}
+  For any rule in which a point's state after a round is a function of
+  its own and its neighbours' states before it (the rounds by keys, or
+  Luby's with its draws), the state of $v$ after $t$ rounds depends only
+  on the states within $t$ edges of $v$. A process holding $H_p^g$ can
+  therefore make $g$ rounds for its own points from one exchange of the
+  held states: $\lceil R / g \rceil$ exchanges instead of $R$.
+\end{proposition}
+\begin{proof}
+  By induction on $t$: after one round $v$ depends on its closed
+  neighbourhood; after $t$, on the closed neighbourhoods of the points
+  within $t - 1$. After an exchange $p$ has every state in $H_p^g$; the
+  states it computes are exact on the points within $g - s$ of $V_p$ after
+  $s$ rounds, so on $V_p$ after $g$.
+\end{proof}
+
+Proposition~\ref{pr:prop:local} counts more finely, because it follows
+the actual chains of keys instead of the worst radius.
+
+\begin{proposition}[the rank as the priority]
+  \label{pr:prop:adams}
+  With Adams' rule (a process selects a point only if no neighbour lies
+  on a process of higher rank, its own points in any order)
+  \cite{adams98}:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item the outer iterations are at most the longest weaving monotonic
+      path, so at most $P$ (his lemma 3.2 and corollary);
+    \item the outcome depends on the partition: on a path $u \sim v$ of
+      two points, $u$ on process 1 and $v$ on process 2 select $v$; the
+      parts swapped select $u$.
+  \end{enumerate}
+  So it does not give the same mesh on any number of processes.
+\end{proposition}
+\begin{proof}
+  (a) is Adams'. (b) A point on the higher rank has no neighbour above
+  it and is selected first; its neighbour is then removed.
+\end{proof}
+
+\begin{proposition}[without rounds]
+  \label{pr:prop:async}
+  Let every process decide a point as soon as it knows the decisions of
+  all its smaller neighbours, and send each decision of an owned point to
+  its holders as soon as it is made, with no barrier. The decisions are
+  those of proposition~\ref{pr:prop:greedy}, whatever the order in which
+  the messages arrive; the longest wait is a chain of at most $E_g$
+  messages, one per exchange of proposition~\ref{pr:prop:local}; and
+  the end needs one detection that no process has a point left, not a
+  reduction a round.
+\end{proposition}
+\begin{proof}
+  The order constraint of proposition~\ref{pr:prop:greedy} holds by
+  construction, and a decision never changes once made, so the arrival
+  order does not matter. A decision waits on a message only where the
+  phases of proposition~\ref{pr:prop:local} add one.
+\end{proof}
+
+Speculation and frozen interfaces stay outside: a tentative decision
+that a process makes before its neighbours' depends on who was first,
+so the repaired result depends on the partition and on timing, unless
+the repair is the rule of keys itself (and then it is
+proposition~\ref{pr:prop:greedy} with wasted work); a frozen interface
+makes the mesh depend on the sequence of partitions.
+
+\subsection{Measured}
+
+On the meshes of the steady case (after the preparation, one process),
+the points were split into $P$ parts of equal count along the Morton
+curve (the real partition cuts leaves by weight along the same curve),
+and for the moves (every point a candidate, the point keys of the
+library's kind) we counted: $R$, the rounds by keys (the longest falling
+path); $C$, the most cut edges on a falling path; $E_1$ and $E_2$, the
+exchanges of proposition~\ref{pr:prop:local} with one and two ghost
+layers; $W$, Adams' longest weaving monotonic path, which bounds his
+iterations; and the share of boundary points.
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r r r r r@{}}
+  \toprule
+  points & $P$ & a part & boundary & $R$ & $C$ & $E_1$ & $E_2$ & $W$ \\
+  \midrule
+  21\,305     & 2    & 10\,652  & 2.6\,\%  & 14 & 5 & 4 & 2 & 2 \\
+              & 16   & 1\,331   & 12\,\%   & 14 & 6 & 5 & 3 & 4 \\
+              & 128  & 166      & 44\,\%   & 14 & 7 & 6 & 3 & 5 \\
+              & 1024 & 20       & 88\,\%   & 14 & 9 & 8 & 4 & 8 \\
+  \midrule
+  161\,876    & 2    & 80\,938  & 0.9\,\%  & 17 & 6 & 4 & 2 & 2 \\
+              & 16   & 10\,117  & 4.6\,\%  & 17 & 7 & 5 & 2 & 4 \\
+              & 128  & 1\,264   & 18\,\%   & 17 & 8 & 6 & 2 & 4 \\
+              & 1024 & 158      & 45\,\%   & 17 & 8 & 6 & 3 & 5 \\
+  \midrule
+  1\,388\,310 & 2    & 694\,155 & 0.3\,\%  & 18 & 6 & 4 & 2 & 2 \\
+              & 16   & 86\,769  & 1.6\,\%  & 18 & 7 & 5 & 2 & 4 \\
+              & 128  & 10\,846  & 6.6\,\%  & 18 & 8 & 5 & 2 & 4 \\
+              & 1024 & 1\,355   & 18\,\%   & 18 & 8 & 6 & 3 & 5 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{Settling the interiors alone halves the exchanges.} $C$ is
+    5 to 9 against $R$ = 14 to 18: a falling path crosses a cut several
+    times, even between two parts, because it zigzags along the
+    boundary.
+  \item \emph{One ghost layer helps little} ($E_1$ = 4 to 8): the ghosts
+    of the outer ring have smaller neighbours a process does not hold,
+    and must be received.
+  \item \emph{Two ghost layers make it constant}: $E_2$ = 2 or 3 at every
+    size from 21 thousand to 1.4 million points and at every count of
+    parts from 2 to 1024 (4 only with parts of 20 points), against $R$
+    growing with the mesh; and with the outcome of the keys, the same on
+    any number of processes. Proposition~\ref{pr:prop:compress} alone
+    would give $\lceil R / 2 \rceil$ = 7 to 9.
+  \item \emph{Adams' iterations are as few} ($W$ = 2 to 5, 8 with tiny
+    parts), but the outcome depends on the partition
+    (proposition~\ref{pr:prop:adams}).
+\end{itemize}
+
+\textbf{For libhmesh.} For the moves, proposition~\ref{pr:prop:local}
+with two ghost rings would replace a pass's $R$ rounds (two exchanges and
+a reduction each) by two or three exchanges and one detection of the end,
+the outcome unchanged, at the price of deciding the two rings twice (on
+the owner and on the holders) and of holding them: a process holds its
+owned points' stars whole (proposition ``stars'' of \fn{hmesh.tex}), one
+ring; whether the held set always reaches a second ring has not been
+checked. The colouring's repair of section~\ref{cb:sec:movecol} follows
+the same rule of keys and gains the same. For splits, collapses and flips
+the graph changes in every round, and proposition~\ref{pr:prop:greedy}
+needs it fixed: whether a process may settle a sequence of operations
+locally with the outcome of the rounds is open.
+
+\textbf{Not measured}: the real partition (leaves by weight), the times,
+the bytes (the second ring), and the edge operations.
+
+% ======================================================================
 \section{What the partitioned rounds do not do (yet)}
 \label{pr:sec:limits}
 
@@ -5765,6 +6413,47 @@ is often done a few steps later.
   combinatorial problems, J.\ Comput.\ System Sci.\ 9(3) (1974)
   256--278.
   \url{https://doi.org/10.1016/S0022-0000(74)80044-9}
+\bibitem{matulabeck} D.~W.~Matula, L.~L.~Beck, Smallest-last ordering
+  and clustering and graph coloring algorithms, J.\ ACM 30(3) (1983)
+  417--427.
+  \url{https://doi.org/10.1145/2402.322385}
+\bibitem{shontzknupp} S.~M.~Shontz, P.~Knupp, The effect of vertex
+  reordering on 2D local mesh optimization efficiency, Proc.\ 17th
+  International Meshing Roundtable, Springer, 107--124, 2008.
+  \url{https://doi.org/10.1007/978-3-540-87921-3_7}
+\bibitem{yangorder} Y.~Yang, H.~Rushmeier, I.~Ivrissimtzis,
+  Order-randomized Laplacian mesh smoothing, Mathematical Methods for
+  Curves and Surfaces (MMCS 2016), LNCS 10521, 312--323, 2017.
+  \url{https://doi.org/10.1007/978-3-319-67885-6_17}
+\bibitem{aupy} G.~Aupy, J.~Park, P.~Raghavan, Locality-aware Laplacian
+  mesh smoothing, Proc.\ ICPP, 588--597, 2016.
+  \url{https://doi.org/10.1109/ICPP.2016.74}
+\bibitem{amentabern} N.~Amenta, M.~Bern, D.~Eppstein, Optimal point
+  placement for mesh smoothing, J.\ Algorithms 30(2) (1999) 302--322.
+  \url{https://doi.org/10.1006/jagm.1998.0984}
+\bibitem{boman05} E.~G.~Boman, D.~Bozdağ, U.~Çatalyürek,
+  A.~H.~Gebremedhin, F.~Manne, A scalable parallel graph coloring
+  algorithm for distributed memory computers, Euro-Par 2005, LNCS 3648,
+  241--251.
+  \url{https://doi.org/10.1007/11549468_29}
+\bibitem{adams98} M.~F.~Adams, A parallel maximal independent set
+  algorithm, Technical Report UCB/CSD-98-993, University of California,
+  Berkeley, 1998 (preliminary version: Proc.\ Fifth Copper Mountain
+  Conference on Iterative Methods, 1998).
+  \url{https://www2.eecs.berkeley.edu/Pubs/TechRpts/1998/5560.html}
+\bibitem{kanewala17} T.~A.~Kanewala, M.~Zalewski, A.~Lumsdaine, Parallel
+  asynchronous distributed-memory maximal independent set algorithm with
+  work ordering, Proc.\ IEEE HiPC, 52--61, 2017.
+  \url{https://doi.org/10.1109/HiPC.2017.00016}
+\bibitem{bogle22} I.~Bogle, G.~M.~Slota, E.~G.~Boman, K.~D.~Devine,
+  S.~Rajamanickam, Parallel graph coloring algorithms for distributed
+  GPU environments, Parallel Comput.\ 110 (2022) 102896.
+  \url{https://doi.org/10.1016/j.parco.2022.102896}
+\bibitem{ghaffari18} M.~Ghaffari, T.~Gouleakis, C.~Konrad,
+  S.~Mitrović, R.~Rubinfeld, Improved massively parallel computation
+  algorithms for MIS, matching, and vertex cover, Proc.\ PODC, 129--138,
+  2018.
+  \url{https://doi.org/10.1145/3212734.3212743}
 \bibitem{linial} N.~Linial, Locality in distributed graph algorithms,
   SIAM J.\ Comput.\ 21(1) (1992) 193--201.
   \url{https://doi.org/10.1137/0221015}
