@@ -3336,6 +3336,128 @@ CPUs and GPUs through OpenCL.
     target offload as libb-amr does now (\fn{CLAUDE.md}).
 \end{itemize}
 
+\subsection{The tail of the rounds}
+\label{sec:gputail}
+
+How much work is left in each round decides how a GPU runs the rounds.
+On the point graph of the steady mesh of 161\,594 points (after the
+preparation; every point a candidate, the library's point keys), the
+candidates, the winners, and Luby's MIS for comparison:
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{our rounds (Jones and Plassmann)} &
+    \multicolumn{2}{c}{Luby's MIS} \\
+  \cmidrule(lr){2-4} \cmidrule(l){5-6}
+  round & candidates & winners & winners / candidates & selected &
+    removed / left \\
+  \midrule
+  1     & 161\,594 & 23\,125 & 14\,\% & 23\,221 & 80\,\% \\
+  2     & 138\,469 & 21\,412 & 15\,\% & 11\,494 & 88\,\% \\
+  3     & 117\,057 & 20\,541 & 18\,\% & 2\,696  & 96\,\% \\
+  4     & 96\,516  & 19\,932 & 21\,\% & 131     & 99\,\% \\
+  5     & 76\,584  & 19\,382 & 25\,\% & 2       & 100\,\% \\
+  6     & 57\,202  & 17\,812 & 31\,\% & & \\
+  7     & 39\,390  & 14\,950 & 38\,\% & & \\
+  8     & 24\,440  & 10\,945 & 45\,\% & & \\
+  9     & 13\,495  & 6\,956  & 52\,\% & & \\
+  10    & 6\,539   & 3\,710  & 57\,\% & & \\
+  11--17 & 2\,829 to 1 & 1\,768 to 1 & 63 to 100\,\% & & \\
+  \midrule
+  all   & 735\,652 & 161\,594 & & 37\,544 & \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{Luby's sets shrink at once}: a selected point removes its
+    neighbours, a constant share of what is left goes each round (80 to
+    99\,\%), and the call ends in 5 rounds with one independent set of
+    23\,\% of the points. That is one batch, not a schedule of every
+    point.
+  \item \emph{Ours are nearly equal, then a tail.} Only the winners leave,
+    the losers wait. With random keys a point wins the first round if it
+    is the least of itself and its $d$ neighbours, with probability $1
+    / (d + 1)$: about 1/7, the 14.3\,\% measured. The first seven rounds
+    move 9 to 14\,\% of the points each; rounds 10 to 17 move 4\,\%
+    together. Few candidates are left, and most of them win, but they
+    are the ends of the longest falling paths, which set the count of
+    rounds (proposition~\ref{cb:prop:rounds}).
+  \item \emph{The threads a round} are the candidates, not the winners:
+    every candidate compares its key with its neighbours'. They fall to
+    half by round 5, to 15\,\% by round 8, under 2\,\% after round 10;
+    $735\,652$ tests in all, 4.6 a point.
+\end{itemize}
+
+\textbf{On a GPU.} A device keeps tens of thousands of threads resident
+(a laptop RTX A3000: 32 SMs of at most 1\,536 threads, about 49
+thousand). Rounds 1 to 6 fill it; round 8 half; rounds 10 to 17 a few
+per cent, and each still costs a launch, a reduction and its trip to
+the host (K9 of section~\ref{sec:gpu}), a few microseconds, for almost
+no work. Partitioned, each such round also costs its exchanges
+(section~\ref{pr:sec:comm}). What has been done:
+
+\begin{itemize}
+  \item \emph{All points every round}, the finished ones returning at
+    once: $17 n$ threads here, most of them idle after a few rounds.
+  \item \emph{A worklist}: the candidates left, compacted each round by
+    atomic counters or prefix sums. Deveci, Boman, Devine and
+    Rajamanickam keep such a list in their colourings ``to reduce the
+    amount of work done in later rounds'' and compare the two ways of
+    keeping it \cite{deveci16}: here $4.6 n$ threads, and one compaction
+    a round.
+  \item \emph{The tail on the CPU.} Grosset, Zhu, Liu, Venkatasubramanian
+    and Hall colour on the GPU in passes ``until the number of conflicts
+    become very small and can be quickly solved sequentially on the
+    CPU'', and note that dropping to the CPU for the conflicts ``is
+    common in many approaches'' \cite{grosset11}; Gebremedhin and Manne
+    resolve the conflicts sequentially \cite{gebremedhinmanne}, and the
+    hybrid repairs of meshing (the GPU the bulk, the CPU the rare hard
+    cases \cite{gdel3d, shontz12}) are of the same kind.
+  \item \emph{Stop early.} Naumov, Castonguay and Cohen (cuSPARSE's
+    \fn{csrcolor}) colour only a fraction of the nodes: 90\,\% needs 1.5
+    to 3 times fewer colours and 1.2 to 2.4 times less time than all of
+    them; the rest get a distinct colour each (processed one after
+    another) or one colour together (where the dependencies may be
+    ignored) \cite{naumov15}.
+  \item \emph{No rounds.} ECL-MIS (Burtscher, Devale, Azimi, Jaiganesh,
+    Powers) runs asynchronously with persistent threads that retry their
+    points until each is decided: one launch of each kernel, no
+    synchronisation, ``no termination information to be sent back to
+    the CPU'', and still deterministic \cite{burtscher18}.
+  \item \emph{A colouring kept} (section~\ref{cb:sec:movecol}): each batch
+    launches its colour's points only, 7 or 8 batches of about $n / 7$,
+    $n$ threads in all, no loser tested again.
+\end{itemize}
+
+\textbf{For libhmesh.}
+\begin{itemize}[nosep]
+  \item \emph{The moves} (smoothing, projection): any of these keeps the
+    mesh bit for bit, provided the order of the keys is kept: the
+    outcome does not depend on the schedule
+    (proposition~\ref{pr:prop:greedy}). The CPU may finish the tail by a
+    sweep of the points left in increasing keys, which is exactly what
+    the rounds would do; it needs the tail's points and their neighbours
+    on the host (a few thousand here) and their new positions back.
+    Stopping early as \fn{csrcolor} does, with every point left in a
+    batch of its own, is the same sweep. A kept colouring avoids the
+    tail altogether.
+  \item \emph{Splits, collapses, flips}: the graph changes in every
+    round, so a worklist (compacted each round) is the practical way; the
+    CPU may finish the tail by the same rule of keys in rounds (not by
+    another order, which would change the mesh), at the price of moving
+    the changed part of the mesh between the device and the host.
+  \item \emph{When to switch}: when the candidates no longer fill the
+    device, here about round 8 (24 thousand of 162 thousand); on a
+    larger mesh more rounds fill it, but the tail, of $\log n$ rounds,
+    stays.
+\end{itemize}
+
+\textbf{Not measured}: the times on a GPU, the cost of moving the tail
+to the host and back.
+
 \subsection{Where libhmesh stands}
 
 \begin{center}
@@ -5237,25 +5359,6 @@ above use, and the constraint ours must keep.
 Proposition~\ref{pr:prop:local} counts more finely, because it follows
 the actual chains of keys instead of the worst radius.
 
-\begin{proposition}[the rank as the priority]
-  \label{pr:prop:adams}
-  With Adams' rule (a process selects a point only if no neighbour lies
-  on a process of higher rank, its own points in any order)
-  \cite{adams98}:
-  \begin{enumerate}[label=(\alph*), nosep]
-    \item the outer iterations are at most the longest weaving monotonic
-      path, so at most $P$ (his lemma 3.2 and corollary);
-    \item the outcome depends on the partition: on a path $u \sim v$ of
-      two points, $u$ on process 1 and $v$ on process 2 select $v$; the
-      parts swapped select $u$.
-  \end{enumerate}
-  So it does not give the same mesh on any number of processes.
-\end{proposition}
-\begin{proof}
-  (a) is Adams'. (b) A point on the higher rank has no neighbour above
-  it and is selected first; its neighbour is then removed.
-\end{proof}
-
 \begin{proposition}[without rounds]
   \label{pr:prop:async}
   Let every process decide a point as soon as it knows the decisions of
@@ -5280,6 +5383,317 @@ so the repaired result depends on the partition and on timing, unless
 the repair is the rule of keys itself (and then it is
 proposition~\ref{pr:prop:greedy} with wasted work); a frozen interface
 makes the mesh depend on the sequence of partitions.
+
+\subsection{Adams' algorithm}
+\label{pr:sec:adams}
+
+Adams \cite{adams98} builds a maximal independent set on a partitioned
+graph with the processes' ranks as the priority. We give it in his
+notation, with our proofs: his maximality argument assumes termination,
+which he proves for the distributed version only (his section 3), his
+independence argument leaves out the races between threads, and his
+figure 4, the distributed algorithm as printed, can hang.
+
+\textbf{Setting.} $G = (V, E)$ an undirected graph, its points split
+among the processes $0, \dots, P - 1$: $\pi (v)$ is $v$'s process. Each
+point has a state in $\{\mathrm{U}, \mathrm{S}, \mathrm{D}\}$ (undone,
+selected, deleted), all U at the start; the set is $I = \{v :
+\mathrm{state} (v) = \mathrm{S}\}$. The highest process among a point's
+neighbours not yet deleted (Adams' \emph{mpivs}) is
+\[
+  \mu (v) = \max \, \{\pi (w) : w \sim v,\ \mathrm{state} (w) \ne
+  \mathrm{D}\}, \qquad \mu (v) = -1 \text{ if there is none}.
+\]
+\begin{enumerate}[label=(R\arabic*), nosep]
+  \item process $p$ selects only its own points: $\pi (v) = p$;
+  \item process $p$ selects $v$ only if $\mu (v) \le p$: every
+    neighbour on a higher process is deleted.
+\end{enumerate}
+
+\begin{algorithm}[H]
+\caption{Adams' shared-memory MIS (SMMA), run by every process $p$ at
+  once}
+\label{pr:alg:smma}
+\begin{algorithmic}[1]
+  \While{some $v$ with $\pi (v) = p$ has $\mathrm{state} (v) =
+    \mathrm{U}$}
+    \ForAll{$v$ with $\pi (v) = p$, in any order}
+      \If{$\mathrm{state} (v) = \mathrm{U}$ \textbf{and} $\mu (v) \le p$}
+        \Comment{(R1), (R2)}
+        \State $\mathrm{state} (v) \gets \mathrm{S}$
+        \ForAll{$w \sim v$}
+          \State $\mathrm{state} (w) \gets \mathrm{D}$
+          \Comment{also on other processes}
+        \EndFor
+      \EndIf
+    \EndFor
+  \EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+We assume that a single read or write of a state is atomic, and
+sequential consistency: the steps of all the threads happen in one order,
+each thread's in its program order (any interleaving).
+
+\begin{lemma}[who writes]
+  \label{pr:lem:adamswrites}
+  Only $\pi (v)$ writes S on $v$, after reading $\mathrm{state} (v) =
+  \mathrm{U}$ and then $\mu (v) \le p$; D is written on $v$ only by the
+  thread of a neighbour $u$, after it wrote S on $u$; nothing writes U.
+\end{lemma}
+\begin{proof}
+  The algorithm's only writes.
+\end{proof}
+
+\begin{proposition}[Adams' algorithm is correct]
+  \label{pr:prop:smma}
+  For any interleaving of the threads of algorithm~\ref{pr:alg:smma}:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item no point is written both S and D: a selected point stays
+      selected, a deleted one deleted;
+    \item $I$ is independent at every moment;
+    \item every thread's loop ends, if every thread keeps running;
+    \item at the end every point is S or D, and $I$ is maximal.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) Suppose not, and let $\tau$ be the first moment at which some point
+  $v$ has been written both; $\tau$ is the time of the later of the two
+  writes, $t_S$ that of S (by $p = \pi (v)$, whose test of
+  $\mu (v)$ was at $t_r < t_S$), $t_D$ that of D, choosing the first D
+  written on $v$; it comes from the thread of a neighbour $u$, written S
+  at $t_u < t_D$. Before $\tau$ no point has both writes.
+  \begin{itemize}[nosep]
+    \item $\pi (u) > p$. The test at $t_r$ found $u$ deleted: $u$ was
+      written D before $t_r < \tau$, and S at $t_u < \tau$, both before
+      $\tau$.
+    \item $\pi (u) < p$. $u$'s test, before $t_u < t_D$, found $v$
+      (on a higher process) deleted: a D written on $v$ before the first
+      one.
+    \item $\pi (u) = p$. One thread makes both: a selection and its
+      deletions are consecutive steps of it. If it selected $v$ first,
+      it deleted $u$ next and later wrote S on $u$: both before $\tau$.
+      If it selected $u$ first, it deleted $v$ next, and its later step
+      on $v$ read D, so it did not select $v$.
+  \end{itemize}
+  Each case, whichever of the two writes comes first, contradicts the
+  choice of $\tau$ or of $t_D$.
+
+  (b) If $v \sim w$ are both selected, say $v$ first, $v$'s thread then
+  writes D on $w$: $w$ is written both, against (a).
+
+  (c) By induction on $p$ downward. Let every thread above $p$ have ended:
+  each of its points is S or D, its deletions done. Take an undone $v$ on
+  $p$. A neighbour on a higher process is not selected (it would have
+  written D on $v$), so deleted, and stays so: in its next sweep $p$ finds
+  $\mu (v) \le p$ and selects $v$, unless $v$ was deleted before, by a
+  neighbour on $p$ selected earlier in the sweep or by one below. After
+  that sweep no point of $p$ is undone, and its loop ends. Process $P - 1$
+  has no process above it: its first sweep decides every one of its
+  points.
+
+  (d) The threads end only when their points are S or D. A deleted point
+  has a selected neighbour (lemma~\ref{pr:lem:adamswrites}) and stays
+  deleted (a): adding it to $I$ breaks (b). So no point can be added:
+  $I$ is maximal.
+\end{proof}
+
+\textbf{The distributed algorithm} (his ADMMA). Process $p$ holds its
+own points $V_p$ and one layer of ghosts, the points of other processes
+next to its own: a \emph{copy} of each, with a state of its own. The
+\emph{holders} of a point $w$ are its owner and every process owning a
+neighbour of $w$: $H (w) = \{\pi (w)\} \cup \{\pi (u) : u \sim w\}$. A
+point of $V_p$ is a \emph{boundary} point if a neighbour lies on another
+process, else \emph{interior}. Every test reads $p$'s own copies;
+$\mu_p (v)$ is $\mu (v)$ on them. Messages are reliable, of any delay,
+in any order.
+
+\begin{algorithm}[H]
+\caption{Adams' distributed MIS (ADMMA), run by every process $p$, in
+  the form his proof uses}
+\label{pr:alg:admma}
+\begin{algorithmic}[1]
+  \Procedure{Select}{$v$}
+    \State $\mathrm{state}_p (v) \gets \mathrm{S}$
+    \ForAll{$w \sim v$}
+      \State $\mathrm{state}_p (w) \gets \mathrm{D}$
+      \State send \textsc{Delete} ($w$) to every process of $H (w)
+        \setminus \{p\}$
+    \EndFor
+  \EndProcedure
+  \Statex
+  \While{some $v \in V_p$ has $\mathrm{state}_p (v) = \mathrm{U}$}
+    \ForAll{boundary $v \in V_p$, in any order}
+      \If{$\mathrm{state}_p (v) = \mathrm{U}$ \textbf{and} $\mu_p (v) \le
+        p$}
+        \State \Call{Select}{$v$}
+      \EndIf
+    \EndFor
+    \ForAll{received \textsc{Delete} ($w$)}
+      \State $\mathrm{state}_p (w) \gets \mathrm{D}$ \textbf{if}
+        $\mathrm{state}_p (w) = \mathrm{U}$
+    \EndFor
+    \ForAll{interior $v \in V_p$, in any order}
+      \If{$\mathrm{state}_p (v) = \mathrm{U}$ \textbf{and} $\mu_p (v) \le
+        p$}
+        \State \Call{Select}{$v$}
+      \EndIf
+    \EndFor
+  \EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+The boundary points come first so that their messages travel while the
+interior is swept; an interior point's neighbours are all on $p$, so
+its selection sends only the deletions of $p$'s boundary points. In the
+\emph{synchronous} form, used for Adams' measurements, the receiving
+waits at a barrier for every message of the iteration.
+
+\textbf{Figure 4 as printed hangs.} There, a boundary selection sends
+``select $v$'' to the holders of $v$ only, who delete their copies of
+$v$'s neighbours. A process holding a neighbour $w$ of $v$ but not $v$
+is never told that $w$ is deleted. On the path $u \sim x \sim y \sim z$
+with $u$ on process 1, $x$ and $y$ on 2, $z$ on 0: process 2 selects $y$
+($\mu_2 (y) = 2$) and deletes $x$, and tells process 0 only, the one
+holder of $y$; process 1 holds $x$, not $y$, and waits for $x$ forever
+($\mu_1 (u) = 2 > 1$). If 2 selects $x$ first, process 0 waits for $y$
+in the same way. Simulated in the synchronous form, figure 4 never ended
+in 722 of 20\,000 random graphs (2 to 9 points, 1 to 4 processes). Adams' consistency argument (his section
+2.2) uses a transformed algorithm in which \textsc{Select} sends
+\textsc{Delete} to the processes touching each neighbour, and only
+\textsc{Delete} travels: algorithm~\ref{pr:alg:admma}.
+
+\begin{proposition}[the distributed algorithm is correct]
+  \label{pr:prop:admma}
+  For algorithm~\ref{pr:alg:admma}, with any delays of the messages:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item a copy of $w$ is deleted only after a neighbour of $w$ has been
+      selected by its owner; copies never change back;
+    \item no two neighbours are both selected;
+    \item every process's loop ends;
+    \item at the end the owners' copies give a maximal independent set.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) The only writes of D: in \textsc{Select} of a neighbour, on its
+  owner, and on receiving \textsc{Delete}, which that \textsc{Select}
+  sent. S is written only on the owner's copy; nothing writes U.
+
+  (b) Suppose not; order the selections in time, let $x$, selected at
+  $t$, be the first point selected with a neighbour already selected, and
+  $y$ the earliest selected of its neighbours, at $t_y < t$.
+  \begin{itemize}[nosep]
+    \item $\pi (y) = \pi (x)$: \textsc{Select} ($y$) wrote D on $x$'s
+      copy on that process at $t_y$; at $t$ the test read D, and did not
+      select $x$.
+    \item $\pi (y) > \pi (x)$: $x$'s test found its copy of $y$ deleted,
+      so by (a) a neighbour $z$ of $y$ was selected before $t$; $y$ and
+      $z$, neighbours, were both selected before $t$, against the choice
+      of $x$.
+    \item $\pi (y) < \pi (x)$: $y$'s test, before $t_y$, found its copy of
+      $x$ deleted, so by (a) a neighbour of $x$ was selected before
+      $t_y$, against the choice of $y$.
+  \end{itemize}
+
+  (c) By induction on $p$ downward. Let every process above $p$ have
+  ended, its messages delivered, and take $v \in V_p$ with $\mathrm{state}
+  _p (v) = \mathrm{U}$. A neighbour $w$ of $v$ on a higher process is
+  decided on its owner. If selected, its \textsc{Select} sent
+  \textsc{Delete} ($v$) to $p \in H (v)$. If deleted, a neighbour $z$ of
+  $w$ was selected, whose \textsc{Select} sent \textsc{Delete} ($w$) to
+  every holder of $w$, $p$ among them, as $w \sim v$. So $p$'s copies
+  become D in time; then $\mu_p (v) \le p$, and $p$ selects $v$ in its
+  next sweep, unless $v$ is deleted before. Process $P - 1$ has no
+  process above it. Here figure 4 fails: the deletion of $w$ reaches $p$
+  only if $p$ also holds $z$.
+
+  (d) Every owner's copy is S or D at the end. A point deleted on its
+  owner has a selected neighbour (a), so with (b) $I$ is independent and
+  no point can be added to it.
+\end{proof}
+
+\begin{definition}[weaving monotonic path]
+  A path $v_1 \sim v_2 \sim \dots \sim v_t$ with $\pi (v_1) < \pi (v_2) <
+  \dots < \pi (v_t)$: the ranks rise strictly, every edge a cut edge.
+  $W$ is the most points on one; $W \le P$.
+\end{definition}
+
+\begin{proposition}[iterations of the synchronous form]
+  \label{pr:prop:adamsiter}
+  The synchronous form of algorithm~\ref{pr:alg:admma} with one sweep of
+  all the owned points an iteration, then the barrier, ends in at most
+  $W \le P$ iterations (Adams' lemma 3.2 and corollary 3.1).
+\end{proposition}
+\begin{proof}
+  At the start of an iteration, let $h (v)$ be, for an undone $v$, the
+  most points on a weaving monotonic path of undone points starting at
+  $v$. If $h (v) = 1$, every neighbour of $v$ on a higher process is
+  decided, and deleted (a selected one would have deleted $v$); every
+  deletion before the barrier has reached every holder, so $\pi (v)$
+  knows it; in this iteration $\pi (v)$
+  selects $v$ or deletes it through a neighbour on its own process. So
+  the last point of every such path is decided in the iteration: $h$
+  drops by one at least for every point still undone, and $\max h \le W$
+  at the start.
+\end{proof}
+With the boundary sweep before the barrier and the interior after it, as
+in algorithm~\ref{pr:alg:admma}, the simulation below ended within $W$
+iterations too, in every case; we have not proved it for that form.
+
+\begin{proposition}[the outcome depends on the partition]
+  \label{pr:prop:adams}
+  On a path $u \sim v$ of two points, $u$ on process 1 and $v$ on process
+  2 select $v$; the parts swapped, they select $u$. So Adams' algorithm
+  does not give the same mesh on any number of processes; the
+  asynchronous form depends also on the timing of the messages.
+\end{proposition}
+\begin{proof}
+  The point on the higher process has no neighbour above it and is
+  selected; the other one waits for it, then is deleted.
+\end{proof}
+
+\begin{remark}[ranks or keys]
+  With one point a process and $\pi$ the order of the keys, (R2) reads
+  ``select $v$ when every neighbour of a larger key is deleted'': the
+  greedy rule in decreasing keys, Jones and Plassmann's: our rounds, the
+  larger key winning; proposition~\ref{pr:prop:adamsiter} becomes
+  proposition~\ref{cb:prop:rounds} ($W$ the longest rising path, $R$).
+  Adams gains iterations by coarse priorities: $P$ values instead of $n$,
+  the points of one process settled in one sweep in any order; the same
+  coarseness makes the outcome depend on the partition.
+  Proposition~\ref{pr:prop:local} keeps the keys and settles locally what
+  a process holds, with the outcome of the keys: $E_2$ is no larger than
+  $W$ in the table below.
+\end{remark}
+
+\textbf{With threads.} In algorithm~\ref{pr:alg:smma}, as written, a
+thread writes D into the points of other threads, while their owners
+read them: in C11 a data race, undefined behaviour, though harmless to
+the algorithm: across threads only D is written, and every value a
+thread reads, the old one or the new, keeps the proof above (D is final;
+a stale U or S only blocks). So:
+\begin{itemize}[nosep]
+  \item one atomic byte a point (\fn{\_Atomic unsigned char}), relaxed
+    loads and stores: no ordering between threads is needed, only that
+    writes become visible in time, else a blocked thread spins; on x86
+    and ARM these are ordinary moves;
+  \item states packed in bits (a bitmap) need \fn{atomic\_fetch\_or}:
+    a plain store of a word loses a neighbour's bit written at the same
+    time, a real fault;
+  \item or no writes across threads: a thread deletes its own points
+    when it sees a selected neighbour (pull), or the rounds decide, then
+    apply after a barrier (our partitioned calls, and kernels on a GPU).
+\end{itemize}
+
+\textbf{Checked.} Algorithm~\ref{pr:alg:smma}, simulated with every read
+and write of a state a step of its own and the threads interleaved at
+random (a thread's test and its selection apart): 20\,000 random graphs
+of 2 to 9 points on 1 to 4 processes, each run ended, $I$ independent
+and maximal in all. Algorithm~\ref{pr:alg:admma} in the synchronous
+form, on 20\,000 such graphs and partitions, the order of each sweep at
+random: every run ended, independent and maximal, within $W$ iterations
+(both with one sweep an iteration and with the boundary and interior
+apart); figure 4 as printed did not end in 722.
 
 \subsection{Measured}
 
@@ -5351,6 +5765,143 @@ locally with the outcome of the rounds is open.
 
 \textbf{Not measured}: the real partition (leaves by weight), the times,
 the bytes (the second ring), and the edge operations.
+
+\subsection{The moves with the ghost update a round late}
+\label{pr:sec:lag}
+
+In \fn{part\_moves} (section~\ref{pr:sec:moves}) every round ends with
+the new positions (B, tag 740) received before the next round starts,
+and with a reduction: each round waits for the slowest peer and for all
+the processes. Here the update of round $r$ is sent at the end of round
+$r$ and only waited for (\fn{MPI\_Waitall}) at the end of round $r + L$,
+so that round $r + 1$, \dots, $r + L$ run while it travels; $L = 1$ is
+the case of interest. This holds for smoothing and projection only: their
+point graph does not change in a pass, so their outcome does not depend
+on the schedule (proposition~\ref{pr:prop:greedy}). For splits,
+collapses and flips the graph changes in every round, and a candidate
+that waits longer because its competitor is remote changes the mesh.
+
+\textbf{The rule.} Every owned point to move (\fn{go}, the points not
+kept) is a candidate from the start; the others count as moved in round
+0. In round $r$ an owned point $v$ not yet moved moves if every neighbour
+of a smaller key is \emph{known} to have moved: a local one in an
+earlier round, a remote one by a record received and completed. Its
+record (global id, moved or not, the new position) goes to the owners of
+$v$'s neighbours (with today's receivers, for the refresh at the end).
+The record of a point that did not move (its move refused, or $v$ kept)
+is sent too: every ghost next to an owned point gets exactly one record a
+pass.
+
+\begin{proposition}[the moves with a lag of $L$ rounds]
+  \label{pr:prop:lag}
+  Let the records of round $r$ be completed at the end of round $r + L$,
+  $L \ge 0$, and the point graph $G$ fixed during the pass. Then:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item the moves, and every position at the end of the pass, are those
+      of the rounds of today, on any number of processes;
+    \item $v$ moves in round
+      \[
+        \rho (v) = \max \Bigl( 1,\ \max_{u \prec v} \bigl( \rho (u) + 1 + L
+        \, [\pi (u) \ne \pi (v)] \bigr) \Bigr),
+      \]
+      $u \prec v$ a smaller neighbour, $\pi$ the owner; the pass takes
+      $R_L = \max_v \rho (v)$ rounds, $R_0 = R$, and $R \le R_L \le R + L
+      C$, $C$ the most cut edges on a falling path
+      (proposition~\ref{pr:prop:local});
+    \item a process has finished when its own points have moved and it
+      has the record of every ghost next to them: no reduction is needed,
+      in any round.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) A point moves after every smaller neighbour has moved, reading
+  their new positions (in its own memory, or from their records) and the
+  old ones of its larger neighbours, which wait for it in turn. That is
+  the order constraint of proposition~\ref{pr:prop:greedy}, so the moves
+  are those of the sweep in increasing keys, which today's rounds also
+  make. (b) By induction along $\prec$: a local $u$ is known in round
+  $\rho (u) + 1$; the record of a remote one, sent at the end of round
+  $\rho (u)$, is completed at the end of round $\rho (u) + L$ and used in
+  round $\rho (u) + L + 1$. With $L = 0$ the recursion is that of the
+  longest falling path, $R$; each cut edge on a path adds $L$ at most, a
+  path has at most $C$ of them. (c) Each owner sends one record for each
+  ghost to each process owning one of the ghost's neighbours; that
+  process holds the ghost and its neighbours (one ring), so it knows how
+  many records to expect, and once they are all in, no later message can
+  concern its own points.
+\end{proof}
+
+So each round has no blocking wait for the latest messages, only for
+those sent $L$ rounds earlier, and no reduction at all; the price is
+the rounds that $C$ adds along the cut.
+
+\textbf{Measured} (the meshes of the steady case after the preparation,
+one process; the points in $P$ parts of equal count along the Morton
+curve; the library's point keys; $R_L$ from the recursion of (b); the
+preparation without the 25 flip sweeps of section~\ref{pr:sec:comm}, so
+the meshes differ a little from those of its table):
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r r@{}}
+  \toprule
+  points & $P$ & $R_0 = R$ (today) & $R_1$ & $R_2$ & $R_3$ \\
+  \midrule
+  21\,107     & 2    & 16 & 18 & 23 & 28 \\
+              & 16   & 16 & 18 & 23 & 28 \\
+              & 128  & 16 & 20 & 28 & 36 \\
+              & 1024 & 16 & 29 & 42 & 55 \\
+  \midrule
+  161\,594    & 2    & 17 & 17 & 21 & 27 \\
+              & 16   & 17 & 19 & 24 & 31 \\
+              & 128  & 17 & 21 & 30 & 39 \\
+              & 1024 & 17 & 22 & 30 & 39 \\
+  \midrule
+  1\,374\,831 & 2    & 19 & 19 & 22 & 28 \\
+              & 16   & 19 & 19 & 25 & 32 \\
+              & 128  & 19 & 22 & 28 & 34 \\
+              & 1024 & 19 & 23 & 28 & 36 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{A lag of one round is nearly free}: 0 to 4 rounds more than
+    today (up to 20\,\%) at every size and count of parts from 2 to
+    1024, except with parts of 20 points (13 more); in return no round
+    waits for its own messages, and none for a reduction.
+  \item \emph{Longer lags do not pay}: every cut on a falling path costs
+    the whole lag, 30 to 90\,\% more rounds with $L = 2$ or 3.
+  \item The bound $R + L C$ is far from reached: with $L = 1$, $R_1 - R$
+    is 0 to 4 against $C$ = 5 to 9 on the meshes of
+    section~\ref{pr:sec:comm}: the
+    falling paths with the most cut edges are not the longest.
+\end{itemize}
+
+\textbf{To build it} (not done):
+\begin{itemize}[nosep]
+  \item \emph{The winners' test}: ``every smaller neighbour known to have
+    moved'' in place of ``no candidate neighbour of a smaller key''; the
+    candidates' message (A, tag 730) once a pass, or not at all, as the
+    points to move are known from \fn{go} and the records.
+  \item \emph{Progress}: \fn{MPI\_Test} on the pending requests during the
+    round's work; without it many implementations move the data only in
+    the \fn{MPI\_Waitall}, and nothing overlaps.
+  \item \emph{Buffers and tags}: $L + 1$ rounds of buffers in flight, the
+    tag a function of $r \bmod (L + 1)$, so that the rounds do not match
+    each other's messages.
+  \item \emph{Sizes}: the exchange of the sizes before the data
+    (\fn{exchange} in \fn{hmesh-mpi.c}, two waits) is a synchronisation
+    of its own; the size goes with the data (\fn{MPI\_Improbe},
+    \fn{MPI\_Mrecv}) or the buffers are bounded (one record a ghost).
+  \item \emph{Without rounds}: the same rule, each point moved as soon as
+    its records are in (proposition~\ref{pr:prop:async}), with no round
+    at all; the lag of one round keeps the rounds of \fn{part\_moves}
+    and changes only when they wait.
+\end{itemize}
+
+\textbf{Not measured}: the times; whether the work of a round hides the
+latency of its messages; the real partition.
 
 % ======================================================================
 \section{What the partitioned rounds do not do (yet)}
@@ -6503,9 +7054,10 @@ is often done a few steps later.
 \bibitem{nasre13} R.~Nasre, M.~Burtscher, K.~Pingali, Morph algorithms on
   GPUs, Proc.\ PPoPP, 2013.
   \url{https://doi.org/10.1145/2442516.2442531}
-\bibitem{burtscher18} M.~Burtscher et al., A high-quality and fast maximal
-  independent set implementation for GPUs, ACM Trans.\ Parallel Comput.,
-  2018.
+\bibitem{burtscher18} M.~Burtscher, S.~Devale, S.~Azimi, J.~Jaiganesh,
+  E.~Powers, A high-quality and fast maximal independent set
+  implementation for GPUs, ACM Trans.\ Parallel Comput.\ 5(2) (2018)
+  article 8.
   \url{https://doi.org/10.1145/3291525}
 \bibitem{naumov15} M.~Naumov, P.~Castonguay, J.~Cohen, Parallel graph
   coloring with applications to the incomplete-LU factorization on the
