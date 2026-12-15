@@ -1208,3 +1208,275 @@ refresh after them (deferred), and the older run (before, another day:
 efficiencies only), with the collapses alone.}
 \label{pr:fig:rerun}
 \end{figure}
+
+\section{The flip call, profiled}
+\label{pr:sec:flipprof}
+
+The strong problem of section~\ref{pr:sec:rerun} (1\,295\,022 triangles
+before the splits; the flip call starts from 1\,227\,538, the same mesh
+on every $npe$, 128\,565 flips made on each), the flip call alone,
+2026-12-15. Timers in a copy of \fn{part\_flip\_valence ()} and of the
+refresh (not in the library): the wall time of each phase on each process
+and the time inside MPI (from \fn{bench\_part\_remesh}'s interception),
+the counts, the time of each round. Three runs a $npe$, the median run
+shown (its larger phases within 3\,\% of the other runs'; the small ones,
+below 0.02\,s, vary more).
+
+\emph{The machine ran on battery} (the governor \fn{powersave}): every
+call, timed or not, was 1.2 to 1.5 times slower than in
+section~\ref{pr:sec:rerun} (the advection 2.77\,s against 1.83 on one
+process, 1.11 against 0.94 on 8). The shares, the counts and the bytes
+hold; the seconds compare only with each other. The timers cost about
+4\,\% (the flip call over the advection, 0.55 against 0.53 before).
+
+\textbf{By phase} (s; the mean over the processes, the most loaded in
+brackets; a refresh in the call):
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  phase & 1 & 2 & 4 & 8 \\
+  \midrule
+  the owners, at the start & 0.038 & 0.020 (0.020) & 0.011 (0.012) & 0.006 (0.007) \\
+  the pushes (none made) & 0.033 & 0.022 (0.022) & 0.015 (0.016) & 0.010 (0.011) \\
+  the valences and kinds & 0.047 & 0.025 (0.026) & 0.019 (0.031) & 0.013 (0.021) \\
+  the candidates, their keys & 0.346 & 0.176 (0.177) & 0.086 (0.099) & 0.055 (0.059) \\
+  the tags: made, sent, received & -- & 0.151 (0.154) & 0.098 (0.104) & 0.058 (0.070) \\
+  the winners (the flips, the records) & 0.392 & 0.282 (0.286) & 0.173 (0.186) & 0.115 (0.133) \\
+  the changes applied (exchange, insert) & 0.033 & 0.024 (0.029) & 0.027 (0.038) & 0.027 (0.041) \\
+  the owners at the changed points, drops & 0.182 & 0.170 (0.171) & 0.093 (0.099) & 0.053 (0.060) \\
+  kept results forgotten & 0.145 & 0.070 (0.070) & 0.036 (0.039) & 0.018 (0.021) \\
+  the sum ending a round (waits) & -- & 0.002 (0.004) & 0.010 (0.017) & 0.009 (0.020) \\
+  the owners, at the end & 0.038 & 0.020 (0.020) & 0.011 (0.012) & 0.006 (0.007) \\
+  the refresh & 0.267 & 0.646 (0.646) & 0.580 (0.582) & 0.558 (0.561) \\
+  \midrule
+  the rounds alone (mean) & 1.179 & 0.921 & 0.556 & 0.359 \\
+  the call (the slowest process) & 1.530 & 1.611 & 1.161 & 0.933 \\
+  in MPI (mean) & 0 & 0.030 & 0.074 & 0.097 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xmin=1, xmax=8, ymin=0, ymax=1.75,
+    xlabel={processes $npe$}, ylabel={time (s), the mean process},
+    stack plots=y, area style, enlarge x limits=false,
+    grid=major, grid style={gray!20}, axis on top,
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west}, reverse legend]
+  \addplot[fill=gray!45, draw=gray!70!black] coordinates
+    {(1,0.1893) (2,0.1134) (4,0.0916) (8,0.0721)} \closedcycle;
+  \addlegendentry{the rest of the rounds}
+  \addplot[fill=teal!45, draw=teal!70!black] coordinates
+    {(1,0.3463) (2,0.1757) (4,0.0862) (8,0.0548)} \closedcycle;
+  \addlegendentry{the candidates}
+  \addplot[fill=violet!40, draw=violet!70!black] coordinates
+    {(1,0.0000) (2,0.1509) (4,0.0984) (8,0.0576)} \closedcycle;
+  \addlegendentry{the tags}
+  \addplot[fill=blue!35, draw=blue!70!black] coordinates
+    {(1,0.3924) (2,0.2817) (4,0.1727) (8,0.1155)} \closedcycle;
+  \addlegendentry{the winners}
+  \addplot[fill=green!35!black!25, draw=green!40!black] coordinates
+    {(1,0.3266) (2,0.2400) (4,0.1291) (8,0.0710)} \closedcycle;
+  \addlegendentry{owners, drops, forgetting}
+  \addplot[fill=orange!45, draw=orange!70!black] coordinates
+    {(1,0.2655) (2,0.1738) (4,0.1126) (8,0.1063)} \closedcycle;
+  \addlegendentry{the refresh but its masks}
+  \addplot[fill=red!55, draw=red!70!black] coordinates
+    {(1,0.0014) (2,0.4717) (4,0.4675) (8,0.4522)} \closedcycle;
+  \addlegendentry{the refresh's box masks}
+  \addlegendimage{black, thick, dashed, area legend=false, line legend}
+  \addlegendentry{$T(1)/npe$}
+  \addlegendimage{black, thick, dotted, area legend=false, line legend}
+  \addlegendentry{$T(2)/(npe/2)$}
+\end{axis}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=1.75,
+    hide axis]
+  \addplot[black, thick, dashed, no markers, domain=1:8, samples=20]
+    {1.5216 / x};
+  \addplot[black, thick, dotted, no markers, domain=2:8, samples=20]
+    {1.6072 * 2 / x};
+\end{axis}
+\end{tikzpicture}
+\caption{The flip call by phase, stacked (the mean process; the top line
+is the sum of the phases, 1.52, 1.61, 1.16, 0.93\,s; on battery, so times
+are 1.2 to 1.5 times the rerun's). Above the rounds' bands, the refresh:
+its box masks (red) are about 0.46\,s on every $npe > 1$. The rounds
+(below the orange) fall from 1.18 to 0.36\,s; the tags appear on 2
+processes. Dashed: one process's time shared perfectly; dotted: two processes'
+time so shared, $T(2)/(npe/2)$ (0.80 and 0.40\,s on 4 and 8, against
+1.16 and 0.93 measured).}
+\label{pr:fig:flipstack}
+\end{figure}
+
+\textbf{The refresh, by part} (s, as above):
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  part & 1 & 2 & 4 & 8 \\
+  \midrule
+  box masks (each held simplex, each peer) & 0.001 & 0.472 (0.490) & 0.467 (0.490) & 0.452 (0.495) \\
+  masks closed under faces & 0.020 & 0.010 (0.010) & 0.005 (0.006) & 0.003 (0.003) \\
+  coface counts, entries packed & 0.026 & 0.016 (0.016) & 0.010 (0.011) & 0.006 (0.007) \\
+  exchange (tag 300) & -- & 0.018 (0.037) & 0.023 (0.053) & 0.046 (0.086) \\
+  entries inserted & -- & 0.005 (0.006) & 0.006 (0.006) & 0.005 (0.006) \\
+  owners & 0.037 & 0.020 (0.020) & 0.011 (0.012) & 0.006 (0.007) \\
+  copies not held removed & 0.015 & 0.008 (0.008) & 0.004 (0.004) & 0.002 (0.003) \\
+  owned first (\fn{compact\_owned}) & 0.166 & 0.095 (0.096) & 0.054 (0.056) & 0.039 (0.041) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xmin=1, xmax=8, ymin=0, ymax=0.75,
+    xlabel={processes $npe$}, ylabel={time (s), the mean process},
+    stack plots=y, area style, enlarge x limits=false,
+    grid=major, grid style={gray!20}, axis on top,
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west}, reverse legend]
+  \addplot[fill=gray!45, draw=gray!70!black] coordinates
+    {(1,0.0356) (2,0.0233) (4,0.0150) (8,0.0093)} \closedcycle;
+  \addlegendentry{the rest (closure, insert, remove)}
+  \addplot[fill=teal!45, draw=teal!70!black] coordinates
+    {(1,0.0373) (2,0.0203) (4,0.0110) (8,0.0059)} \closedcycle;
+  \addlegendentry{owners}
+  \addplot[fill=violet!40, draw=violet!70!black] coordinates
+    {(1,0.0263) (2,0.0164) (4,0.0100) (8,0.0063)} \closedcycle;
+  \addlegendentry{coface counts, entries packed}
+  \addplot[fill=blue!35, draw=blue!70!black] coordinates
+    {(1,0.0000) (2,0.0185) (4,0.0225) (8,0.0457)} \closedcycle;
+  \addlegendentry{exchange (tag 300)}
+  \addplot[fill=orange!45, draw=orange!70!black] coordinates
+    {(1,0.1663) (2,0.0954) (4,0.0541) (8,0.0391)} \closedcycle;
+  \addlegendentry{owned first (\fn{compact\_owned})}
+  \addplot[fill=red!55, draw=red!70!black] coordinates
+    {(1,0.0014) (2,0.4717) (4,0.4675) (8,0.4522)} \closedcycle;
+  \addlegendentry{box masks}
+  \addlegendimage{black, thick, dashed, area legend=false, line legend}
+  \addlegendentry{$T(1)/npe$}
+  \addlegendimage{black, thick, dotted, area legend=false, line legend}
+  \addlegendentry{$T(2)/(npe/2)$}
+\end{axis}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=0.75,
+    hide axis]
+  \addplot[black, thick, dashed, no markers, domain=1:8, samples=20]
+    {0.2669 / x};
+  \addplot[black, thick, dotted, no markers, domain=2:8, samples=20]
+    {0.6456 * 2 / x};
+\end{axis}
+\end{tikzpicture}
+\caption{The refresh at the end of the flip call, by part, stacked (the
+mean process; the top line its total, 0.27, 0.65, 0.58, 0.56\,s; on
+battery). On one process there is no peer: no box test, no exchange, the
+refresh is the compaction. From 2 processes on the box masks (red) are
+0.45 to 0.47\,s and the exchange grows (0.02 to 0.05\,s); every other
+part shrinks with $npe$. Dashed $T(1)/npe$, dotted $T(2)/(npe/2)$ (0.32
+and 0.16\,s on 4 and 8, against 0.58 and 0.56 measured).}
+\label{pr:fig:refreshstack}
+\end{figure}
+
+\textbf{The winners, by part} (s, the mean):
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  part & 1 & 2 & 4 & 8 \\
+  \midrule
+  stars, holders of the old triangles, records & 0.049 & 0.073 & 0.053 & 0.041 \\
+  \fn{flip\_core ()} & 0.277 & 0.133 & 0.065 & 0.032 \\
+  holders of the new triangles & 0.006 & 0.048 & 0.040 & 0.035 \\
+  closures to holders & 0.007 & 0.005 & 0.003 & 0.002 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Counts} (one process: the total; else the least and the most
+process) \textbf{and rounds} (the round's time on the slowest process, s;
+its candidates, the same on every $npe$):
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & 1 & 2 & 4 & 8 \\
+  \midrule
+  candidates & 573497 & 284597--288900 & 132566--156334 & 60137--84495 \\
+  tagged points & 1126580 & 561066--567240 & 260116--308194 & 118276--166661 \\
+  winners tried & 131872 & 65689--66183 & 30207--35976 & 13784--19379 \\
+  refused & 3307 & 1642--1665 & 784--858 & 373--444 \\
+  points changed by a peer & 0 & 4144--5168 & 4832--6060 & 3420--5808 \\
+  \bottomrule
+\end{tabular}
+\qquad
+\begin{tabular}{@{}r r r r r r@{}}
+  \toprule
+  round & candidates & 1 & 2 & 4 & 8 \\
+  \midrule
+  1 & 261076 & 0.439 & 0.343 & 0.203 & 0.123 \\
+  2 & 163178 & 0.311 & 0.250 & 0.158 & 0.106 \\
+  3 & 96290 & 0.244 & 0.190 & 0.114 & 0.077 \\
+  4 & 52953 & 0.184 & 0.138 & 0.082 & 0.054 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Sampled} (gprof, the flip call alone, built with \fn{-pg
+-fno-inline}, so 3 to 4 times slower: shares only). On 8 processes,
+\fn{box\_meets\_rank ()} and the recursive \fn{meets ()} under it take
+56\,\% of the samples: 30.9 million tests, 88\,\% from the refresh's box
+masks, 12\,\% from \fn{top\_holders\_h ()} in the winners; each test
+descends from the root, 9.9 calls of \fn{meets ()} a test, reading
+\fn{tree\_get\_origin ()} and \fn{tree\_get\_size ()} at each (624 and 333
+million calls). Next: \fn{hm\_tree\_cell\_size ()} for the grown boxes
+(12.7 million locates, 8\,\%), \fn{triangles\_at ()} (10\,\%). On one
+process nothing stands out: \fn{hm\_half\_twin ()}, \fn{edge\_key ()},
+\fn{hm\_find ()}, the stars.
+
+What it shows:
+\begin{itemize}
+  \item \emph{The refresh is the call on many processes:} 60\,\% of it on
+    8 (0.56 of 0.93\,s), 50\,\% on 4. Its box masks alone, 0.45\,s,
+    do not fall with $npe$: each process tests each simplex it holds (of
+    every level, $N/npe$ of them) against each peer, and here every
+    process is every other's peer (56 size messages a round on 8, $8
+    \times 7$), so the tests are about $N (npe-1)/npe$, 3.4 million a
+    process on 8. On one process there is no peer, and the refresh is
+    the compaction (0.17\,s).
+  \item \emph{The rounds scale:} 1.18\,s on one process, 0.92, 0.56, 0.36
+    on 2, 4, 8 (3.3 times on 8). \fn{flip\_core ()} (8.7 times), the
+    candidates (6.3) and the forgetting (8.0) scale with the edges held.
+    What one process does not do costs on 2: the tags (0.15\,s, their
+    stars read to find the receivers), the holders of the old and new
+    triangles (0.07\,s more, box tests again), the drops at the changed
+    points (the owners and drops barely fall from 1 to 2, 0.18 to 0.17).
+  \item \emph{MPI is small:} 0.10\,s of 0.93 on 8, 12.2\,MB; the waits at
+    the sums ending the rounds 0.01\,s on the mean, 0.02 on the process
+    waiting most. The most loaded process spends 7 to 16\,\% longer
+    than the mean in the larger phases (the load's spread,
+    section~\ref{pr:sec:rerun}); the others wait for it at the sums.
+  \item \emph{Four rounds, cut short:} \fn{hm\_flip\_valence (M, 1)}
+    allows $4 \times$ sweeps rounds; the fourth still has 52\,953
+    candidates, so the call ends at the cap, not at a maximal set. Each
+    round has 0.55 to 0.63 of the candidates of the one before, and takes
+    0.7 to 0.86 of its time (on 8).
+\end{itemize}
+
+\noindent What it suggests, in order of the time at stake (not tried):
+the box masks as one descent a box for all peers (a mask, not $npe - 1$
+descents from the root), or a box first tested against the process's own
+keys (most simplices are inside, held by no peer); the origin and size
+read once a test; with the refresh deferred (section~\ref{pr:sec:deferred})
+the flip call would be 0.41\,s on 8 here, but the one refresh left a
+sequence still pays the masks. Then the holders in the winners and the
+tags' receivers, both box tests or star reads that one process does not
+make.
