@@ -38,6 +38,10 @@
 .. valences, the volume). For one process: the quality is of the mesh
 .. held. bench_part_remesh.py quality makes it a table.
 ..
+.. Built with -DBENCH_DEFERRED, the split, collapse and flip calls end
+.. without their refreshes (they keep every held set A), and one refresh
+.. after them is timed alone (op=refresh).
+..
 .. Environment: TRI (default 100000), DEPTH, STRONG. Output: one line a
 .. call on rank 0, as key=value pairs. Build and run:
 .. bench_part_remesh.sh.
@@ -61,6 +65,9 @@
 #include "hmesh-vof.h"
 #include "hmesh-mpi.h"
 #include "hmesh-remesh.h"
+#ifdef BENCH_DEFERRED
+# include "hmesh-mpi-impl.h"   /* P->deferred: one refresh, timed alone */
+#endif
 
 #if CWRAP_DIMENSION != 3
 # error "a surface: -dimension=3"
@@ -348,7 +355,8 @@ static void stop (Mark * k, const char * name, long made)
     printf ("\n");
   }
   /* each rank's owned and held edges at the start and its own count (the
-     advection's is not one), checked against the total */
+     advection's and the refresh's are not ones), checked against the
+     total */
   long mine[3] = { k->edges, k->held, last_sum }, * all = NULL;
   if (rank == 0)
     all = malloc ((size_t) 3 * npe * sizeof (long));
@@ -364,7 +372,7 @@ static void stop (Mark * k, const char * name, long made)
     }
     for (int r = 0; r < npe; r++)
       sum += all[3 * r + 2];
-    if (strcmp (name, "advect") && sum != made)
+    if (strcmp (name, "advect") && strcmp (name, "refresh") && sum != made)
       printf ("npe=%d op=%s per_rank_check=FAILED (%ld, not %ld)\n", npe,
               name, sum, made);
     free (all);
@@ -493,6 +501,9 @@ int main (int argc, char ** argv)
   stop (&k, "advect", n);
 
   double l2 = 0.6 * L;
+#ifdef BENCH_DEFERRED
+  P->deferred = 1;
+#endif
   start (&k);
   n = hm_split_long (M, 4. / 3. * l2);
   stop (&k, "split", n);
@@ -504,6 +515,13 @@ int main (int argc, char ** argv)
   start (&k);
   n = hm_flip_valence (M, 1);
   stop (&k, "flip", n);
+#ifdef BENCH_DEFERRED
+  P->deferred = 0;
+  start (&k);
+  hm_part_set_owners (P);
+  n = hm_part_refresh (P);
+  stop (&k, "refresh", n);
+#endif
 
   HmRef * R = hm_ref_new (M);
   start (&k);

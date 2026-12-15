@@ -25,10 +25,17 @@
     uint64_t * K;                    /* the partition's first keys at the
                                         last refresh: a change of them is a
                                         repartition */
-    /* global id -> local id: open addressing, UINT64_MAX empty */
+    /* global id -> local id: open addressing, UINT64_MAX empty, one slot
+       a global id; a slot outlives its point (dropped, its id reused):
+       hm_part_local checks the point, and the slots used (hused, stale
+       ones too) decide the rebuild */
     uint64_t * hkey;
     uint32_t * hval;
-    uint32_t   hcap;
+    uint32_t   hcap, hused;
+    /* 1: the calls that keep every held set A (splits, collapses, flips)
+       end with hm_part_compact, not the refresh; their caller refreshes
+       once after them */
+    int        deferred;
   };
 
   void hm_part_hash_build (HmPart * P);
@@ -58,6 +65,11 @@
   int  hm_part_insert (HmPart * P, int nb, HmBuf * recv);
   /* the point of global id g at x: moved there, or added with g */
   uint32_t hm_part_point_add (HmPart * P, uint64_t g, const double * x);
+  /* point s, its global id set, into the map from global ids */
+  void hm_part_hash_put (HmPart * P, uint32_t s);
+  /* the owned simplices first, in the curve's order, and the id map
+     rebuilt: the refresh without its box tests and coface counts */
+  int  hm_part_compact (HmPart * P);
   int  hm_part_refresh (HmPart * P);
   /* 1 if the box [lo, hi] meets one of rank's leaves (by the keys) */
   int  hm_part_box_meets_rank (const HmPart * P, int rank,

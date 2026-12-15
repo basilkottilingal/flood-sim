@@ -127,6 +127,8 @@ for d in 2 3; do
     runenv="MPI_FORK_NP=$np HM_REF=$dir/remeshref-${d}D"   # 1 process writes it
     run "partitioned remesh, $np processes" $d tests/test_part_remesh.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN -DHM_REMESH_CHECK $san
   done
+  runenv="MPI_FORK_NP=3 HM_REF=$dir/remeshref-${d}D"   # the refreshes deferred
+  run "partitioned remesh, refreshes deferred, 3 processes" $d tests/test_part_remesh.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN -DHM_REMESH_CHECK -DTEST_DEFERRED $san
   runenv=
 done
 [ "$fails" = 0 ] && echo "all passed"

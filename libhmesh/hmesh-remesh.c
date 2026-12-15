@@ -251,6 +251,74 @@ static void point_fields_between (const Hmesh * M, uint32_t a, uint32_t b,
 
 /* -------- split -------- */
 
+/* the split of e at the point p, the tests passed (or a peer's split
+   replayed on the triangles on e held here): p's fields between a and b,
+   the triangles on e (or e alone) replaced by two each, the halves of e
+   copying e, the edges (p, c) zeros */
+static void split_apply (Hmesh * M, uint32_t e, uint32_t p)
+{
+  uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1);
+  double xa[3], xb[3], xp[3];
+  point_of (M, a, xa), point_of (M, b, xb), point_of (M, p, xp);
+  Ids T = { NULL, 0, 0 };
+  triangles_on (M, e, &T);
+  uint32_t (* tri)[3] = grow (NULL, T.n + 1, sizeof (*tri));
+  for (uint32_t i = 0; i < T.n; i++)
+    for (int j = 0; j < 3; j++)
+      tri[i][j] = hm_vertex (M, 2, T.v[i], j);
+  /* the fields of what goes */
+  size_t b0 = field_bytes (M, 0), b1 = field_bytes (M, 1),
+    b2 = field_bytes (M, 2);
+  unsigned char * fp = grow (NULL, b0, 1), * fe = grow (NULL, b1, 1);
+  unsigned char * ft = grow (NULL, (size_t) T.n * b2 + 1, 1);
+  point_fields_between (M, a, b, param (xa, xb, xp), fp);
+  fields_get (M, 1, e, fe);
+  for (uint32_t i = 0; i < T.n; i++)
+    fields_get (M, 2, T.v[i], ft + (size_t) i * b2);
+
+  /* remove, then add */
+  fields_put (M, 0, p, fp);
+  for (uint32_t i = 0; i < T.n; i++)
+    hm_remove (M, 2, T.v[i]);
+  hm_remove (M, 1, e);
+  uint32_t ap[2] = { a, p }, pb[2] = { p, b };
+  if (T.n == 0) {                      /* a curve, or an edge alone */
+    uint32_t e1 = must (hm_add (M, 1, ap)), e2 = must (hm_add (M, 1, pb));
+    fields_put (M, 1, e1, fe), fields_put (M, 1, e2, fe);
+  }
+  else {
+    Ids made = { NULL, 0, 0 };          /* the edges at p already written */
+    for (uint32_t i = 0; i < T.n; i++) {
+      uint32_t t1[3], t2[3];
+      for (int j = 0; j < 3; j++) {
+        t1[j] = tri[i][j] == b ? p : tri[i][j];
+        t2[j] = tri[i][j] == a ? p : tri[i][j];
+      }
+      uint32_t s1 = must (hm_add (M, 2, t1)), s2 = must (hm_add (M, 2, t2));
+      fields_put (M, 2, s1, ft + (size_t) i * b2);
+      fields_put (M, 2, s2, ft + (size_t) i * b2);
+      /* the new edges at p: the halves of e copy e, (p, c) zeros */
+      for (int j = 0; j < 3; j++) {
+        uint32_t c = tri[i][j];
+        if (c == a || c == b)
+          continue;
+        uint32_t pc[2] = { p, c };
+        uint32_t s = must (hm_find (M, 1, pc));
+        if (!ids_has (&made, s))
+          fields_put (M, 1, s, NULL), ids_push (&made, s);
+      }
+    }
+    uint32_t s = must (hm_find (M, 1, ap));
+    if (!ids_has (&made, s))
+      fields_put (M, 1, s, fe), ids_push (&made, s);
+    s = must (hm_find (M, 1, pb));
+    if (!ids_has (&made, s))
+      fields_put (M, 1, s, fe), ids_push (&made, s);
+    free (made.v);
+  }
+  free (T.v), free (tri), free (fp), free (fe), free (ft);
+}
+
 static uint32_t split_core (Hmesh * M, uint32_t e, const double * x)
 {
   if (M->dim < 1 || M->dim > 2 || !hm_alive (M, 1, e))
@@ -295,62 +363,11 @@ static uint32_t split_core (Hmesh * M, uint32_t e, const double * x)
     return HM_NONE;
   }
 
-  /* the fields of what goes */
-  size_t b0 = field_bytes (M, 0), b1 = field_bytes (M, 1),
-    b2 = field_bytes (M, 2);
-  unsigned char * fp = grow (NULL, b0, 1), * fe = grow (NULL, b1, 1);
-  unsigned char * ft = grow (NULL, (size_t) T.n * b2 + 1, 1);
-  point_fields_between (M, a, b, param (xa, xb, xp), fp);
-  fields_get (M, 1, e, fe);
-  for (uint32_t i = 0; i < T.n; i++)
-    fields_get (M, 2, T.v[i], ft + (size_t) i * b2);
-
-  /* remove, then add */
+  free (T.v), free (tri);
   uint32_t p = hm_vertex_add (M, pd);
-  if (p == HM_NONE) {
-    free (T.v), free (tri), free (fp), free (fe), free (ft);
+  if (p == HM_NONE)
     return HM_NONE;
-  }
-  fields_put (M, 0, p, fp);
-  for (uint32_t i = 0; i < T.n; i++)
-    hm_remove (M, 2, T.v[i]);
-  hm_remove (M, 1, e);
-  uint32_t ap[2] = { a, p }, pb[2] = { p, b };
-  if (T.n == 0) {                      /* a curve, or an edge alone */
-    uint32_t e1 = must (hm_add (M, 1, ap)), e2 = must (hm_add (M, 1, pb));
-    fields_put (M, 1, e1, fe), fields_put (M, 1, e2, fe);
-  }
-  else {
-    Ids made = { NULL, 0, 0 };          /* the edges at p already written */
-    for (uint32_t i = 0; i < T.n; i++) {
-      uint32_t t1[3], t2[3];
-      for (int j = 0; j < 3; j++) {
-        t1[j] = tri[i][j] == b ? p : tri[i][j];
-        t2[j] = tri[i][j] == a ? p : tri[i][j];
-      }
-      uint32_t s1 = must (hm_add (M, 2, t1)), s2 = must (hm_add (M, 2, t2));
-      fields_put (M, 2, s1, ft + (size_t) i * b2);
-      fields_put (M, 2, s2, ft + (size_t) i * b2);
-      /* the new edges at p: the halves of e copy e, (p, c) zeros */
-      for (int j = 0; j < 3; j++) {
-        uint32_t c = tri[i][j];
-        if (c == a || c == b)
-          continue;
-        uint32_t pc[2] = { p, c };
-        uint32_t s = must (hm_find (M, 1, pc));
-        if (!ids_has (&made, s))
-          fields_put (M, 1, s, NULL), ids_push (&made, s);
-      }
-    }
-    uint32_t s = must (hm_find (M, 1, ap));
-    if (!ids_has (&made, s))
-      fields_put (M, 1, s, fe), ids_push (&made, s);
-    s = must (hm_find (M, 1, pb));
-    if (!ids_has (&made, s))
-      fields_put (M, 1, s, fe), ids_push (&made, s);
-    free (made.v);
-  }
-  free (T.v), free (tri), free (fp), free (fe), free (ft);
+  split_apply (M, e, p);
   return p;
 }
 
@@ -511,12 +528,16 @@ static int collapse_map (Hmesh * M, uint32_t a, uint32_t b, const double * x,
   for (uint32_t i = 0; i < Eb.n; i++)
     hm_remove (M, 1, Eb.v[i]);
   hm_remove (M, 0, b);
+#ifdef EULERIAN_LAGRANGIAN
   int check = M->no_edge_check;
+#endif
   if (replay) {                       /* the decider checked it */
     for (int d = 0; d < D; d++)
       M->x[d][a] = x[d];
     hm_touch (M);
+#ifdef EULERIAN_LAGRANGIAN
     M->no_edge_check = 1;
+#endif
   }
   else if (hm_vertex_move (M, a, x)) {   /* tested before: not expected */
     fprintf (stderr, "hmesh-remesh: a collapse's point refused its move\n");
@@ -553,7 +574,9 @@ static int collapse_map (Hmesh * M, uint32_t a, uint32_t b, const double * x,
     }
     fields_put (M, 2, s, ft + (size_t) i * b2);
   }
+#ifdef EULERIAN_LAGRANGIAN
   M->no_edge_check = check;
+#endif
   free (Tb.v), free (Eb.v), free (Nb.v);
   free (tri), free (edg), free (ft), free (fe);
   return bad;
@@ -1927,17 +1950,30 @@ static int to_peers (const int * peer, int np, int me, const int * rank,
   return bad;
 }
 
+/* the point of global id g here, alive, HM_NONE if not held */
+static uint32_t local_point (const HmPart * P, uint64_t g)
+{
+  uint32_t v = hm_part_local (P, g);
+  return v != HM_NONE && hm_alive (P->M, 0, v) && gid_of (P)[v] == g ?
+    v : HM_NONE;
+}
+
 /* B: what each process removed (global ids, tops first) and made
    (entries with their faces), exchanged with the peers; then applied:
    the removals (the stale triangles still on a removed edge first), then
    the new simplices. A top removed here and by another (in mine, the
    tops this process removed this round) is two winners overlapping: 1,
-   as for any other fault. The buffers' contents are freed */
+   as for any other fault. A record -2 and a global id: a point the
+   change touched, into touched (if not NULL) when held after the
+   entries. The buffers' contents are freed */
 static int apply_changes (HmPart * P, int np, const int * peer,
-                          HmBuf * rem, HmBuf * ent, Tuples * mine)
+                          HmBuf * rem, HmBuf * ent, Tuples * mine,
+                          Ids * touched)
 {
   Hmesh * M = P->M;
   int m = M->dim, bad = 0;
+  uint64_t * tg = NULL;
+  uint32_t ntg = 0, tgcap = 0;
   HmBuf * rrem = calloc ((size_t) np + 1, sizeof (HmBuf));
   HmBuf * rent = calloc ((size_t) np + 1, sizeof (HmBuf));
   if (mine->n)
@@ -1950,6 +1986,12 @@ static int apply_changes (HmPart * P, int np, const int * peer,
       int k;
       uint64_t g[HM_LEVELS];
       hm_part_get (b, &k, sizeof (int));
+      if (k == -2) {
+        if (ntg == tgcap)
+          tgcap = 2 * tgcap + 16, tg = grow (tg, tgcap, sizeof (uint64_t));
+        hm_part_get (b, &tg[ntg++], sizeof (uint64_t));
+        continue;
+      }
       if (k == -1) {
         /* a point's star reset (a collapse's moved point): the tops at it
            here dropped, and the edges left without one; the entries bring
@@ -2021,186 +2063,16 @@ static int apply_changes (HmPart * P, int np, const int * peer,
     }
   }
   bad |= hm_part_insert (P, np, rent) != 0;
+  for (uint32_t i = 0; touched && i < ntg; i++) {
+    uint32_t v = local_point (P, tg[i]);
+    if (v != HM_NONE)
+      ids_push (touched, v);
+  }
+  free (tg);
   for (int q = 0; q < np; q++)
     free (rem[q].p), free (ent[q].p), free (rrem[q].p), free (rent[q].p);
   free (rrem), free (rent);
   return bad;
-}
-
-static long part_split_long (HmPart * P, double lmax)
-{
-  Hmesh * M = P->M;
-  int m = M->dim, me = tree_rank (), bad = 0;
-  if (m < 1 || m > 2 || !(lmax > 0))
-    return 0;
-  const int * peer;
-  int np = hm_part_peers (&peer);
-  unsigned char * mark = grow (NULL, (size_t) np + 1, 1);
-  double * refused = NULL;            /* by edge id: its length, as the
-                                         one-process loop does */
-  uint32_t rcap = 0;
-  long made = 0;
-  hm_part_set_owners (P);
-  for (int round = 0; ; round++) {
-    uint32_t end1 = hm_end (M, 1);
-    unsigned char * cand = calloc (end1 + 1, 1);
-    EdgeKey * K = grow (NULL, end1 + 1, sizeof (EdgeKey));
-    unsigned char * keyed = calloc (end1 + 1, 1);
-    Ids own = { NULL, 0, 0 }, T = { NULL, 0, 0 };
-    const int32_t * o0 = owner_of (P, 0), * o1 = owner_of (P, 1);
-
-    /* 1. the candidates this process decides */
-    hm_foreach (M, 1, e) {
-      if (o1[e] != me)
-        continue;
-      double l = edge_length (M, e);
-      if (l > lmax && !(e < rcap && refused[e] == l))
-        cand[e] = 1, ids_push (&own, e);
-    }
-
-    /* A. announced to the owners of the points of their regions */
-    HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
-    HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
-    for (uint32_t i = 0; i < own.n; i++) {
-      uint32_t e = own.v[i];
-      region_tops (M, e, &T);
-      int rk[64], n = 0;
-      for (uint32_t t = 0; t < T.n; t++)
-        for (int j = 0; j <= m && n < 64; j++)
-          rk[n++] = o0[hm_vertex (M, m, T.v[t], j)];
-      memset (mark, 0, (size_t) np + 1);
-      bad |= to_peers (peer, np, me, rk, n, mark);
-      for (int q = 0; q < np; q++)
-        if (mark[q])
-          put_ids (P, &send[q], 1, e);
-    }
-    hm_part_exchange (np, peer, send, recv, 700);
-    for (int q = 0; q < np; q++) {
-      HmBuf * b = &recv[q];
-      while (b->at < b->n) {
-        int k;
-        uint64_t g[2];
-        hm_part_get (b, &k, sizeof (int));
-        hm_part_get (b, g, 2 * sizeof (uint64_t));
-        uint32_t e = local_simplex (P, 1, g);
-        if (e != HM_NONE)
-          cand[e] = 1;
-      }
-      free (send[q].p), free (recv[q].p);
-      send[q].p = recv[q].p = NULL;
-      send[q].n = send[q].cap = send[q].at = 0;
-      recv[q].n = recv[q].cap = recv[q].at = 0;
-    }
-
-    /* 2. the winners: no competitor of a smaller key */
-    Ids win = { NULL, 0, 0 };
-    for (uint32_t i = 0; i < own.n; i++) {
-      uint32_t e = own.v[i];
-      if (!keyed[e])
-        edge_key (M, e, lmax, 1, &K[e]), keyed[e] = 1;
-      region_tops (M, e, &T);
-      int wins = 1;
-      for (uint32_t t = 0; t < T.n && wins && m == 2; t++)
-        for (int j = 0; j < 3 && wins; j++) {
-          uint32_t f = hm_half_facet (M, 2, hm_half (2, T.v[t], j));
-          if (f == e || !cand[f])
-            continue;
-          if (!keyed[f])
-            edge_key (M, f, lmax, 1, &K[f]), keyed[f] = 1;
-          wins = key_cmp (&K[e], &K[f]) < 0;
-        }
-      if (wins)
-        ids_push (&win, e);
-    }
-
-    /* 3. made here, B built: what goes, then what comes */
-    HmBuf * rem = calloc ((size_t) np + 1, sizeof (HmBuf));
-    HmBuf * ent = calloc ((size_t) np + 1, sizeof (HmBuf));
-    Ids gone = { NULL, 0, 0 };        /* the new points */
-    Tuples mine = { NULL, 0, 0 };
-    for (uint32_t i = 0; i < win.n; i++) {
-      uint32_t e = win.v[i];
-      double l = edge_length (M, e);
-      region_tops (M, e, &T);
-      /* the receivers: the owners of the region's points and of the new
-         point; the removed simplices as global ids, before they go */
-      int rk[64], n = 0;
-      const int32_t * ow = owner_of (P, 0);   /* again: the points grew */
-      for (uint32_t t = 0; t < T.n; t++)
-        for (int j = 0; j <= m && n < 63; j++)
-          rk[n++] = ow[hm_vertex (M, m, T.v[t], j)];
-      double xa[3], xb[3], xp[3];
-      point_of (M, hm_vertex (M, 1, e, 0), xa);
-      point_of (M, hm_vertex (M, 1, e, 1), xb);
-      for (int d = 0; d < 3; d++)
-        xp[d] = 0.5 * (xa[d] + xb[d]);
-      rk[n++] = hm_part_point_owner (P, xp);
-      memset (mark, 0, (size_t) np + 1);
-      bad |= to_peers (peer, np, me, rk, n, mark);
-      HmBuf out = { NULL, 0, 0, 0 };
-      if (m == 2)
-        for (uint32_t t = 0; t < T.n; t++)
-          put_ids (P, &out, 2, T.v[t]);
-      put_ids (P, &out, 1, e);
-      uint32_t ntops = mine.n;          /* the tops this split removes */
-      for (uint32_t t = 0; t < T.n; t++)
-        tuples_push (&mine, P, m, T.v[t]);
-      uint32_t p = split_core (M, e, NULL);
-      if (p == HM_NONE) {             /* refused: not tried again */
-        mine.n = ntops;
-        if (e >= rcap) {
-          uint32_t cap = hm_end (M, 1) > e + 1 ? hm_end (M, 1) : e + 1;
-          refused = grow (refused, cap, sizeof (double));
-          for (uint32_t r = rcap; r < cap; r++)
-            refused[r] = NAN;
-          rcap = cap;
-        }
-        refused[e] = l;
-        free (out.p);
-        continue;
-      }
-      made++;
-      gid_of (P)[p] = (uint64_t) me << HM_GID_SHIFT | P->counter++;
-      ids_push (&gone, p);
-      for (int q = 0; q < np; q++)
-        if (mark[q])
-          hm_part_put (&rem[q], out.p, out.n);
-      free (out.p);
-      /* what comes: the simplices at p, with their faces */
-      Ids S = { NULL, 0, 0 };
-      if (m == 2)
-        triangles_at (M, p, &S);
-      else
-        edges_at (M, p, &S, NULL);
-      for (int q = 0; q < np; q++)
-        if (mark[q])
-          for (uint32_t t = 0; t < S.n; t++)
-            hm_part_put_closure (P, &ent[q], m, S.v[t]);
-      free (S.v);
-    }
-    if (gone.n)                       /* the new points in the id map */
-      hm_part_hash_build (P);
-
-    bad |= apply_changes (P, np, peer, rem, ent, &mine);
-    free (rem), free (ent), free (send), free (recv);
-
-    /* 4. owners again; another round while anyone has a candidate */
-    hm_part_set_owners (P);
-    long left = hm_part_reduce_sum ((long) own.n);
-    free (cand), free (K), free (keyed), free (own.v), free (T.v),
-      free (win.v), free (gone.v), free (mine.t);
-    if (!left)
-      break;
-  }
-  bad |= hm_part_refresh (P) != 0;
-  free (mark), free (refused);
-  if (hm_part_reduce_sum (bad)) {    /* a bug: said on every process */
-    if (bad)
-      fprintf (stderr, "hmesh-remesh: rank %d: the rounds went wrong\n",
-               me);
-    return -1;
-  }
-  return hm_part_reduce_sum (made);
 }
 
 /* -------- moves of points in rounds: smoothing, projection -------- */
@@ -2462,8 +2334,6 @@ static long part_project (HmPart * P, const HmRef * R,
   return moved;
 }
 
-/* -------- flips toward even valences, in rounds -------- */
-
 /* the peers whose leaves touch v's leaf, into mark (cleared first): 0,
    or -1 if v is in no leaf here */
 static int touching (HmPart * P, int np, const int * peer, uint32_t v,
@@ -2478,248 +2348,6 @@ static int touching (HmPart * P, int np, const int * peer, uint32_t v,
     if (hm_part_box_meets_rank (P, peer[q], lo, hi))
       mark[q] = 1;
   return 0;
-}
-
-/* the valences (and, first, the kinds) of the points in list, from
-   their owners to the peers touching their leaves */
-static int share_valences (HmPart * P, int np, const int * peer,
-                           const Ids * list, uint32_t * val,
-                           unsigned char * kind, unsigned char * known,
-                           unsigned char * mark)
-{
-  int bad = 0;
-  HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
-  HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
-  for (uint32_t i = 0; i < list->n; i++) {
-    uint32_t v = list->v[i];
-    if (touching (P, np, peer, v, mark)) {
-      bad = 1;
-      continue;
-    }
-    for (int q = 0; q < np; q++)
-      if (mark[q]) {
-        hm_part_put (&send[q], &gid_of (P)[v], sizeof (uint64_t));
-        hm_part_put (&send[q], &val[v], sizeof (uint32_t));
-        hm_part_put (&send[q], &kind[v], 1);
-      }
-  }
-  hm_part_exchange (np, peer, send, recv, 760);
-  for (int q = 0; q < np; q++) {
-    while (recv[q].at < recv[q].n) {
-      uint64_t g;
-      uint32_t n;
-      unsigned char k;
-      hm_part_get (&recv[q], &g, sizeof (g));
-      hm_part_get (&recv[q], &n, sizeof (n));
-      hm_part_get (&recv[q], &k, 1);
-      uint32_t u = hm_part_local (P, g);
-      if (u != HM_NONE)
-        val[u] = n, kind[u] = k, known[u] = 1;
-    }
-    free (send[q].p), free (recv[q].p);
-  }
-  free (send), free (recv);
-  return bad;
-}
-
-/*
-.. A round of flips: each process the inside edges it owns whose flip
-.. lowers the sum of (valence - target)^2 of the quad's four points (the
-.. valences and kinds of the whole mesh: from the points' owners, who hold
-.. their stars); two flips conflict if their quads share a point (each then
-.. sees valences no other flip of the round changes, and lowers the sum:
-.. the rounds end); the winners by tags on the points (doc/collapse-
-.. batch.tex): each point the least key of the candidates at it, the minima
-.. taken with the peers touching its leaf; a flip wins if it holds its four
-.. points' tags. The key: a hash of the edge's points' positions. A refused
-.. flip is not tried again by this call. At most 4 sweeps rounds; then the
-.. refresh. The flips over every process, or -1 (a bug)
-*/
-static long part_flip_valence (HmPart * P, int sweeps)
-{
-  Hmesh * M = P->M;
-  int m = M->dim, me = tree_rank (), bad = 0;
-  if (m != 2 || sweeps < 1)
-    return 0;
-  const int * peer;
-  int np = hm_part_peers (&peer);
-  hm_part_set_owners (P);
-  uint32_t end0 = hm_end (M, 0);       /* no point comes or goes */
-  uint32_t * val = grow (NULL, end0, sizeof (uint32_t));
-  uint32_t * lv = grow (NULL, end0, sizeof (uint32_t));
-  unsigned char * kind = grow (NULL, end0, 1), * lk = grow (NULL, end0, 1);
-  unsigned char * known = calloc (end0 + 1, 1);
-  unsigned char * mark = grow (NULL, (size_t) np + 1, 1);
-  EdgeKey * tag = grow (NULL, end0, sizeof (EdgeKey));
-  unsigned char * tagged = calloc (end0 + 1, 1);
-  uint64_t * refused = NULL;          /* by edge id: its key, or 0 */
-  uint32_t rcap = 0;
-  Ids T = { NULL, 0, 0 }, list = { NULL, 0, 0 };
-
-  /* the owners' valences and kinds, to the peers */
-  valences_kinds (M, lv, lk);
-  const int32_t * o0 = owner_of (P, 0);
-  hm_foreach (M, 0, v)
-    if (o0[v] == me)
-      val[v] = lv[v], kind[v] = lk[v], known[v] = 1, ids_push (&list, v);
-  bad |= share_valences (P, np, peer, &list, val, kind, known, mark);
-
-  long made = 0;
-  for (int round = 0; round < 4 * sweeps; round++) {
-    uint32_t end1 = hm_end (M, 1);
-    const int32_t * o1 = owner_of (P, 1);
-    o0 = owner_of (P, 0);
-    Ids own = { NULL, 0, 0 };
-    uint32_t (* quad)[4] = grow (NULL, end1, sizeof (*quad));
-    EdgeKey * K = grow (NULL, end1, sizeof (EdgeKey));
-    memset (tagged, 0, end0);
-
-    /* the candidates, their keys at their quads' points */
-    hm_foreach (M, 1, e) {
-      if (o1[e] != me)
-        continue;
-      triangles_on (M, e, &T);
-      if (T.n != 2)
-        continue;
-      uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1);
-      uint32_t v[4] = { a, b, third (M, T.v[0], a, b),
-                        third (M, T.v[1], a, b) };
-      long before = 0, after = 0;
-      int skip = 0;
-      for (int i = 0; i < 4 && !skip; i++) {
-        if (!known[v[i]]) {
-          bad = 1;                    /* a valence its owner did not send */
-          skip = 1;
-          break;
-        }
-        skip = kind[v[i]] == 2;
-        long target = kind[v[i]] ? 4 : 6, nv = (long) val[v[i]];
-        long change = i < 2 ? -1 : 1;
-        before += (nv - target) * (nv - target);
-        after += (nv + change - target) * (nv + change - target);
-      }
-      if (skip || !(after < before))
-        continue;
-      edge_key (M, e, 1., 1, &K[e]);
-      K[e].key &= ((uint64_t) 1 << 52) - 1;     /* the hash alone */
-      if (e < rcap && refused[e] == (K[e].key | 1))
-        continue;
-      memcpy (quad[e], v, sizeof (v));
-      ids_push (&own, e);
-      for (int i = 0; i < 4; i++)
-        if (!tagged[v[i]] || key_cmp (&K[e], &tag[v[i]]) < 0)
-          tag[v[i]] = K[e], tagged[v[i]] = 1;
-    }
-
-    /* the tags with the peers touching each point's leaf */
-    HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
-    HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
-    hm_foreach (M, 0, v) {
-      if (!tagged[v] || !np)
-        continue;
-      if (touching (P, np, peer, v, mark)) {
-        bad = 1;
-        continue;
-      }
-      for (int q = 0; q < np; q++)
-        if (mark[q]) {
-          hm_part_put (&send[q], &gid_of (P)[v], sizeof (uint64_t));
-          hm_part_put (&send[q], &tag[v], sizeof (EdgeKey));
-        }
-    }
-    hm_part_exchange (np, peer, send, recv, 750);
-    for (int q = 0; q < np; q++) {
-      while (recv[q].at < recv[q].n) {
-        uint64_t g;
-        EdgeKey k;
-        hm_part_get (&recv[q], &g, sizeof (g));
-        hm_part_get (&recv[q], &k, sizeof (k));
-        uint32_t u = hm_part_local (P, g);
-        if (u != HM_NONE && (!tagged[u] || key_cmp (&k, &tag[u]) < 0))
-          tag[u] = k, tagged[u] = 1;
-      }
-      free (send[q].p), free (recv[q].p);
-      memset (&send[q], 0, sizeof (HmBuf));
-    }
-
-    /* the winners: each holds its four points' tags; made here, B */
-    HmBuf * rem = calloc ((size_t) np + 1, sizeof (HmBuf));
-    HmBuf * ent = calloc ((size_t) np + 1, sizeof (HmBuf));
-    Tuples mine = { NULL, 0, 0 };
-    for (uint32_t i = 0; i < own.n; i++) {
-      uint32_t e = own.v[i], * v = quad[e];
-      int wins = 1;
-      for (int j = 0; j < 4 && wins; j++)
-        wins = key_cmp (&tag[v[j]], &K[e]) == 0;
-      if (!wins)
-        continue;
-      int rk[4];
-      for (int j = 0; j < 4; j++)
-        rk[j] = o0[v[j]];
-      memset (mark, 0, (size_t) np + 1);
-      bad |= to_peers (peer, np, me, rk, 4, mark);
-      triangles_on (M, e, &T);
-      HmBuf out = { NULL, 0, 0, 0 };
-      uint32_t ntops = mine.n;
-      for (uint32_t t = 0; t < T.n; t++) {
-        put_ids (P, &out, 2, T.v[t]);
-        tuples_push (&mine, P, 2, T.v[t]);
-      }
-      put_ids (P, &out, 1, e);
-      EdgeKey ke = K[e];
-      uint32_t f = flip_core (M, e, val, kind);
-      if (f == HM_NONE) {             /* refused: not tried again */
-        mine.n = ntops;
-        free (out.p);
-        if (e >= rcap) {
-          uint32_t cap = hm_end (M, 1) > e + 1 ? hm_end (M, 1) : e + 1;
-          refused = grow (refused, cap, sizeof (uint64_t));
-          memset (refused + rcap, 0, (cap - rcap) * sizeof (uint64_t));
-          rcap = cap;
-        }
-        refused[e] = ke.key | 1;
-        continue;
-      }
-      made++;                         /* val as it was: the round's flips
-                                         share no point, and the owners'
-                                         counts after it find the change */
-      for (int q = 0; q < np; q++)
-        if (mark[q])
-          hm_part_put (&rem[q], out.p, out.n);
-      free (out.p);
-      triangles_on (M, f, &T);
-      for (int q = 0; q < np; q++)
-        if (mark[q])
-          for (uint32_t t = 0; t < T.n; t++)
-            hm_part_put_closure (P, &ent[q], 2, T.v[t]);
-    }
-    bad |= apply_changes (P, np, peer, rem, ent, &mine);
-    free (rem), free (ent), free (send), free (recv), free (mine.t);
-    hm_part_set_owners (P);
-
-    /* the owners' valences again, where they changed */
-    valences_kinds (M, lv, lk);
-    o0 = owner_of (P, 0);
-    list.n = 0;
-    hm_foreach (M, 0, v)
-      if (o0[v] == me && lv[v] != val[v])
-        val[v] = lv[v], ids_push (&list, v);
-    bad |= share_valences (P, np, peer, &list, val, kind, known, mark);
-
-    long left = hm_part_reduce_sum ((long) own.n);
-    free (own.v), free (quad), free (K);
-    if (!left)
-      break;
-  }
-  bad |= hm_part_refresh (P) != 0;
-  free (val), free (lv), free (kind), free (lk), free (known), free (mark),
-    free (tag), free (tagged), free (refused), free (T.v), free (list.v);
-  if (hm_part_reduce_sum (bad)) {
-    if (bad)
-      fprintf (stderr, "hmesh-remesh: rank %d: the flips went wrong\n", me);
-    return -1;
-  }
-  return hm_part_reduce_sum (made);
 }
 
 /* -------- collapses of short edges, in rounds -------- */
@@ -2749,8 +2377,10 @@ static void region_points (const Hmesh * M, uint32_t e, Ids * V, Ids * T)
 }
 
 /* the box of top t grown by half the largest cell at its points, as the
-   held set's rule (hmesh-mpi.c); -1 if a point is in no leaf here */
-static int top_box (Hmesh * M, uint32_t t, double * lo, double * hi)
+   held set's rule (hmesh-mpi.c), and that cell (hcell, if not NULL); -1
+   if a point is in no leaf here */
+static int top_box_h (Hmesh * M, uint32_t t, double * lo, double * hi,
+                      double * hcell)
 {
   int m = M->dim;
   double hmax = 0.;
@@ -2768,15 +2398,14 @@ static int top_box (Hmesh * M, uint32_t t, double * lo, double * hi)
   }
   for (int d = 0; d < D; d++)
     lo[d] -= 0.5 * hmax, hi[d] += 0.5 * hmax;
+  if (hcell)
+    *hcell = hmax;
   return 0;
 }
 
-/* the point of global id g here, alive, HM_NONE if not held */
-static uint32_t local_point (const HmPart * P, uint64_t g)
+static int top_box (Hmesh * M, uint32_t t, double * lo, double * hi)
 {
-  uint32_t v = hm_part_local (P, g);
-  return v != HM_NONE && hm_alive (P->M, 0, v) && gid_of (P)[v] == g ?
-    v : HM_NONE;
+  return top_box_h (M, t, lo, hi, NULL);
 }
 
 /* a collapse's record, made after it: the global ids of the survivor a
@@ -2881,13 +2510,15 @@ static int replay_collapse (HmPart * P, HmBuf * b, const uint64_t * busy,
 /* the peers (bits by slot) whose held set A_q has the top t: q owns a
    point of t, or t's grown box meets one of q's leaves (as the refresh;
    no box here: the owners only) */
-static uint64_t top_holders (HmPart * P, int np, const int * peer,
-                             uint32_t t)
+static uint64_t top_holders_h (HmPart * P, int np, const int * peer,
+                               uint32_t t, double * hcell)
 {
   Hmesh * M = P->M;
   int m = M->dim;
   const int32_t * o0 = owner_of (P, 0);
   uint64_t mask = 0;
+  if (hcell)
+    *hcell = 0.;                      /* unknown: the boxes tested */
   if (!np)
     return 0;
   for (int j = 0; j <= m; j++) {
@@ -2896,11 +2527,17 @@ static uint64_t top_holders (HmPart * P, int np, const int * peer,
       mask |= (uint64_t) 1 << s;
   }
   double lo[3], hi[3];
-  if (top_box (M, t, lo, hi) == 0)
+  if (top_box_h (M, t, lo, hi, hcell) == 0)
     for (int q = 0; q < np; q++)
       if (!(mask >> q & 1) && hm_part_box_meets_rank (P, peer[q], lo, hi))
         mask |= (uint64_t) 1 << q;
   return mask;
+}
+
+static uint64_t top_holders (HmPart * P, int np, const int * peer,
+                             uint32_t t)
+{
+  return top_holders_h (P, np, peer, t, NULL);
 }
 
 /* t in A here */
@@ -3139,6 +2776,119 @@ static int near_enough (Hmesh * M, uint32_t u, uint32_t v)
   return h > 0. && dist3 (xu, xv) <= 0.49 * h;
 }
 
+/* pushes: the stars a decider lacks, from their points' owners; the
+   masks (by point, by top: the peers sent to) kept from call to call's
+   round, cleared through the lists of what was set */
+typedef struct {
+  uint64_t * pmask, * tmask;
+  uint32_t pcap, tcap;
+  Ids pv, pt;
+  HmBuf * sec, * ent;                 /* by peer: gids of the points, the
+                                         tops' entries */
+  uint32_t * nsec;
+} Pushes;
+
+static void pushes_begin (HmPart * P, int np, Pushes * S)
+{
+  Hmesh * M = P->M;
+  uint32_t end0 = hm_end (M, 0), endm = hm_end (M, M->dim);
+  if (end0 + 1 > S->pcap) {
+    S->pmask = grow (S->pmask, end0 + 1, sizeof (uint64_t));
+    memset (S->pmask + S->pcap, 0, (end0 + 1 - S->pcap) * sizeof (uint64_t));
+    S->pcap = end0 + 1;
+  }
+  if (endm + 1 > S->tcap) {
+    S->tmask = grow (S->tmask, endm + 1, sizeof (uint64_t));
+    memset (S->tmask + S->tcap, 0, (endm + 1 - S->tcap) * sizeof (uint64_t));
+    S->tcap = endm + 1;
+  }
+  S->pv.n = S->pt.n = 0;
+  S->sec = calloc ((size_t) np + 1, sizeof (HmBuf));
+  S->ent = calloc ((size_t) np + 1, sizeof (HmBuf));
+  S->nsec = calloc ((size_t) np + 1, sizeof (uint32_t));
+}
+
+/* St (v), v owned here, to the peer of slot slot: its gid, and the
+   entries of the tops at v not in that peer's A (once each) */
+static void push_star (HmPart * P, int np, const int * peer, Pushes * S,
+                       int slot, uint32_t v, Ids * T)
+{
+  Hmesh * M = P->M;
+  uint64_t bit = (uint64_t) 1 << slot;
+  if (S->pmask[v] & bit)
+    return;
+  if (!S->pmask[v])
+    ids_push (&S->pv, v);
+  S->pmask[v] |= bit;
+  hm_part_put (&S->sec[slot], &gid_of (P)[v], sizeof (uint64_t));
+  S->nsec[slot]++;
+  tops_at (M, v, T);
+  for (uint32_t t = 0; t < T->n; t++) {
+    uint32_t s = T->v[t];
+    if (S->tmask[s] & bit)
+      continue;
+    if (!S->tmask[s])
+      ids_push (&S->pt, s);
+    S->tmask[s] |= bit;
+    if (!(top_holders (P, np, peer, s) & bit))
+      hm_part_put_closure (P, &S->ent[slot], M->dim, s);
+  }
+}
+
+/* the pushes exchanged (tags tag, tag + 1), inserted; the points whose
+   stars came, into pushed, their tops' owners set. Nonzero: a bug */
+static int pushes_end (HmPart * P, int np, const int * peer, Pushes * S,
+                       int tag, Ids * pushed, Ids * T)
+{
+  int bad = 0;
+  for (uint32_t i = 0; i < S->pv.n; i++)
+    S->pmask[S->pv.v[i]] = 0;
+  for (uint32_t i = 0; i < S->pt.n; i++)
+    S->tmask[S->pt.v[i]] = 0;
+  HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
+  HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
+  for (int q = 0; q < np; q++)
+    if (S->nsec[q] || S->ent[q].n)
+      put_sections (&send[q], 1, &S->sec[q], &S->nsec[q], &S->ent[q]);
+  hm_part_exchange (np, peer, send, recv, tag);
+  uint64_t * pg = NULL;
+  uint32_t npg = 0;
+  HmBuf * rest = calloc ((size_t) np + 1, sizeof (HmBuf));
+  for (int q = 0; q < np; q++) {
+    if (recv[q].n) {
+      uint32_t k;
+      hm_part_get (&recv[q], &k, sizeof (uint32_t));
+      pg = grow (pg, npg + k + 1, sizeof (uint64_t));
+      hm_part_get (&recv[q], pg + npg, k * sizeof (uint64_t));
+      npg += k;
+      rest_of (&recv[q], &rest[q]);
+    }
+    free (send[q].p), free (recv[q].p);
+  }
+  bad |= hm_part_insert (P, np, rest) != 0;
+  for (int q = 0; q < np; q++)
+    free (rest[q].p);
+  free (rest);
+  pushed->n = 0;
+  for (uint32_t i = 0; i < npg; i++) {
+    uint32_t v = local_point (P, pg[i]);
+    if (v == HM_NONE)
+      bad = 1;                        /* its star came: a bug */
+    else
+      ids_push (pushed, v);
+  }
+  free (pg), free (send), free (recv);
+  free (S->sec), free (S->ent), free (S->nsec);
+  S->sec = S->ent = NULL, S->nsec = NULL;
+  own_at (P, pushed, T);
+  return bad;
+}
+
+static void pushes_free (Pushes * S)
+{
+  free (S->pmask), free (S->tmask), free (S->pv.v), free (S->pt.v);
+}
+
 /* the short edges held, kept from round to round: dead or long ones out,
    the edges of the tops at the changed points in */
 static void short_update (Hmesh * M, double lmin, Ids * S,
@@ -3228,11 +2978,10 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
     changed = { NULL, 0, 0 };
   unsigned char * inS = NULL;
   uint32_t scap = 0;
-  uint64_t * pmask = NULL, * tmask = NULL;   /* pushes made: by point, top */
+  Pushes PS = { 0 };
   EdgeKey * K = NULL;                 /* by edge id: its key, */
   unsigned char * st = NULL;          /* its tests' result, kept */
   uint32_t kcap = 0;
-  uint32_t pcap = 0, tcap = 0;
   long made = 0;
   hm_part_set_owners (P);
   hm_foreach (M, 1, e)
@@ -3248,30 +2997,11 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
     const int32_t * o0 = owner_of (P, 0), * o1 = owner_of (P, 1);
 
     /* 1. the pushes */
-    uint32_t end0 = hm_end (M, 0), endm = hm_end (M, m);
-    if (end0 + 1 > pcap) {
-      pmask = grow (pmask, end0 + 1, sizeof (uint64_t));
-      memset (pmask + pcap, 0, (end0 + 1 - pcap) * sizeof (uint64_t));
-      pcap = end0 + 1;
-    }
-    if (endm + 1 > tcap) {
-      tmask = grow (tmask, endm + 1, sizeof (uint64_t));
-      memset (tmask + tcap, 0, (endm + 1 - tcap) * sizeof (uint64_t));
-      tcap = endm + 1;
-    }
-    Ids pv = { NULL, 0, 0 }, pt = { NULL, 0, 0 };   /* to clear the masks */
-    HmBuf * sec = calloc ((size_t) np + 1, sizeof (HmBuf));
-    HmBuf * ent = calloc ((size_t) np + 1, sizeof (HmBuf));
-    uint32_t * nsec = calloc ((size_t) np + 1, sizeof (uint32_t));
+    pushes_begin (P, np, &PS);
     for (uint32_t i = 0; i < S.n; i++) {
       uint32_t f = S.v[i];
       if (!hm_alive (M, 1, f) || o1[f] == me)
         continue;
-      int slot = peer_slot (peer, np, o1[f]);
-      if (slot < 0) {
-        bad = 1;                      /* not a peer's: a bug */
-        continue;
-      }
       uint32_t pts[4], n = 0;
       pts[n++] = hm_vertex (M, 1, f, 0), pts[n++] = hm_vertex (M, 1, f, 1);
       if (m == 2) {
@@ -3279,74 +3009,24 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
         for (uint32_t t = 0; t < T.n && n < 4; t++)
           pts[n++] = third (M, T.v[t], pts[0], pts[1]);
       }
-      uint64_t bit = (uint64_t) 1 << slot;
       /* the decider's end: its tops at v are in A_q when v is within half
          a cell of it (doc/remesh.tex, "the push condition") */
       uint32_t u = o0[pts[0]] == o1[f] ? pts[0] : pts[1];
       for (uint32_t j = 0; j < n; j++) {
         uint32_t v = pts[j];
-        if (o0[v] != me || (pmask[v] & bit) || near_enough (M, u, v))
+        if (o0[v] != me || near_enough (M, u, v))
           continue;
-        if (!pmask[v])
-          ids_push (&pv, v);
-        pmask[v] |= bit;
-        hm_part_put (&sec[slot], &gid_of (P)[v], sizeof (uint64_t));
-        nsec[slot]++;
-        tops_at (M, v, &T);
-        for (uint32_t t = 0; t < T.n; t++) {
-          uint32_t s = T.v[t];
-          if (tmask[s] & bit)
-            continue;
-          if (!tmask[s])
-            ids_push (&pt, s);
-          tmask[s] |= bit;
-          if (!(top_holders (P, np, peer, s) & bit))
-            hm_part_put_closure (P, &ent[slot], m, s);
-        }
-      }
-    }
-    for (uint32_t i = 0; i < pv.n; i++)
-      pmask[pv.v[i]] = 0;
-    for (uint32_t i = 0; i < pt.n; i++)
-      tmask[pt.v[i]] = 0;
-    free (pv.v), free (pt.v);
-    HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
-    HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
-    for (int q = 0; q < np; q++)
-      if (nsec[q] || ent[q].n)
-        put_sections (&send[q], 1, &sec[q], &nsec[q], &ent[q]);
-    hm_part_exchange (np, peer, send, recv, 770);
-    Ids pushed = { NULL, 0, 0 };      /* the points pushed here */
-    {
-      uint64_t * pg = NULL;
-      uint32_t npg = 0;
-      HmBuf * rest = calloc ((size_t) np + 1, sizeof (HmBuf));
-      for (int q = 0; q < np; q++) {
-        if (recv[q].n) {
-          uint32_t k;
-          hm_part_get (&recv[q], &k, sizeof (uint32_t));
-          pg = grow (pg, npg + k + 1, sizeof (uint64_t));
-          hm_part_get (&recv[q], pg + npg, k * sizeof (uint64_t));
-          npg += k;
-          rest_of (&recv[q], &rest[q]);
-        }
-        free (send[q].p), free (recv[q].p);
-      }
-      bad |= hm_part_insert (P, np, rest) != 0;
-      for (int q = 0; q < np; q++)
-        free (rest[q].p);
-      free (rest);
-      for (uint32_t i = 0; i < npg; i++) {
-        uint32_t v = local_point (P, pg[i]);
-        if (v == HM_NONE)
-          bad = 1;                    /* its star came: a bug */
+        int slot = peer_slot (peer, np, o1[f]);
+        if (slot < 0)
+          bad = 1;                    /* not a peer's: a bug */
         else
-          ids_push (&pushed, v);
+          push_star (P, np, peer, &PS, slot, v, &T);
       }
-      free (pg);
     }
-    free (send), free (recv), free (sec), free (ent), free (nsec);
-    own_at (P, &pushed, &T);
+    Ids pushed = { NULL, 0, 0 };      /* the points pushed here */
+    bad |= pushes_end (P, np, peer, &PS, 770, &pushed, &T);
+    uint32_t end0;
+    HmBuf * send, * recv, * ent;
     o0 = owner_of (P, 0), o1 = owner_of (P, 1);
 
     /* 2. the candidates: the one-process tests on the whole stars */
@@ -3639,13 +3319,696 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
       break;
   }
   hm_part_set_owners (P);
-  bad |= hm_part_refresh (P) != 0;
+  bad |= (P->deferred ? hm_part_compact (P) : hm_part_refresh (P)) != 0;
   free (mark), free (refused), free (T.v), free (V.v), free (S.v),
-    free (changed.v), free (inS), free (pmask), free (tmask), free (K),
+    free (changed.v), free (inS), pushes_free (&PS), free (K),
     free (st);
   if (hm_part_reduce_sum (bad)) {
     if (bad)
       fprintf (stderr, "hmesh-remesh: rank %d: the collapses went wrong\n",
+               me);
+    return -1;
+  }
+  return hm_part_reduce_sum (made);
+}
+
+/* -------- flips toward even valences, in rounds -------- */
+
+/* after flips or splits: the owners of the points pts from the from-th
+   (those from records: every point a record brings is one; the others'
+   owners known, no point moves), then of the tops at pts from the
+   tfrom-th and their edges by the min rule (flips: 0, a new edge joins
+   known points; splits: from, every new top is at a new point) */
+static void own_changed (HmPart * P, const Ids * pts, uint32_t from,
+                         uint32_t tfrom, Ids * T)
+{
+  Hmesh * M = P->M;
+  int m = M->dim;
+  int32_t * o0 = owner_of (P, 0), * o1 = owner_of (P, 1),
+    * om = owner_of (P, m);
+  for (uint32_t i = from; i < pts->n; i++)
+    if (hm_alive (M, 0, pts->v[i])) {
+      double x[3];
+      point_of (M, pts->v[i], x);
+      o0[pts->v[i]] = hm_part_point_owner (P, x);
+    }
+  for (uint32_t i = tfrom; i < pts->n; i++) {
+    if (!hm_alive (M, 0, pts->v[i]))
+      continue;
+    tops_at (M, pts->v[i], T);
+    for (uint32_t t = 0; t < T->n; t++) {
+      uint32_t s = T->v[t];
+      int32_t r[3];
+      for (int j = 0; j <= m; j++)
+        r[j] = o0[hm_vertex (M, m, s, j)];
+      if (m == 2)
+        for (int j = 0; j < 3; j++) {
+          int32_t a = r[(j + 1) % 3], b = r[(j + 2) % 3];
+          o1[hm_half_facet (M, 2, hm_half (2, s, j))] = a < b ? a : b;
+        }
+      int32_t q = r[0] < r[1] ? r[0] : r[1];
+      om[s] = m == 2 && r[2] < q ? r[2] : q;
+    }
+  }
+}
+
+/*
+.. A round of flips (doc/remesh.tex, "flips with four stars"): each
+.. process the inside edges it owns whose flip lowers the sum of
+.. (valence - target)^2 of the quad's four points p, q, c, d. The decider
+.. holds the four stars whole: its end's (it owns it), those within half
+.. a cell of its end (in its A), the others pushed by their owners at the
+.. round's start (tag 760, dropped after the round). So the valences,
+.. kinds and the test that c and d are not joined are its own, exact.
+.. Two flips conflict if their quads share a point; the winners by tags
+.. on the points, each point's tag sent to the owners of the edges of its
+.. star (every decider whose quad holds it: tag 750). A flip's removals,
+.. the touched points and the new triangles go to the peers whose A holds
+.. an old or a new triangle (tags 710, 720): every held copy stays current
+.. and the held sets stay A. Each candidate's test is kept, by edge id,
+.. until a point of its quad changes. A refused flip is not tried again by
+.. this call. At most 4 sweeps rounds; then the refresh. The flips over
+.. every process, or -1 (a bug)
+*/
+static long part_flip_valence (HmPart * P, int sweeps)
+{
+  Hmesh * M = P->M;
+  int m = M->dim, me = tree_rank (), bad = 0;
+  if (m != 2 || sweeps < 1)
+    return 0;
+  const int * peer;
+  int np = hm_part_peers (&peer);
+  if (hm_part_reduce_sum (np > 64)) {
+    if (np > 64)
+      fprintf (stderr, "hmesh-remesh: more than 64 peers\n");
+    return -1;
+  }
+  hm_part_set_owners (P);
+#ifdef HM_REMESH_CHECK
+  bad |= check_held_sets (P, np, peer) != 0;
+#endif
+  uint32_t * val = NULL, vcap = 0;
+  unsigned char * kind = NULL, * tagged = NULL;
+  EdgeKey * tag = NULL;
+  EdgeKey * K = NULL;                 /* by edge id: its key, */
+  unsigned char * st = NULL;          /* its test's result, kept, */
+  uint32_t (* quad)[4] = NULL;        /* its quad (or its ends) */
+  uint32_t kcap = 0;
+  uint64_t * refused = NULL;          /* by edge id: its key, or 0 */
+  uint32_t rcap = 0;
+  Pushes PS = { 0 };
+  Ids T = { NULL, 0, 0 }, changed = { NULL, 0, 0 },
+    pushed = { NULL, 0, 0 };
+  long made = 0;
+  for (int round = 0; round < 4 * sweeps; round++) {
+    const int32_t * o0 = owner_of (P, 0), * o1 = owner_of (P, 1);
+
+    /* 1. the pushes: St (v), v owned here, to the decider of an edge
+       whose quad holds v, unless v is within half a cell of its end */
+    pushes_begin (P, np, &PS);
+    hm_foreach (M, 1, f) {
+      if (o1[f] == me)
+        continue;
+      uint32_t a = hm_vertex (M, 1, f, 0), b = hm_vertex (M, 1, f, 1);
+      uint32_t pts[4] = { a, b, 0, 0 }, n = 2;
+      triangles_on (M, f, &T);
+      for (uint32_t t = 0; t < T.n && n < 4; t++)
+        pts[n++] = third (M, T.v[t], a, b);
+      uint32_t u = o0[a] == o1[f] ? a : b;
+      for (uint32_t j = 0; j < n; j++) {
+        uint32_t v = pts[j];
+        if (o0[v] != me || near_enough (M, u, v))
+          continue;
+        int slot = peer_slot (peer, np, o1[f]);
+        if (slot < 0)
+          bad = 1;                    /* not a peer's: a bug */
+        else
+          push_star (P, np, peer, &PS, slot, v, &T);
+      }
+    }
+    bad |= pushes_end (P, np, peer, &PS, 760, &pushed, &T);
+    o0 = owner_of (P, 0), o1 = owner_of (P, 1);
+
+    /* 2. the valences and kinds of the held mesh: exact at the points
+       whose stars are held whole, every point of a candidate's quad */
+    uint32_t end0 = hm_end (M, 0), end1 = hm_end (M, 1);
+    if (end0 + 1 > vcap) {
+      vcap = end0 + 1;
+      val = grow (val, vcap, sizeof (uint32_t));
+      kind = grow (kind, vcap, 1);
+      tag = grow (tag, vcap, sizeof (EdgeKey));
+      tagged = grow (tagged, vcap, 1);
+    }
+    valences_kinds (M, val, kind);
+    memset (tagged, 0, end0 + 1);
+    if (end1 + 1 > kcap) {
+      K = grow (K, end1 + 1, sizeof (EdgeKey));
+      quad = grow (quad, end1 + 1, sizeof (*quad));
+      st = grow (st, end1 + 1, 1);
+      memset (st + kcap, 0, end1 + 1 - kcap);
+      kcap = end1 + 1;
+    }
+
+    /* 3. the candidates, their keys at their quads' points; a test's
+       result kept while every point of the quad is in A here */
+    Ids own = { NULL, 0, 0 }, tv = { NULL, 0, 0 };
+    hm_foreach (M, 1, e) {
+      if (o1[e] != me)
+        continue;
+      uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1);
+      if (st[e] != ST_UNKNOWN && (quad[e][0] != a || quad[e][1] != b))
+        st[e] = ST_UNKNOWN;           /* the id used again */
+      if (st[e] == ST_FAILED)
+        continue;
+      if (st[e] == ST_UNKNOWN) {
+        triangles_on (M, e, &T);
+        int ok = T.n == 2, keep = 1;
+        uint32_t v[4] = { a, b, ok ? third (M, T.v[0], a, b) : 0,
+                          ok ? third (M, T.v[1], a, b) : 0 };
+        uint32_t u = o0[a] == me ? a : b;
+        for (int i = 2; i < 4 && ok; i++)
+          keep &= o0[v[i]] == me || near_enough (M, u, v[i]);
+        keep &= o0[a] == me || near_enough (M, u, a);
+        keep &= o0[b] == me || near_enough (M, u, b);
+        long before = 0, after = 0;
+        for (int i = 0; i < 4 && ok; i++) {
+          if (kind[v[i]] == 2) {
+            ok = 0;
+            break;
+          }
+          long target = kind[v[i]] ? 4 : 6, nv = (long) val[v[i]];
+          long change = i < 2 ? -1 : 1;
+          before += (nv - target) * (nv - target);
+          after += (nv + change - target) * (nv + change - target);
+        }
+        quad[e][0] = a, quad[e][1] = b;
+        if (!ok || !(after < before)) {
+          st[e] = keep ? ST_FAILED : ST_UNKNOWN;
+          continue;
+        }
+        memcpy (quad[e], v, sizeof (v));
+        edge_key (M, e, 1., 1, &K[e]);
+        K[e].key &= ((uint64_t) 1 << 52) - 1;   /* the hash alone */
+        st[e] = keep ? ST_PASSED : ST_UNKNOWN;
+      }
+      if (e < rcap && refused[e] == (K[e].key | 1))
+        continue;
+      ids_push (&own, e);
+      for (int i = 0; i < 4; i++) {
+        uint32_t v = quad[e][i];
+        if (!tagged[v])
+          ids_push (&tv, v);
+        if (!tagged[v] || key_cmp (&K[e], &tag[v]) < 0)
+          tag[v] = K[e], tagged[v] = 1;
+      }
+    }
+
+    /* 4. the tags, each to the owners of the edges of its point's star
+       (held whole here): every decider whose quad may hold the point */
+    HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
+    HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
+    for (uint32_t i = 0; i < tv.n && np; i++) {
+      uint32_t v = tv.v[i];
+      uint64_t mask = 0;
+      triangles_at (M, v, &T);
+      for (uint32_t t = 0; t < T.n; t++)
+        for (int j = 0; j < 3; j++) {
+          uint32_t f = hm_half_facet (M, 2, hm_half (2, T.v[t], j));
+          if (o1[f] == me)
+            continue;
+          int slot = peer_slot (peer, np, o1[f]);
+          if (slot < 0)
+            bad = 1;
+          else
+            mask |= (uint64_t) 1 << slot;
+        }
+      for (int q = 0; q < np; q++)
+        if (mask >> q & 1) {
+          hm_part_put (&send[q], &gid_of (P)[v], sizeof (uint64_t));
+          hm_part_put (&send[q], &tag[v], sizeof (EdgeKey));
+        }
+    }
+    hm_part_exchange (np, peer, send, recv, 750);
+    for (int q = 0; q < np; q++) {
+      while (recv[q].at < recv[q].n) {
+        uint64_t g;
+        EdgeKey k;
+        hm_part_get (&recv[q], &g, sizeof (g));
+        hm_part_get (&recv[q], &k, sizeof (k));
+        uint32_t u = hm_part_local (P, g);
+        if (u != HM_NONE && (!tagged[u] || key_cmp (&k, &tag[u]) < 0))
+          tag[u] = k, tagged[u] = 1;
+      }
+      free (send[q].p), free (recv[q].p);
+    }
+    free (send), free (recv);
+
+    /* 5. the winners: each holds its four points' tags; its removals, its
+       points and its new triangles to the peers whose A holds an old or
+       a new triangle */
+    HmBuf * rem = calloc ((size_t) np + 1, sizeof (HmBuf));
+    HmBuf * ent = calloc ((size_t) np + 1, sizeof (HmBuf));
+    Tuples mine = { NULL, 0, 0 };
+    for (uint32_t i = 0; i < own.n; i++) {
+      uint32_t e = own.v[i], * v = quad[e];
+      int wins = 1;
+      for (int j = 0; j < 4 && wins; j++)
+        wins = key_cmp (&tag[v[j]], &K[e]) == 0;
+      if (!wins)
+        continue;
+      triangles_on (M, e, &T);
+      uint64_t to = 0;
+      HmBuf out = { NULL, 0, 0, 0 };
+      uint32_t ntops = mine.n;
+      for (uint32_t t = 0; t < T.n; t++) {
+        to |= top_holders (P, np, peer, T.v[t]);
+        put_ids (P, &out, 2, T.v[t]);
+        tuples_push (&mine, P, 2, T.v[t]);
+      }
+      put_ids (P, &out, 1, e);
+      for (int j = 0; j < 4; j++) {
+        int k = -2;
+        hm_part_put (&out, &k, sizeof (int));
+        hm_part_put (&out, &gid_of (P)[v[j]], sizeof (uint64_t));
+      }
+      EdgeKey ke = K[e];
+      uint32_t pts[4];
+      memcpy (pts, v, sizeof (pts));
+      uint32_t f = flip_core (M, e, val, kind);
+      if (f == HM_NONE) {             /* refused: not tried again */
+        mine.n = ntops;
+        free (out.p);
+        if (e >= rcap) {
+          uint32_t cap = hm_end (M, 1) > e + 1 ? hm_end (M, 1) : e + 1;
+          refused = grow (refused, cap, sizeof (uint64_t));
+          memset (refused + rcap, 0, (cap - rcap) * sizeof (uint64_t));
+          rcap = cap;
+        }
+        refused[e] = ke.key | 1;
+        continue;
+      }
+      made++;                         /* val as it was: the round's flips
+                                         share no point */
+      for (int j = 0; j < 4; j++)
+        ids_push (&changed, pts[j]);
+      triangles_on (M, f, &T);
+      uint64_t tn[2] = { 0, 0 };
+      for (uint32_t t = 0; t < T.n && t < 2; t++)
+        tn[t] = top_holders (P, np, peer, T.v[t]), to |= tn[t];
+      for (int q = 0; q < np; q++) {
+        if (to >> q & 1)
+          hm_part_put (&rem[q], out.p, out.n);
+        for (uint32_t t = 0; t < T.n && t < 2; t++)
+          if (tn[t] >> q & 1)
+            hm_part_put_closure (P, &ent[q], 2, T.v[t]);
+      }
+      free (out.p);
+    }
+    uint32_t nmine = changed.n;
+    if (np)
+      drop_at (P, &pushed, &T);
+    bad |= apply_changes (P, np, peer, rem, ent, &mine, &changed);
+    free (rem), free (ent), free (mine.t);
+    own_changed (P, &changed, nmine, 0, &T);
+    if (np)                           /* else every top is owned here */
+      drop_at (P, &changed, &T);
+
+    /* the kept results forgotten at the changed points: every edge of a
+       triangle at one (the edges whose quads hold it) */
+    for (uint32_t i = 0; i < changed.n; i++) {
+      if (!hm_alive (M, 0, changed.v[i]))
+        continue;
+      triangles_at (M, changed.v[i], &T);
+      for (uint32_t t = 0; t < T.n; t++)
+        for (int j = 0; j < 3; j++) {
+          uint32_t f = hm_half_facet (M, 2, hm_half (2, T.v[t], j));
+          if (f < kcap)
+            st[f] = ST_UNKNOWN;
+        }
+    }
+    changed.n = 0;
+#ifdef HM_REMESH_CHECK
+    bad |= check_held_sets (P, np, peer) != 0;
+#endif
+
+    long left = hm_part_reduce_sum ((long) own.n);
+    free (own.v), free (tv.v);
+    if (!left)
+      break;
+  }
+  hm_part_set_owners (P);
+  bad |= (P->deferred ? hm_part_compact (P) : hm_part_refresh (P)) != 0;
+  free (val), free (kind), free (tag), free (tagged), free (K), free (st),
+    free (quad), free (refused), free (T.v), free (changed.v),
+    free (pushed.v);
+  pushes_free (&PS);
+  if (hm_part_reduce_sum (bad)) {
+    if (bad)
+      fprintf (stderr, "hmesh-remesh: rank %d: the flips went wrong\n", me);
+    return -1;
+  }
+  return hm_part_reduce_sum (made);
+}
+
+/* -------- splits of long edges, in rounds -------- */
+
+/* a peer's split of the edge of global ids ga, gb at its midpoint, the
+   new point of global id gp, on the triangles on it held here (each one
+   is split alone): the new point, or HM_NONE if the edge is not held */
+static uint32_t replay_split (HmPart * P, uint64_t ga, uint64_t gb,
+                              uint64_t gp)
+{
+  Hmesh * M = P->M;
+  uint32_t ab[2] = { local_point (P, ga), local_point (P, gb) };
+  if (ab[0] == HM_NONE || ab[1] == HM_NONE)
+    return HM_NONE;
+  uint32_t e = hm_find (M, 1, ab);
+  if (e == HM_NONE)
+    return HM_NONE;
+  /* the point as split_core () makes it: the same bits */
+  uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1);
+  double xa[3], xb[3], pd[D];
+  point_of (M, a, xa), point_of (M, b, xb);
+  for (int d = 0; d < D; d++)
+    pd[d] = 0.5 * (xa[d] + xb[d]);
+  uint32_t p = hm_part_point_add (P, gp, pd);
+  if (p == HM_NONE)
+    return HM_NONE;
+  int check = M->no_edge_check;
+  M->no_edge_check = 1;               /* the decider checked the edges */
+  split_apply (M, e, p);              /* p's fields between a's and b's:
+                                         its global id among them */
+  M->no_edge_check = check;
+  gid_of (P)[p] = gp;
+  return p;
+}
+
+/* the long edges held, kept from round to round: those at the points in
+   changed added */
+static void long_update (Hmesh * M, double lmax, Ids * L,
+                         unsigned char ** in, uint32_t * cap,
+                         const Ids * changed, Ids * E)
+{
+  uint32_t end1 = hm_end (M, 1);
+  if (end1 + 1 > *cap) {
+    *in = grow (*in, end1 + 1, 1);
+    memset (*in + *cap, 0, end1 + 1 - *cap);
+    *cap = end1 + 1;
+  }
+  uint32_t k = 0;
+  for (uint32_t i = 0; i < L->n; i++) {   /* the dead and the short out */
+    uint32_t e = L->v[i];
+    if (hm_alive (M, 1, e) && edge_length (M, e) > lmax)
+      L->v[k++] = e;
+    else
+      (*in)[e] = 0;
+  }
+  L->n = k;
+  for (uint32_t i = 0; i < changed->n; i++) {
+    uint32_t v = changed->v[i];
+    if (!hm_alive (M, 0, v))
+      continue;
+    edges_at (M, v, E, NULL);
+    for (uint32_t j = 0; j < E->n; j++) {
+      uint32_t e = E->v[j];
+      if (!(*in)[e] && edge_length (M, e) > lmax)
+        (*in)[e] = 1, ids_push (L, e);
+    }
+  }
+  if (L->n)
+    qsort (L->v, L->n, sizeof (uint32_t), u32_cmp);
+}
+
+/*
+.. A round of splits: each process the edges it owns longer than lmax
+.. (from its list of long edges, kept); announced to the owners of the
+.. points of their triangles (tag 700); a split wins if no competitor (an
+.. edge of its triangles) has a smaller key. Made here; a record of three
+.. global ids (the ends, the new point) to the peers whose A holds an old
+.. or a new triangle, who replay it on the triangles on the edge they hold
+.. (the midpoint and the fields the same bits); a new triangle's closure
+.. to the peers whose A holds it but not the triangle it came from (tag
+.. 710). Then the owners at the changed points (the new point's by its
+.. position, the rest by the min rule), the tops not in A and the faces
+.. left bare dropped: every held set stays A, every copy current
+.. (doc/remesh.tex, "splits by records"). A refused split is not tried
+.. again. The refresh at the end, unless P->deferred. The splits over
+.. every process, or -1 (a bug)
+*/
+static long part_split_long (HmPart * P, double lmax)
+{
+  Hmesh * M = P->M;
+  int m = M->dim, me = tree_rank (), bad = 0;
+  if (m < 1 || m > 2 || !(lmax > 0))
+    return 0;
+  const int * peer;
+  int np = hm_part_peers (&peer);
+  if (hm_part_reduce_sum (np > 64)) {
+    if (np > 64)
+      fprintf (stderr, "hmesh-remesh: more than 64 peers\n");
+    return -1;
+  }
+  unsigned char * mark = grow (NULL, (size_t) np + 1, 1);
+  double * refused = NULL;            /* by edge id: its length, as the
+                                         one-process loop does */
+  uint32_t rcap = 0;
+  long made = 0;
+  Ids T = { NULL, 0, 0 }, E = { NULL, 0, 0 }, L = { NULL, 0, 0 },
+    changed = { NULL, 0, 0 };
+  unsigned char * inL = NULL;
+  uint32_t lcap = 0;
+  hm_part_set_owners (P);
+#ifdef HM_REMESH_CHECK
+  bad |= check_held_sets (P, np, peer) != 0;
+#endif
+  hm_foreach (M, 1, e)
+    if (edge_length (M, e) > lmax)
+      ids_push (&L, e);
+  {
+    uint32_t end1 = hm_end (M, 1);
+    inL = calloc (end1 + 1, 1), lcap = end1 + 1;
+    for (uint32_t i = 0; i < L.n; i++)
+      inL[L.v[i]] = 1;
+  }
+  for (int round = 0; ; round++) {
+    uint32_t end1 = hm_end (M, 1);
+    unsigned char * cand = calloc (end1 + 1, 1);
+    EdgeKey * K = grow (NULL, end1 + 1, sizeof (EdgeKey));
+    unsigned char * keyed = calloc (end1 + 1, 1);
+    Ids own = { NULL, 0, 0 };
+    const int32_t * o0 = owner_of (P, 0), * o1 = owner_of (P, 1);
+
+    /* 1. the candidates this process decides, in id order */
+    for (uint32_t i = 0; i < L.n; i++) {
+      uint32_t e = L.v[i];
+      if (!hm_alive (M, 1, e) || o1[e] != me)
+        continue;
+      double l = edge_length (M, e);
+      if (l > lmax && !(e < rcap && refused[e] == l))
+        cand[e] = 1, ids_push (&own, e);
+    }
+
+    /* A. announced to the owners of the points of their regions */
+    HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
+    HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
+    for (uint32_t i = 0; i < own.n; i++) {
+      uint32_t e = own.v[i];
+      region_tops (M, e, &T);
+      int rk[64], n = 0;
+      for (uint32_t t = 0; t < T.n; t++)
+        for (int j = 0; j <= m && n < 64; j++)
+          rk[n++] = o0[hm_vertex (M, m, T.v[t], j)];
+      memset (mark, 0, (size_t) np + 1);
+      bad |= to_peers (peer, np, me, rk, n, mark);
+      for (int q = 0; q < np; q++)
+        if (mark[q])
+          put_ids (P, &send[q], 1, e);
+    }
+    hm_part_exchange (np, peer, send, recv, 700);
+    for (int q = 0; q < np; q++) {
+      HmBuf * b = &recv[q];
+      while (b->at < b->n) {
+        int k;
+        uint64_t g[2];
+        hm_part_get (b, &k, sizeof (int));
+        hm_part_get (b, g, 2 * sizeof (uint64_t));
+        uint32_t e = local_simplex (P, 1, g);
+        if (e != HM_NONE)
+          cand[e] = 1;
+      }
+      free (send[q].p), free (recv[q].p);
+    }
+    free (send), free (recv);
+
+    /* 2. the winners: no competitor of a smaller key */
+    Ids win = { NULL, 0, 0 };
+    for (uint32_t i = 0; i < own.n; i++) {
+      uint32_t e = own.v[i];
+      if (!keyed[e])
+        edge_key (M, e, lmax, 1, &K[e]), keyed[e] = 1;
+      region_tops (M, e, &T);
+      int wins = 1;
+      for (uint32_t t = 0; t < T.n && wins && m == 2; t++)
+        for (int j = 0; j < 3 && wins; j++) {
+          uint32_t f = hm_half_facet (M, 2, hm_half (2, T.v[t], j));
+          if (f == e || !cand[f])
+            continue;
+          if (!keyed[f])
+            edge_key (M, f, lmax, 1, &K[f]), keyed[f] = 1;
+          wins = key_cmp (&K[e], &K[f]) < 0;
+        }
+      if (wins)
+        ids_push (&win, e);
+    }
+
+    /* 3. made here; the records and the closures */
+    HmBuf * rec = calloc ((size_t) np + 1, sizeof (HmBuf));
+    HmBuf * ent = calloc ((size_t) np + 1, sizeof (HmBuf));
+    uint32_t * nrec = calloc ((size_t) np + 1, sizeof (uint32_t));
+    Ids fresh = { NULL, 0, 0 };       /* the new points made here */
+    changed.n = 0;
+    for (uint32_t i = 0; i < win.n; i++) {
+      uint32_t e = win.v[i];
+      double l = edge_length (M, e);
+      uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1);
+      uint64_t ga = gid_of (P)[a], gb = gid_of (P)[b];
+      /* the old tops: their holders, and (a surface) their third points */
+      region_tops (M, e, &T);
+      uint64_t hold[2] = { 0, 0 }, to = 0;
+      uint32_t third_of[2] = { HM_NONE, HM_NONE }, nold = 0;
+      double hold_h[2] = { 0., 0. };
+      for (uint32_t t = 0; t < T.n && nold < 2; t++, nold++) {
+        hold[nold] = top_holders_h (P, np, peer, T.v[t], &hold_h[nold]);
+        to |= hold[nold];
+        if (m == 2)
+          third_of[nold] = third (M, T.v[t], a, b);
+      }
+      uint32_t p = split_core (M, e, NULL);
+      if (p == HM_NONE) {             /* refused: not tried again */
+        if (e >= rcap) {
+          uint32_t cap = hm_end (M, 1) > e + 1 ? hm_end (M, 1) : e + 1;
+          refused = grow (refused, cap, sizeof (double));
+          for (uint32_t r = rcap; r < cap; r++)
+            refused[r] = NAN;
+          rcap = cap;
+        }
+        refused[e] = l;
+        continue;
+      }
+      made++;
+      gid_of (P)[p] = (uint64_t) me << HM_GID_SHIFT | P->counter++;
+      hm_part_hash_put (P, p);
+      ids_push (&fresh, p);
+      ids_push (&changed, a), ids_push (&changed, b);
+      for (uint32_t t = 0; t < nold && m == 2; t++)
+        ids_push (&changed, third_of[t]);
+      /* the new tops: to their holders, as closures where the old top
+         they came from was not held; none when p's cell is not larger
+         than the old top's largest (its holders then hold the old top,
+         doc/remesh.tex "splits by records") */
+      double hp = 0.;
+      if (np) {
+        double xp[3];
+        point_of (M, p, xp);
+        hp = hm_tree_cell_size (M, xp);
+      }
+      tops_at (M, p, &T);
+      for (uint32_t t = 0; t < T.n && np; t++) {
+        uint64_t had = hold[0];
+        double hcell = hold_h[0];
+        if (m == 2) {
+          had = 0, hcell = 0.;
+          for (uint32_t o = 0; o < nold; o++)
+            for (int j = 0; j < 3; j++)
+              if (hm_vertex (M, 2, T.v[t], j) == third_of[o])
+                had |= hold[o], hcell = hold_h[o];
+        }
+        if (hp > 0. && hp <= hcell)
+          continue;                   /* within had */
+        uint64_t tn = top_holders (P, np, peer, T.v[t]);
+        to |= tn;
+        for (int q = 0; q < np; q++)
+          if ((tn & ~had) >> q & 1)
+            hm_part_put_closure (P, &ent[q], m, T.v[t]);
+      }
+      for (int q = 0; q < np; q++)
+        if (to >> q & 1) {
+          hm_part_put (&rec[q], &ga, sizeof (uint64_t));
+          hm_part_put (&rec[q], &gb, sizeof (uint64_t));
+          hm_part_put (&rec[q], &gid_of (P)[p], sizeof (uint64_t));
+          nrec[q]++;
+        }
+    }
+
+    /* B. the records replayed, then the closures inserted */
+    send = calloc ((size_t) np + 1, sizeof (HmBuf));
+    recv = calloc ((size_t) np + 1, sizeof (HmBuf));
+    for (int q = 0; q < np; q++)
+      if (nrec[q] || ent[q].n)
+        put_sections (&send[q], 1, &rec[q], &nrec[q], &ent[q]);
+    hm_part_exchange (np, peer, send, recv, 710);
+    uint64_t * gp = NULL;
+    uint32_t ngp = 0;
+    HmBuf * rest = calloc ((size_t) np + 1, sizeof (HmBuf));
+    for (int q = 0; q < np; q++) {
+      if (recv[q].n) {
+        uint32_t k;
+        hm_part_get (&recv[q], &k, sizeof (uint32_t));
+        gp = grow (gp, ngp + k + 1, sizeof (uint64_t));
+        for (uint32_t r = 0; r < k; r++) {
+          uint64_t g[3];
+          hm_part_get (&recv[q], g, sizeof (g));
+          replay_split (P, g[0], g[1], g[2]);
+          gp[ngp++] = g[2];
+        }
+        rest_of (&recv[q], &rest[q]);
+      }
+      free (send[q].p), free (recv[q].p);
+    }
+    bad |= hm_part_insert (P, np, rest) != 0;
+    for (int q = 0; q < np; q++)
+      free (rest[q].p);
+    free (rest), free (send), free (recv), free (rec), free (ent),
+      free (nrec);
+
+    /* 4. the owners at the changed points: the new points' (and every
+       point at a received one, some just come) by position, the rest
+       known; then the drops */
+    uint32_t known = changed.n;
+    for (uint32_t i = 0; i < fresh.n; i++)
+      ids_push (&changed, fresh.v[i]);
+    for (uint32_t i = 0; i < ngp; i++) {
+      uint32_t p = local_point (P, gp[i]);
+      if (p == HM_NONE)
+        continue;
+      ids_push (&changed, p);
+      tops_at (M, p, &T);
+      for (uint32_t t = 0; t < T.n; t++)
+        for (int j = 0; j <= m; j++)
+          ids_push (&changed, hm_vertex (M, m, T.v[t], j));
+    }
+    free (gp);
+    own_changed (P, &changed, known, known, &T);
+    if (np)
+      drop_at (P, &changed, &T);
+#ifdef HM_REMESH_CHECK
+    bad |= check_held_sets (P, np, peer) != 0;
+#endif
+    long_update (M, lmax, &L, &inL, &lcap, &changed, &E);
+
+    long left = hm_part_reduce_sum ((long) own.n);
+    free (cand), free (K), free (keyed), free (own.v), free (win.v),
+      free (fresh.v);
+    if (!left)
+      break;
+  }
+  hm_part_set_owners (P);
+  bad |= (P->deferred ? hm_part_compact (P) : hm_part_refresh (P)) != 0;
+  free (mark), free (refused), free (T.v), free (E.v), free (L.v),
+    free (inL), free (changed.v);
+  if (hm_part_reduce_sum (bad)) {    /* a bug: said on every process */
+    if (bad)
+      fprintf (stderr, "hmesh-remesh: rank %d: the rounds went wrong\n",
                me);
     return -1;
   }

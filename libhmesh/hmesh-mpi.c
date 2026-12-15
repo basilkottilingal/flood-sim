@@ -198,6 +198,7 @@ void hm_part_hash_build (HmPart * P)
       a = (a + 1) & (P->hcap - 1);
     P->hkey[a] = g[v], P->hval[a] = v;
   }
+  P->hused = n;
 }
 
 uint32_t hm_part_local (const HmPart * P, uint64_t g)
@@ -206,8 +207,10 @@ uint32_t hm_part_local (const HmPart * P, uint64_t g)
     return HM_NONE;
   uint32_t a = hslot (P, g);
   while (P->hkey[a] != UINT64_MAX) {
-    if (P->hkey[a] == g)
-      return P->hval[a];
+    if (P->hkey[a] == g) {            /* the slot of g: its point still? */
+      uint32_t v = P->hval[a];
+      return hm_alive (P->M, 0, v) && gids (P)[v] == g ? v : HM_NONE;
+    }
     a = (a + 1) & (P->hcap - 1);
   }
   return HM_NONE;
@@ -728,15 +731,22 @@ uint32_t hm_part_point_add (HmPart * P, uint64_t g, const double * x)
   if (s == HM_NONE)
     return HM_NONE;
   gids (P)[s] = g;
-  if (2 * (hm_count (M, 0) + 1) > P->hcap)
-    hm_part_hash_build (P);
-  else {
-    uint32_t h = hslot (P, g);
-    while (P->hkey[h] != UINT64_MAX && P->hkey[h] != g)
-      h = (h + 1) & (P->hcap - 1);
-    P->hkey[h] = g, P->hval[h] = s;
-  }
+  hm_part_hash_put (P, s);
   return s;
+}
+
+void hm_part_hash_put (HmPart * P, uint32_t s)
+{
+  uint64_t g = gids (P)[s];
+  if (2 * (P->hused + 1) > P->hcap) {  /* the stale slots counted */
+    hm_part_hash_build (P);
+    return;
+  }
+  uint32_t h = hslot (P, g);
+  while (P->hkey[h] != UINT64_MAX && P->hkey[h] != g)
+    h = (h + 1) & (P->hcap - 1);
+  P->hused += P->hkey[h] == UINT64_MAX;
+  P->hkey[h] = g, P->hval[h] = s;
 }
 
 /* every entry of the buffers, a level at a time (faces before cofaces,
@@ -1317,6 +1327,11 @@ int hm_part_insert (HmPart * P, int nb, HmBuf * recv)
 int hm_part_refresh (HmPart * P)
 {
   return refresh (P);
+}
+
+int hm_part_compact (HmPart * P)
+{
+  return compact_owned (P);
 }
 
 int hm_part_box_meets_rank (const HmPart * P, int rank, const double * lo,

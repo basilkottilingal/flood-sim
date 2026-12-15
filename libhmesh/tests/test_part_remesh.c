@@ -32,9 +32,16 @@
 ..   down
 ..   what is refused on a partitioned mesh until it is written: the
 ..   collapses, hm_remesh (), one process's split
-..   with -DHM_REMESH_CHECK (run.sh): after each round of collapses, every
-..   top held and not owned is found at its owner with the same positions
-..   (no stale copy, doc/remesh.tex "replay")
+..   with -DHM_REMESH_CHECK (run.sh): at the start of each split, flip and
+..   collapse call and after each of its rounds, every held set is A and
+..   every copy current (no stale copy, doc/remesh.tex "replay")
+..   with -DTEST_DEFERRED (run.sh, 3 processes): the splits, flips and
+..   collapses end without their refreshes (they keep the held sets); the
+..   checks that read a refreshed state (coface counts, owned first) are
+..   skipped after them, a refresh comes before the step, before the moves
+..   and after the last collapse (the moves need it), and
+..   the meshes after the smoothing, the projection and the last
+..   collapses are compared with one process's
 .. Build with cwrap -DEULERIAN_LAGRANGIAN -D_MPI (tests/mpi-fork), run on
 .. 1, 2, 3 ... processes (MPI_FORK_NP), one process first.
 */
@@ -50,6 +57,12 @@
 #include "block-ghosts.h"
 #include "hmesh-mpi.h"
 #include "hmesh-remesh.h"
+#ifdef TEST_DEFERRED
+# include "hmesh-mpi-impl.h"       /* P->deferred */
+# define DEFERRED 1
+#else
+# define DEFERRED 0
+#endif
 
 #define D HM_DIMENSION
 
@@ -608,6 +621,20 @@ static double energy (HmPart * P, Hmesh * M)
   return all;
 }
 
+/* with -DTEST_DEFERRED: the refresh the deferred calls skipped, before
+   a call or check that reads it */
+static void deferred_refresh (HmPart * P, const char * when)
+{
+#ifdef TEST_DEFERRED
+  P->deferred = 0;
+  hm_part_set_owners (P);
+  CHECK (hm_part_refresh (P) == 0, "%s", when);
+  P->deferred = 1;
+#else
+  (void) P, (void) when;
+#endif
+}
+
 /* after moves of points: the count, the invariants, one process's mesh,
    the held sets */
 static void check_moves (HmPart * P, Hmesh * M, long n, const char * ref,
@@ -696,6 +723,9 @@ int main (void)
   CHECK (tree_mpi_partition (NULL) == 0, "the tree partitioned");
   HmPart * P = hm_part_new (M);
   CHECK (P != NULL && hm_part_distribute (P) == 0, "distributed");
+#ifdef TEST_DEFERRED
+  P->deferred = 1;
+#endif
   /* the cut is real: two processes or more own tops, some straddle it */
   if (npe > 1) {
     long mine = 0, straddle = 0, owners_with = 0, cut = 0;
@@ -732,13 +762,15 @@ int main (void)
   const double f1 = 0.6, f2 = D == 2 ? 0.6 : 0.95;
   double lmax = f1 * lmean;
   long n = hm_split_long (M, lmax);
-  check_split (P, M, field, lmax, n, base ? ref[0] : NULL, "split");
+  if (!DEFERRED)
+    check_split (P, M, field, lmax, n, base ? ref[0] : NULL, "split");
 
   /* a step, then shorter still */
   face_vector uf;
   fill (uf);
   double hmin = tree_get_size () / ((double) tree_get_block_m () *
                                     (double) (1L << depth));
+  deferred_refresh (P, "the refresh after the splits");
   CHECK (hm_part_advect (P, uf, c, 0.4 * hmin, uf, 0.) >= 0, "a step");
   CHECK (hm_check (M) == 0, "hm_check after the step");
   check_held (P, M, "after the step");
@@ -749,11 +781,13 @@ int main (void)
     hm_val (M, field, 0)[v] = linear (x);
   }
   n = hm_split_long (M, f2 * lmax);
-  check_split (P, M, field, f2 * lmax, n, base ? ref[1] : NULL,
-               "split again");
+  if (!DEFERRED)
+    check_split (P, M, field, f2 * lmax, n, base ? ref[1] : NULL,
+                 "split again");
 
   /* smoothing keeps the enclosed volume, exactly to rounding; then the
      projection onto the mesh as it was before it */
+  deferred_refresh (P, "the refresh before the moves");
   HmRef * R = hm_ref_new (M);
   double v0 = volume (P, M);
   /* the owned points' global ids before: how many change hands */
@@ -795,7 +829,9 @@ int main (void)
   if (D == 3) {
     double e0 = energy (P, M);
     n = hm_flip_valence (M, 10);
-    check_moves (P, M, n, base ? ref[4] : NULL, "flip");
+    if (!DEFERRED)
+      check_moves (P, M, n, base ? ref[4] : NULL, "flip");
+    deferred_refresh (P, "the refresh before the energy");
     double e1 = energy (P, M);
     CHECK (e1 < e0, "flip: the valence energy %g, %g before", e1, e0);
     if (rank == 0)
@@ -833,7 +869,8 @@ int main (void)
     }
     MPI_Allreduce (&before, &bsum, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
     n = hm_collapse_short (M, lmin, lhi);
-    check_moves (P, M, n, base ? ref[5] : NULL, "collapse");
+    if (!DEFERRED)
+      check_moves (P, M, n, base ? ref[5] : NULL, "collapse");
     long longer = 0, shorter = 0, lsum = 0, ssum = 0;
     hm_foreach (M, 1, e) {
       if (hm_part_owner (P, 1, e) != rank)
@@ -874,6 +911,7 @@ int main (void)
     MPI_Allreduce (&ne, &nall, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
     double L = all / (double) nall;
     n = hm_collapse_short (M, L, 2. * L);
+    deferred_refresh (P, "the refresh after the collapses");
     check_moves (P, M, n, base ? ref[6] : NULL, "collapse again");
     if (rank == 0)
       printf ("collapses again: %ld\n", n);

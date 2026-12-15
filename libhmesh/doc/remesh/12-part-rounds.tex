@@ -40,37 +40,41 @@ the end.
 \label{pr:sec:splits}
 
 \begin{algorithm}[H]
-  \caption{\fn{part\_split\_long (P, lmax)} on process $me$}
+  \caption{\fn{part\_split\_long (P, lmax)} on process $me$ (since
+    2026-12-15)}
+  \label{pr:alg:splits}
   \begin{algorithmic}[1]
-    \State owners (S3)
+    \State owners (S3), once; $L \gets$ the held edges longer than
+      $l_{\max}$, kept
     \Repeat
-      \State $C \gets$ edges $e$ with $\varrho(e) = me$, $|e| > l_{\max}$,
-        not refused by this call \Comment{a scan of every held edge}
+      \State $C \gets$ edges $e \in L$ with $\varrho(e) = me$, $|e| >
+        l_{\max}$, not refused by this call, in id order
       \State \textbf{A} (tag 700): each $e \in C$, as 2 global ids, to the
         owners of the points of the triangles on $e$ (not $me$)
       \State mark $C$ and the announced edges held here as candidates
       \State $W \gets \{ e \in C$ : no candidate $f$ on a triangle of
         $e$ with $\mathrm{key}(f) < \mathrm{key}(e) \}$
       \ForAll{$e \in W$}
-        \State receivers $\gets$ owners of the points of $e$'s triangles
-          $\cup$ owner of the midpoint
-        \State record the triangles on $e$ and $e$ as global ids; push the
-          triangles' tuples into \fn{mine}
+        \State the holders of each triangle on $e$ (\fn{top\_holders})
         \State $p \gets$ \fn{split\_core (M, e, NULL)} \Comment{the
           one-process split, its tests and fields}
-        \If{refused} mark $e$ refused (its id and length), drop its tuples
+        \If{refused} mark $e$ refused (its id and length)
         \Else
           \State $p$'s global id $\gets (me \ll 44) \mid
-            \mathit{counter}{+}{+}$
-          \State to each receiver: the removals, and the closures of the
-            triangles at $p$
+            \mathit{counter}{+}{+}$, into the id map
+          \State the record (global ids of $a$, $b$, $p$) to the holders of
+            an old or a new triangle; each new triangle's closure to its
+            holders that did not hold the triangle it came from
         \EndIf
       \EndFor
-      \State the id map rebuilt if points were made
-      \State \textbf{B}: \fn{apply\_changes} (tags 710, 720)
-      \State owners (S3)
+      \State \textbf{B} (tag 710): the records replayed, then the closures
+        inserted
+      \State owners at the changed points (\fn{own\_changed}: the new
+        points' by their positions, the rest by the min rule); the tops
+        not in $\mathcal{A}$ and the faces left bare dropped
+      \State $L$ updated with the edges at the changed points
     \Until{the sum of $|C|$ over the processes is 0}
-    \State refresh
+    \State refresh (deferred: the compaction only)
     \State \Return the sum of the splits, or $-1$ on a fault
   \end{algorithmic}
 \end{algorithm}
@@ -79,6 +83,199 @@ On a curve a split's region is its edge alone: no two compete, every
 candidate wins. A refused split (a turned triangle, an edge not fitting its
 cells, a point off the box) is not tried again by the call, as on one
 process.
+
+\subsection{Splits by records}
+\label{pr:sec:splitrecords}
+
+Until 2026-12-15 a split's removals and new triangles went to the owners of
+the points of its triangles and of the new point, every other copy went
+stale, and the refresh at the end of the call put the held sets right. Now
+the rounds keep every held set $\mathcal{A}$, as the collapses and the
+flips do, and the refresh can wait (section~\ref{pr:sec:deferred}).
+
+\begin{proposition}[a split replayed]
+\label{pr:prop:splitreplay}
+A process holding some of the triangles on $e = ab$ makes, from the global
+ids of $a$, $b$ and $p$ alone, the same simplices and fields at those
+triangles as the decider.
+\end{proposition}
+
+\begin{proof}
+A split acts on each triangle $abc$ on $e$ alone: $abc$ becomes $apc$ and
+$pbc$. The point $p$ is the midpoint $\tfrac12 (x_a + x_b)$, the same bits
+from the same copies (addition commutes, so the order of $a$ and $b$ does
+not matter). Its fields are interpolated between $a$'s and $b$'s, the
+halves of $e$ copy $e$'s, the new triangles copy the old one's, and the
+edges $pc$ take zeros: all from the old simplices, which the process
+holds. The partition's own fields (the global id among them) are
+interpolated with the rest, so the replay sets $p$'s global id again
+after, as the decider does.
+\end{proof}
+
+\begin{proposition}[the receivers]
+\label{pr:prop:splitreceivers}
+If the record goes to the peers whose $\mathcal{A}$ holds an old or a new
+triangle, each new triangle's closure to its holders that did not hold
+the old triangle it came from, and each receiver drops, at the touched
+points, the tops not in its $\mathcal{A}$ and the faces left bare, every
+held set is $\mathcal{A}$ again after the round. The owner of $p$, by its
+position, is always a receiver of the record.
+\end{proposition}
+
+\begin{proof}
+No point moves, so whether any other top is in an $\mathcal{A}$ does not
+change. A holder of $abc$ replays it into $apc$ and $pbc$
+(proposition~\ref{pr:prop:splitreplay}); a holder of $apc$ that did not
+hold $abc$ receives its closure; the drops remove what is not in
+$\mathcal{A}$. For the owner $r$ of $p$: $p$ lies in one of $r$'s leaves
+and inside $abc$, so $abc$'s grown box meets that leaf, and $r$ holds
+$abc$.
+\end{proof}
+
+So the new point needs no temporary owner: its owner by position is
+known to every holder, and holds the old triangles already.
+
+\begin{proposition}[closures are rare]
+\label{pr:prop:splitclosures}
+Let $h(x)$ be the size of the leaf cell at $x$. If $h(p) \le \max (h(a),
+h(b), h(c))$, every peer whose $\mathcal{A}$ holds $apc$ (or $pbc$) holds
+$abc$.
+\end{proposition}
+
+\begin{proof}
+The rounded midpoint lies between $x_a$ and $x_b$ in each coordinate, so
+the box of $apc$ lies in the box of $abc$. The growth of $apc$'s box is
+half the largest cell at $a$, $p$, $c$, at most that of $abc$. Rounding is
+monotone, so the grown box of $apc$ lies in that of $abc$, and a peer's
+leaves meeting the first meet the second. The owners of $a$ and $c$ are
+owners of points of $abc$, and the owner of $p$ holds $abc$
+(proposition~\ref{pr:prop:splitreceivers}).
+\end{proof}
+
+So the decider tests the new triangles' boxes against the peers only when
+$p$'s cell is larger than every cell at the old triangle (the largest is a
+by-product of the old triangle's own test); otherwise the records go to
+the old triangles' holders and no closure is sent.
+
+\textbf{Owners.} Only the new points need an owner computed; the
+triangles and edges at the changed points ($a$, $b$, the opposite points
+and $p$; at a receiver, every point of a triangle at $p$) take theirs by
+the min rule (\fn{own\_changed}). The new point goes into the id map
+(\fn{hm\_part\_hash\_put}) instead of a rebuilt map; the long edges are a
+list kept from round to round, the edges at the changed points added.
+
+\textbf{Owners after a round.} Every new top is at a new point, and the
+other tops at $a$, $b$, $c$ keep their points and so their owners; the
+min rule runs on the stars of the new points (and, at a receiver, of the
+points that came with them) only.
+
+\textbf{Two faults found while building it.} The first version did not set
+$p$'s global id again after the replay. A receiver's $p$ took $a$'s global
+id from the interpolated fields, two held points had the same global id,
+and the held-set check after the first round found it (10 tops not
+current, 4 missing on 2 processes). The second was older: the map from
+global to local ids kept the slot of a dropped point, and when a new point
+took the freed local id, the dropped point's global id led to it. A tag
+for a point no longer held landed on another point, and a collapse waited
+a round it need not have (the same mesh in the end only by luck: 1413
+collapses moved between rounds on 4 processes). The refresh after each
+call rebuilt the map and hid it; with the refresh deferred the counts
+changed. Now a lookup checks that the point found is alive and carries
+the global id, and the slots used, stale ones too, decide the rebuild.
+
+\textbf{Checked.} The test with \texttt{-DHM\_REMESH\_CHECK} (the held
+sets after every round) passes in 2D and 3D on 1 to 4 processes, and the
+seven meshes are byte-identical to those before the change. Breaks, one
+line each, on 3 processes (``lines'': the held-set faults and failed checks
+reported):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  break & 3D & 2D \\
+  \midrule
+  records to nobody & 7 lines, 174 tops not current & 4, 18 \\
+  records not to the old holders & 6 lines, 174 & 4, 18 \\
+  owners of the new tops not set & 47 checks & passes (a curve) \\
+  no drop & 6 checks, 60 & 6 checks, 17 \\
+  the long list not updated & 13 checks (edges left long) & 12 checks \\
+  new point not in the id map & 368 lines & 12 lines \\
+  replayed global id not set & 6 lines, 168 & 63 checks \\
+  no closures; not to the new holders; new tops never tested & passes &
+    passes \\
+  owners of the received points not computed & passes & passes \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Not caught, and why: the closures and the new triangles' own holders are
+needed only when $p$'s cell is larger than every cell at the old triangle
+(proposition~\ref{pr:prop:splitclosures}); on these meshes that never
+happens (counted: no new triangle tested in the benchmark on 4
+processes). It needs $p$ in a coarser leaf than $a$, $b$ and $c$, and an
+edge shorter than its cells cannot cross a coarse leaf, only cut its
+corner. Without the owners computed for the received points, every
+process copies the same owner for $p$ from $a$'s and $b$'s fields (the
+split interpolates the partition's fields too): the processes still
+agree, and the owners set at the end of the call are the geometric ones
+again.
+
+\textbf{Measured} (\fn{bench\_part\_remesh}, the split call, idle):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{time (s)} & \multicolumn{3}{c}{bytes (MB)} \\
+  processes & 1 & 4 & 8 & 1 & 4 & 8 \\
+  \midrule
+  before & 0.40 & 1.17 & 2.35 & -- & 7.50 & 23.1 \\
+  records, the refresh at the end & 0.34 & 1.20 & 2.54 & -- & 5.86 & 18.4 \\
+  records, deferred (compaction) & 0.32 & 0.62 & 1.21 & -- & 0.31 & 1.22 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The rounds cost about what they did; the saving is the refresh, once
+deferred. The split, collapse and flip calls and one refresh after them
+(seconds; the collapses dominate):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r@{}}
+  \toprule
+  processes & 1 & 4 & 8 \\
+  \midrule
+  before (a refresh in each call) & 5.36 & 9.99 & 15.81 \\
+  now, a refresh in each call & 5.31 & 9.69 & 15.95 \\
+  now, deferred, one refresh & 5.34 & 9.05 & 13.79 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{One refresh for many calls}
+\label{pr:sec:deferred}
+
+Splits, collapses and flips keep every held set $\mathcal{A}$ and every
+copy current through their rounds, and each starts by setting the owners.
+What they leave stale is what only the refresh makes: the counts of
+cofaces, the owned simplices first in the id order, the map from global
+ids rebuilt. Nothing in the rounds reads those, so a sequence of these
+calls needs one refresh at its end. Moves (smoothing, projection) and the
+advection do read them: a refresh must come before them.
+
+The switch is \fn{P->deferred} (internal for now): set, the three calls
+end with the compaction (\fn{hm\_part\_compact}: the owned simplices first
+in the curve's order, the id map rebuilt) instead of the refresh. The
+compaction sends nothing, and keeps the ids in the curve's order: without
+it the collapses after deferred splits ran 4 to 6\% slower (1, 4 and 8
+processes), from the memory order alone. The test runs the whole sequence with it on 3
+processes (\texttt{-DTEST\_DEFERRED}): a refresh before the advection, the
+moves and the valence energy (which reads the coface counts), the checks
+that read a refreshed state skipped after the deferred calls, and the
+meshes after the smoothing, the projection and the last collapses the
+same as one process's, bit for bit.
 
 \subsection{Moves: \fn{part\_moves}, \fn{part\_smooth}, \fn{part\_project}}
 \label{pr:sec:moves}
@@ -138,47 +335,210 @@ could not show; it went.
 \label{pr:sec:flips}
 
 \begin{algorithm}[H]
-  \caption{\fn{part\_flip\_valence (P, sweeps)} on process $me$}
+  \caption{\fn{part\_flip\_valence (P, sweeps)} on process $me$ (since
+    2026-12-15)}
+  \label{pr:alg:flips}
   \begin{algorithmic}[1]
-    \State owners (S3); each owned point's valence and kind counted here
-      (\fn{valences\_kinds}), sent with its global id (tag 760) to the
-      peers whose leaves meet its leaf's box
+    \State owners (S3), once
     \For{round $= 0, \ldots, 4\,\mathit{sweeps} - 1$}
+      \State \textbf{pushes} (tag 760): for each held edge $f$ decided by a
+        peer $q$ and each point $v$ of its quad owned here, not within
+        $0.49\,h(v)$ of $q$'s end: $\St(v)$, the tops not in
+        $\mathcal{A}_q$ \Comment{none in the benchmark}
+      \State valences and kinds counted on the held mesh
+        (\fn{valences\_kinds}): exact at every point whose star is held
+        whole
       \State $C \gets$ edges $e = pq$ with $\varrho(e) = me$, two
         triangles, no junction among $p, q, c, d$, whose flip lowers
-        $\sum (\mathrm{val} - \mathrm{target})^2$ by the valences and kinds
-        known, not refused \Comment{a scan of every held edge}
+        $\sum (\mathrm{val} - \mathrm{target})^2$, not refused; a test's
+        result kept from round to round
       \State tag at each of $p, q, c, d$ $\gets$ the least key of the
         candidates at it
-      \State \textbf{tags} (tag 750): each tagged point, global id and tag,
-        to the peers whose leaves meet its leaf's box; the least kept
+      \State \textbf{tags} (tag 750): each tagged point's tag to the owners
+        of the edges of its star; the least kept
       \State $W \gets \{ e \in C$ : $e$ holds the tags of $p, q, c, d \}$
       \ForAll{$e \in W$}
-        \State receivers $\gets$ owners of $p, q, c, d$
-        \State record the triangles on $e$ and $e$; \fn{flip\_core (M, e,
-          val, kind)}
-        \If{refused} mark $e$ refused (its key) \Else
-          \State to each receiver: the removals, the closures of the two
-            new triangles
-        \EndIf
+        \State \fn{flip\_core (M, e, val, kind)}; if refused, mark $e$
+        \State removals of the two old triangles and $e$, and the global ids
+          of $p, q, c, d$, to the peers whose $\mathcal{A}$ holds an old or
+          a new triangle; each new triangle's closure to the peers whose
+          $\mathcal{A}$ holds it
       \EndFor
-      \State \textbf{B}: \fn{apply\_changes}; owners (S3)
-      \State the owned points' valences counted again; those changed sent
-        (tag 760)
+      \State drop the pushed tops; \textbf{B} (tags 710, 720): removals,
+        then entries
+      \State owners at the changed points (\fn{own\_flipped}); the tops
+        there not in $\mathcal{A}$, and faces left bare, dropped
+      \State the kept results forgotten at the changed points
       \State \textbf{if} the sum of $|C|$ over the processes is 0
         \textbf{then} stop
     \EndFor
-    \State refresh
+    \State owners (S3); refresh
   \end{algorithmic}
 \end{algorithm}
 
 Two flips conflict if their quads share a point (each flip moves an edge
 from $p$, $q$ to $c$, $d$): then each flip of a round sees valences no other
-changes, lowers the sum, and the rounds end. The valences and kinds are the
-whole mesh's, from the owners (a ghost point's held edges are not all its
-edges). The kinds do not change in flips; the valences are sent again where
-they change.
+changes, lowers the sum, and the rounds end. The kinds do not change in
+flips.
 
+\subsection{Flips with four stars}
+\label{pr:sec:fourstars}
+
+Until 2026-12-15 the decider held only $\St(u)$ whole, $u$ the end it owns.
+The valences and kinds came from the points' owners (tag 760, to every peer
+whose leaves touch the point's leaf), the tags went to the same peers, and
+a flip's changes went to the owners of $p, q, c, d$ only, so other ghosts
+went stale until the refresh. One test read the held mesh directly:
+$c$ and $d$ not joined (\fn{hm\_find (M, 1, \{c, d\})}). If the edge $cd$
+exists it is in no triangle with $p$ or $q$: a triangle $pcd$ leaves $p$
+three edges, which the valence test refuses. So it lies only in triangles
+$cdx$, $cdy$ away from $u$, held only if their grown boxes reach the
+decider's leaves. When an edge is longer than half a cell nothing ensured
+it, and the flip would make a second edge on $c$ and $d$. The leaves were
+libb-amr's blocks ($16^D$ cells): the tags and valences went to every peer
+within about 32 cells, 94\,\% of the call's bytes.
+
+\begin{proposition}[the held sets stay $\mathcal{A}$]
+\label{pr:prop:flipheld}
+Let every process hold exactly $\mathcal{A}_r$ (closed under faces) at a
+round's start, every copy current. A flip's removals go to the peers whose
+$\mathcal{A}$ holds an old triangle or a new one, each new triangle's
+closure to the peers whose $\mathcal{A}$ holds it (\fn{top\_holders}), and
+each receiver drops, at the touched points, the tops not in its
+$\mathcal{A}$ and the faces left bare. Then this holds again at the round's
+end.
+\end{proposition}
+
+\begin{proof}
+A flip moves no point, so a top's grown box, and whether it is in
+$\mathcal{A}_r$, depend only on the top. The flip removes the two
+triangles on $e$ and $e$, and adds two. Every other top keeps its
+membership and its copies. A process holding an old triangle holds it
+because it is in its $\mathcal{A}$; it is told, and removes it. A process
+whose $\mathcal{A}$ holds a new triangle receives its closure. The touched
+points ($p, q, c, d$, sent with the removals) are where faces may be left
+bare. \fn{top\_holders} is computed from the top and the partition alone,
+so the decider finds every holder.
+\end{proof}
+
+\begin{proposition}[four stars]
+\label{pr:prop:fourstars}
+At the candidate test, the decider of $e$ holds $\St(p)$, $\St(q)$,
+$\St(c)$ and $\St(d)$ whole and current.
+\end{proposition}
+
+\begin{proof}
+It owns $u \in \{p, q\}$, so $\St(u) \subseteq \mathcal{A}$. A quad point $v$
+within $0.49\,h(v)$ of $u$ has $\St(v) \subseteq \mathcal{A}$
+(proposition~\ref{pr:prop:pushcond}). These are current by
+proposition~\ref{pr:prop:flipheld}. Every other quad point's owner holds
+$e$ (in $\St(v)$), sees that $v$ is not near the decider's end, and pushes
+$\St(v)$ at the round's start, after the last round's changes.
+\end{proof}
+
+So the valences and kinds are counted locally, and they are exact
+wherever they are read; the test that $c$ and $d$ are not joined is exact,
+since $cd$ would be in $\St(c)$. The pushed tops are not in the decider's
+$\mathcal{A}$ and no record keeps them current, so they are dropped after
+the round. A flip of the round cannot change them: it would share a point
+with this one.
+
+\begin{proposition}[the tags' receivers]
+\label{pr:prop:fliptags}
+Every decider whose candidate's quad holds $v$ owns an edge of a triangle
+at $v$. So the tag at $v$ goes to the owners of the edges of $\St(v)$,
+which its sender holds whole (proposition~\ref{pr:prop:fourstars}).
+\end{proposition}
+
+\begin{proof}
+The candidate $f$ has $v$ as an end, or as the third point of one of its
+two triangles; either way $f$ is an edge of a triangle at $v$.
+\end{proof}
+
+This needs no geometry: the tags reach exactly the possible competitors,
+not every peer near $v$'s block.
+
+\textbf{Kept results.} A test's result for $e$ reads the valences and
+kinds of its quad's points and the two triangles on $e$. It can change only
+if a flip's quad held one of $p, q, c, d$. That flip's record reaches this
+process, since the tops at those points are in its $\mathcal{A}$ (owned or
+near). So each process keeps the result (failed, or passed with its key and
+quad) by edge id, and forgets it for every edge of a triangle at a changed
+point (its own flips' points and those the records list). A result whose
+quad has a pushed point is not kept. An edge id used again is detected by
+its ends.
+
+\textbf{Owners.} No point moves, so only points that come with a record
+need an owner computed; every record lists its four points. The triangles
+and edges at the changed points take theirs by the min rule
+(\fn{own\_flipped}), reading the edge ids from the triangles' halves.
+\fn{own\_at} recomputed every point's owner geometrically, and made the
+first version 50\,\% slower on one process (0.31\,s against 0.20\,s).
+
+\textbf{Checked.} The 3D test on 1 to 4 processes with
+\fn{-DHM\_REMESH\_CHECK}: \fn{check\_held\_sets} at the call's start and
+after every round finds every held set $\mathcal{A}$, every copy current;
+138040 flips, and the seven meshes the same bit for bit as before.
+Deliberate breaks (one line each, 3D, 3 processes):
+\begin{center}
+\small
+\begin{tabular}{@{}l l@{}}
+  \toprule
+  break & result \\
+  \midrule
+  no closures of the new triangles & 4485 checks fail, 393 lines \\
+  no touched points in the records & 115 lines, ``the flips went wrong'' \\
+  owners of the received points not set & 70 lines \\
+  kept results never forgotten & 35 lines \\
+  no tags sent & 120 lines, 85 checks \\
+  no pushes & passes: none needed \\
+  pushed stars' results kept & passes: none pushed \\
+  removals not to the holders of the new triangles & passes \\
+  removals not to the holders of the old triangles & passes \\
+  no drop after the records & passes \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The last three need a flip whose old and new triangles have different
+holders. A peer's leaves must meet one triangle's grown box and not the
+other two, and the boxes differ only by less than an edge. In the benchmark
+on 4 processes this happened in one flip of about 20000, and the test's
+mesh does not produce it. A test made for that case (a quad and a cut
+placed so) is not written yet.
+
+\textbf{Measured} (\fn{bench\_part\_remesh}, the flip call, the machine
+idle, 2026-12-15, two runs each; the same 128565 and 365216 flips):
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r@{}}
+  \toprule
+  processes & before (s) & now (s) & bytes before & bytes now \\
+  \midrule
+  1 & 0.198, 0.204 & 0.202, 0.201 & -- & -- \\
+  4 & 0.952, 0.946 & 0.855, 0.876 & 98.1\,MB & 7.6\,MB \\
+  8 & 2.381, 2.467 & 1.817, 1.801 & 536.8\,MB & 25.7\,MB \\
+  \bottomrule
+\end{tabular}
+\end{center}
+On 4 processes: tags 78.0\,MB $\to$ 0.93\,MB, valences 15.8\,MB $\to$
+none, pushes none, removals and entries 0.48\,MB $\to$ 2.9\,MB (to every
+holder now), the refresh 3.8\,MB. The call's time on 4 processes, by step
+(one process's, the others alike): the refresh 0.44\,s of 0.86, the winners
+(\fn{top\_holders} for four triangles a flip) 0.12, the candidates 0.07,
+the tags 0.07, owners, drops and forgetting 0.09. On one process the
+refresh takes 0.045\,s: its box tests against every peer, for every held
+simplex of every level, are the cost.
+
+\textbf{Next: the refresh.} The rounds keep the held sets exact, so the
+refresh after them only puts the owned simplices first
+(\fn{compact\_owned}, local) and brings the coface counts up to date. A
+flip changes the counts at its four points ($p, q$ one edge fewer, $c, d$
+one more), and \fn{hm\_part\_half\_cut ()} reads them at every holder of
+those points. To drop the refresh, the decider would send these changes to
+the holders of every top of the four stars (it holds them whole), and the
+new edge would carry its count, 2. The same holds for the collapses.
+Alternatively, the refresh could test only the tops' boxes and close the
+masks under faces, as $\mathcal{A}$ is defined on tops.
 
 \subsection{Collapses: \fn{part\_collapse\_short}}
 \label{pr:sec:collapses}
@@ -944,6 +1304,71 @@ round. A first version of the short list also visited the candidates out
 of the mesh's order in memory (new edges at its end), and the same tests
 took 25\,\% longer; the list is sorted by id each round.
 
+\textbf{Profile} (\fn{gprof}, the benchmark built with \fn{-pg}, the
+collapse call on one process, 85996 collapses, the machine idle,
+2026-12-15; times are inclusive, sampled, and a \fn{-pg} build is slower
+than the timed one):
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{before} & \multicolumn{2}{c}{now (kept results)} \\
+  function & calls & s & calls & s \\
+  \midrule
+  \fn{part\_collapse\_short}, in all & 1 & 8.33 & 1 & 3.57 \\
+  \fn{collapse\_allowed} & 3637540 & 4.77 & 1496576 & 1.34 \\
+  \fn{region\_points} & 2509114 & 1.51 & 2509114 & 1.04 \\
+  \fn{collapse\_core} & 85996 & 0.40 & 85996 & 0.26 \\
+  \fn{set\_owners} & 53 & 0.37 & 2 & 0.01 \\
+  \fn{edge\_key} & 1211559 & 0.28 & 662053 & 0.02 \\
+  \fn{edge\_length} & 13827028 & 0.16 & 4436720 & 0.04 \\
+  \fn{hm\_find} (forgetting the kept results) & -- & -- & 11848158 & 0.17 \\
+  \fn{own\_at} & -- & -- & 86048 & 0.13 \\
+  \fn{short\_update} & -- & -- & 26 & 0.10 \\
+  \fn{top\_holders} & -- & -- & 1405292 & 0.01 \\
+  \fn{hm\_tree\_cell\_size} (all callers, whole run) & & & 30616166 & 0.02 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The tests are still the largest part, but now only the candidates near a
+change are tested. \fn{region\_points} ($a$, $b$, $c$, $d$ for the tags)
+is still called for every candidate in every round, even when its result
+is kept. The push condition (proposition~\ref{pr:prop:pushcond}) costs a
+distance and a cell size, under $0.02$\,s; the pushes themselves do not
+show.
+
+\textbf{Left for later} (decided 2026-12-15, to be measured then):
+\begin{itemize}
+  \item keep $V(e)$ with the kept result and forget it by the same rule,
+    removing most of the 2.5 million calls to \fn{region\_points};
+  \item forget the kept results by the edge ids each triangle's halves
+    already store, not by \fn{hm\_find} on each pair of points.
+\end{itemize}
+
+\textbf{A halo of two rings, considered.} Holding the stars of the owned
+points and of their neighbours (every top with a vertex within one edge
+of an owned point, so its points within two) would make the pushes
+unnecessary by construction: the decider of $(a, b)$, owning $a$, holds
+$\St(a)$, $\St(b)$ and the edges at $c$ and $d$. Process $q$ then holds a
+top at $a'$ after a collapse exactly when it owns a point within distance
+2 of $a'$. It was not taken, for three reasons.
+\begin{itemize}
+  \item The decider cannot find those owners. A point within 2 of $a'$
+    was within 2 of $a$ or of $b$, and the decider holds only distance 2
+    from $a$. On a curve $y - x - b - a - c$, with $a$ the decider's and
+    $y$ $q$'s, $q$ holds $(x, b)$ but the decider never sees $y$.
+    Membership in a ring halo is not a function of the top. The box rule
+    is: \fn{top\_holders} answers it from the top and the partition
+    alone.
+  \item $\St(a')$ is not the change each receiver needs. The owner of
+    $a'$ gains the stars of $b$'s other neighbours, and a process at
+    distance 2 needs only the tops at $a'$ through its neighbour.
+  \item The volume fractions, the advection and the clipping need every
+    top across a process's leaves, which two rings do not give. The held
+    set would have to be both, with two invariants to keep.
+\end{itemize}
+The check it would replace costs under $0.02$\,s in the profile above.
+
 The same 330678 collapses in each. The traffic falls 16-fold, nearly all of
 it from the tags' radius; the fetch was the second cost.
 
@@ -959,18 +1384,21 @@ it from the tags' radius; the fetch was the second cost.
   \midrule
   700/701 & splits A & the edge's owner & owners of its triangles' points &
     int $k = 1$, 2 global ids: 20 B \\
-  710/711 & B removals & the decider & owners of the region's points (and of
-    a split's new point); not the collapses & int $k$, $k + 1$ global ids: 20 or 28 B \\
-  720/721 & B entries & the same & the same & closures of the new tops
-    (section~\ref{pr:sec:entries}) \\
+  710/711 & B & the decider & splits: holders of an old or new triangle
+    (one message: the records, then the closures); flips: the same;
+    not the collapses & splits: 3 global ids, 24 B; flips: int $k$, $k +
+    1$ global ids, 20 or 28 B, the four points 12 B each \\
+  720/721 & flips B entries & the same & the same & closures of the new
+    tops (section~\ref{pr:sec:entries}) \\
   730/731 & moves A & the point's owner & owners of its neighbours & a
     global id: 8 B \\
   740/741 & moves B & the mover & peers touching its old leaf & global id,
     $D$ doubles: $8 + 8D$ B \\
-  750/751 & flip tags & the tag's holder & peers touching the point's leaf &
-    global id, \fn{EdgeKey}: 64 B \\
-  760/761 & valences & the point's owner & peers touching its leaf & global
-    id, valence, kind: 13 B \\
+  750/751 & flip tags & the tag's holder & owners of the edges of the
+    point's star (proposition~\ref{pr:prop:fliptags}) & global id,
+    \fn{EdgeKey}: 64 B \\
+  760/761 & flip pushes & the point's owner & the deciders of flips whose
+    quads hold it & global ids, closures of the tops they lack \\
   770/771 & collapse pushes & the point's owner & the deciders of short
     edges at it & global ids, closures of the tops they lack \\
   790/791 & collapse tags & the tag's holder & peers within $\lambda h(v) +
@@ -997,13 +1425,13 @@ edges and three points: 220 bytes and the fields.
   \toprule
   & exchanges & waits & sums & total waits \\
   \midrule
-  splits & A, removals, entries & 6 & 1 & 7 \\
+  splits & A, records and closures & 4 & 1 & 5 \\
   moves & A, positions & 4 & 1 & 5 \\
-  flips & tags, removals, entries, valences & 8 & 1 & 9 \\
+  flips & pushes, tags, removals, entries & 8 & 1 & 9 \\
   collapses & pushes, tags, records & 6 & 1 & 7 \\
   \midrule
-  each call, besides & refresh (and flips' first valences) & 2 (4) & 2 & 4
-    (6) \\
+  each call, besides & refresh & 2 & 2 & 4 \\
+  & (deferred: the compaction) & 0 & 0 & 0 \\
   \bottomrule
 \end{tabular}
 \end{center}
@@ -1019,17 +1447,20 @@ peers; $L$: the tree's depth.
 \small
 \begin{tabular}{@{}l p{0.72\linewidth}@{}}
   \toprule
-  splits & a scan of every held edge ($n_1$); $|C|$ announcements; the
-    winner test, $O(|C|)$ (the edges of $\le 2$ triangles); each winner a
-    split and its closures; the id map rebuilt ($n_0$) if points were made;
-    owners ($n_0 + n_1 + n_2$) \\
+  splits & the long edges kept in a list (updated at the changed
+    points); $|C|$ announcements; the winner test, $O(|C|)$ (the edges of
+    $\le 2$ triangles); each winner a split, the old triangles' holders
+    ($n_p$ box tests each), a leaf search for the new point, and the new
+    triangles' holders only where its cell is the larger; each record a
+    replay; owners and drops at the changed points \\
   moves & announcements and the winner test over the candidates left
     (the list kept, the marks cleared one by one); each winner a leaf
     search (\fn{hm\_tree\_locate}) and $n_p$ box walks ($O(L\,2^D)$ each);
     the adjustment ($O(\text{valence})$) \\
-  flips & a scan of every held edge ($n_1$, with \fn{triangles\_on});
-    a scan of every held point for tags ($n_0$, $n_p$ box walks a tagged
-    point); \fn{valences\_kinds} ($n_1$); owners ($n_0 + n_1 + n_2$) \\
+  flips & a scan of every held edge ($n_1$: the ghosts' quads for the
+    pushes, the owned edges' kept results; \fn{triangles\_on} only where
+    not kept); \fn{valences\_kinds} ($n_1$); the tags (the triangles at
+    each tagged point); owners and drops at the changed points \\
   collapses & once a call: a scan of every held edge ($n_1$) and owners;
     a round: the short-edge list $S$ (pushes, candidates), each pushed
     top's holders ($n_p$ box walks), each candidate
@@ -1040,10 +1471,12 @@ peers; $L$: the tree's depth.
 \end{tabular}
 \end{center}
 
-The splits and flips scan the whole held mesh each round although few
-candidates remain in the later rounds: their work is $O(\text{rounds}
-\times n)$, not $O(\text{changes})$. The moves keep their candidate list,
-and the collapses their list of short edges (section~\ref{pr:sec:nofetch}).
+The splits scan the whole held mesh each round although few candidates
+remain in the later rounds: their work is $O(\text{rounds} \times n)$, not
+$O(\text{changes})$. The flips still visit every held edge, but test again
+only those near a change (section~\ref{pr:sec:fourstars}). The moves keep
+their candidate list, and the collapses their list of short edges
+(section~\ref{pr:sec:nofetch}).
 
 % ======================================================================
 \section{Why it is right, and the same on any number of processes}
@@ -1060,8 +1493,9 @@ and the collapses their list of short edges (section~\ref{pr:sec:nofetch}).
     triangle with $e$; its decider owns a point of that triangle and
     announces $f$ to the owners of the points of $f$'s triangles, among
     them the owner of $e$'s point in it. Moves: the candidates go to the
-    owners of their neighbours. Flips: the tags at $c$ go to every peer
-    touching $c$'s leaf, among them the owner of $p$ (a neighbour of $c$).
+    owners of their neighbours. Flips: the tags at $v$ go to the owners of
+    the edges of $\St(v)$, every competitor among them
+    (proposition~\ref{pr:prop:fliptags}).
     Collapses: a competitor $f$ tags every point $u$ of $V(f)$; the tag goes
     to every peer whose leaves are within $\lambda h(u) + l_{\min}$ of $u$,
     and $e$'s decider is one (proposition~\ref{pr:prop:tagradius}).
