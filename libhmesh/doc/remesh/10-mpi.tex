@@ -1,0 +1,122 @@
+% remesh.tex, 10-mpi (read by remesh.tex)
+
+\chapter{Remeshing a partitioned mesh: the design and what is built}
+\label{ch:mpi}
+
+The rounds on many processes: the design as \fn{hmesh.tex} gives it,
+how threads would fit inside a process, and what is built, call by call,
+with where it is in \fn{hmesh-remesh.c} and \fn{hmesh-mpi.c}.
+
+\section{On many processes: the rounds}
+\label{sec:mpi}
+
+\fn{hmesh.tex} (``Remeshing in rounds'') gives the distributed rounds, in
+the manner of parallel refinement and coarsening \cite{decougny} and of
+ParMmg \cite{parmmg}; they fit the phases above. A summary, with what threads add:
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \fill[c0!8] (-0.2,-1.4) rectangle (2.9,1.6);
+  \fill[c1!12] (2.9,-1.4) rectangle (6.2,1.6);
+  \draw[dashed, line width=0.8pt] (2.9,-1.6) -- (2.9,1.8);
+  \node[font=\small] at (1.2,1.85) {process 0}; \node[font=\small] at
+    (4.6,1.85) {process 1};
+  \fill[black!10] (2.2,-1.4) rectangle (3.6,1.6);
+  \node[font=\scriptsize] at (2.9,1.42) {ghosts};
+  \coordinate (a) at (1.9,0); \coordinate (b) at (3.4,0.2);
+  \coordinate (c) at (2.6,1.1); \coordinate (d) at (2.7,-0.9);
+  \coordinate (f) at (0.8,0.6); \coordinate (g) at (4.4,0.9);
+  \coordinate (h) at (4.3,-0.7); \coordinate (i) at (0.9,-0.8);
+  \fill[region] (a) -- (b) -- (c) -- cycle; \fill[region] (a) -- (d) -- (b) -- cycle;
+  \draw[edge] (a) -- (b) -- (c) -- cycle; \draw[edge] (a) -- (d) -- (b);
+  \draw[edge] (f) -- (a) -- (i); \draw[edge] (f) -- (c); \draw[edge] (i) -- (d);
+  \draw[edge] (b) -- (g) -- (c); \draw[edge] (b) -- (h) -- (d);
+  \draw[thick edge] (a) -- (b);
+  \foreach \p in {a, b, c, d, f, g, h, i} \node[pt] at (\p) {};
+  \node[font=\scriptsize, below left] at (a) {$a$};
+  \node[font=\scriptsize, below right] at (b) {$b$};
+  \draw[arr, c4] (1.9,-0.25) .. controls (2.6,-1.9) and (4.2,-1.9) ..
+    node[below, font=\scriptsize] {B: the update} (4.6,-1.2);
+  \node[font=\scriptsize, align=left, anchor=west] at (6.4,0.6) {$\varrho(e)
+    = \min(\rho(a), \rho(b)) = 0$: process 0\\ decides; A announces the
+    candidate\\ to process 1, B sends the new point\\ (its global id and
+    position, exact)\\ and simplices to every holder};
+\end{tikzpicture}
+\caption{A split across the cut. Process 0 owns $e$ (the min rule) and
+  decides it; process 1 holds the star as ghosts and applies the update it
+  receives. Both compute the same priorities: positions are exact copies,
+  global ids the same.}
+\label{fig:mpi}
+\end{figure}
+
+The chapters that follow describe these rounds as built: what each
+process holds (section~\ref{pr:sec:data}), the owners and the exchanges
+(section~\ref{pr:sec:blocks}), each operation's rounds
+(section~\ref{pr:sec:rounds}), the messages, the work, why the result is
+right and the same on any number of processes (section~\ref{pr:sec:why}),
+the tests and the measurements. Two things differ from the first design:
+the order of candidates reads positions, not global ids
+(section~\ref{pr:sec:keys}), and a collapse's decider fetches the stars it
+does not hold whole each round (section~\ref{pr:sec:collapses}).
+\emph{Threads inside a process} (not built): each process would run phases
+1--6 of chapter~\ref{sec:threads} on its owned candidates with its
+threads; A between phases 1 and 2, B between 2 and 4 (the received updates
+become winners whose ranges are allocated in phase 3 with the own ones).
+The ties being the same everywhere, the winners are the same for any
+number of processes and threads.
+
+% ======================================================================
+\section{The partitioned rounds: what is built}
+\label{pr:sec:status}
+
+\begin{center}
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  call & on a partitioned mesh & where \\
+  \midrule
+  \fn{hm\_split\_long (M, lmax)} & rounds of splits & \fn{part\_split\_long} \\
+  \fn{hm\_smooth (M, lambda, keep)} & rounds of moves & \fn{part\_smooth},
+    \fn{part\_moves} \\
+  \fn{hm\_project (M, R, keep)} & rounds of moves & \fn{part\_project},
+    \fn{part\_moves} \\
+  \fn{hm\_flip\_valence (M, sweeps)} & rounds of flips &
+    \fn{part\_flip\_valence} \\
+  \fn{hm\_collapse\_short (M, lmin, lmax)} & rounds of collapses &
+    \fn{part\_collapse\_short} \\
+  \fn{hm\_remesh} & refused ($-1$) & stage 5 \\
+  \fn{hm\_split}, \fn{hm\_collapse}, \fn{hm\_flip} (one edge) & refused
+    (\fn{HM\_NONE}) & only rounds tell the owners \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{One API.} The calls are the one-process ones; the mesh has a
+partition when \fn{hm\_part\_new (M)} set \fn{M->part} (cleared by
+\fn{hm\_part\_free}). Then each call is collective and dispatches, under
+\fn{-DEULERIAN\_LAGRANGIAN}, to its partitioned version. Without a
+partition (or without \fn{-DEULERIAN\_LAGRANGIAN}) the one-process code
+runs, unchanged except for two things every build now has: sums over a
+point's triangles in a canonical order (section~\ref{pr:sec:canon}), and ties
+of the closest point broken by position.
+
+\textbf{The rule of results.} Each partitioned call gives, by positions,
+the same mesh bit for bit on any number of processes, one included. It is
+not the one-process sequential result (the serial loops go in the order of
+the ids, one operation seeing the one before): the partitioned calls run in
+rounds, and the rounds are the result.
+
+\textbf{Files.}
+\begin{itemize}
+  \item \fn{hmesh-remesh.c}: the one-process operations; under
+    \fn{-DEULERIAN\_LAGRANGIAN} the section ``a partitioned mesh: rounds''
+    (\fn{part\_split\_long}, \fn{part\_moves}, \fn{part\_smooth},
+    \fn{part\_project}, \fn{part\_flip\_valence},
+    \fn{part\_collapse\_short} and their helpers).
+  \item \fn{hmesh-mpi.c}: the partition (owners, global ids, held sets,
+    refresh, the step); at its end, thin exports for the rounds.
+  \item \fn{hmesh-mpi-impl.h}: private, not an API: \fn{struct HmPart},
+    \fn{HmBuf} and the exports.
+  \item \fn{tests/test\_part\_remesh.c}: the test, in \fn{tests/run.sh} on
+    1 to 4 processes in 2D and 3D.
+\end{itemize}

@@ -20,7 +20,8 @@
 .. Each call is timed after a barrier, as the slowest process's time; the
 .. MPI calls are intercepted (PMPI) for the time inside them (exchanges
 .. waiting for the slowest peer included), the bytes and messages sent,
-.. and the Allreduce calls (one a round, a few more a call); the
+.. and the Allreduce calls (one a round, a few more a call), the bytes
+.. and messages by tag (a line by_tag=tag:bytes/messages,...); the
 .. triangles held (owned and ghosts) over those owned, summed.
 ..
 .. Strong scaling: STRONG=k fixes L = L1 / sqrt (k) on every npe, the
@@ -70,6 +71,8 @@
 
 static double mpi_time = 0.;
 static long mpi_bytes = 0, mpi_msgs = 0, mpi_sums = 0;
+#define NTAG 1024
+static long tag_bytes[NTAG], tag_msgs[NTAG];   /* by tag, below NTAG */
 
 static double now (void)
 {
@@ -84,6 +87,8 @@ int MPI_Isend (const void * buf, int count, MPI_Datatype type, int dest,
   int size;
   PMPI_Type_size (type, &size);
   mpi_bytes += (long) count * size, mpi_msgs++;
+  if (tag >= 0 && tag < NTAG)
+    tag_bytes[tag] += (long) count * size, tag_msgs[tag]++;
   double t = now ();
   int r = PMPI_Isend (buf, count, type, dest, tag, comm, req);
   mpi_time += now () - t;
@@ -286,6 +291,8 @@ static void start (Mark * k)
   k->edges = owned_edges (), k->held = (long) hm_count (M, 1);
   MPI_Barrier (MPI_COMM_WORLD);
   k->m0 = mpi_time, k->b0 = mpi_bytes, k->n0 = mpi_msgs, k->s0 = mpi_sums;
+  memset (tag_bytes, 0, sizeof (tag_bytes));
+  memset (tag_msgs, 0, sizeof (tag_msgs));
   k->t0 = now ();
 #ifdef BENCH_GPROF
   moncontrol (1);
@@ -325,6 +332,21 @@ static void stop (Mark * k, const char * name, long made)
             "imbalance=%.3f held=%.3f\n", npe, name, mx[0], sm[1] / npe,
             mx[1], made, sums, cs[0], cs[1], sm[2], mx[2] / (sm[2] / npe),
             sm[3] / sm[2]);
+  /* the bytes and messages by tag, summed (an exchange's sizes and
+     contents: tags t and t + 1) */
+  long tb[NTAG], tm[NTAG];
+  PMPI_Reduce (tag_bytes, tb, NTAG, MPI_LONG, MPI_SUM, 0, MPI_COMM_WORLD);
+  PMPI_Reduce (tag_msgs, tm, NTAG, MPI_LONG, MPI_SUM, 0, MPI_COMM_WORLD);
+  if (rank == 0) {
+    printf ("npe=%d op=%s by_tag=", npe, name);
+    int first = 1;
+    for (int g = 0; g < NTAG; g++)
+      if (tm[g]) {
+        printf ("%s%d:%ld/%ld", first ? "" : ",", g, tb[g], tm[g]);
+        first = 0;
+      }
+    printf ("\n");
+  }
   /* each rank's owned and held edges at the start and its own count (the
      advection's is not one), checked against the total */
   long mine[3] = { k->edges, k->held, last_sum }, * all = NULL;

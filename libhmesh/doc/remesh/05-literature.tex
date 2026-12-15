@@ -1,0 +1,1190 @@
+% remesh.tex, 05-literature (read by remesh.tex)
+
+\chapter{Independent sets and colourings: theory and survey}
+\label{cb:sec:lit}
+
+The background to this part, on any graph, before the mesh's: the
+problem in one frame (section~\ref{lit:sec:frame}); whether the order of
+the operations matters on one thread (section~\ref{lit:sec:order}:
+confluence, contraction, local search); the general results,
+with proofs: independent sets and colourings compared, each made from
+the other (section~\ref{cb:sec:miscol}), Luby's rule
+(section~\ref{lit:sec:luby}), greedy orders and Jones and Plassmann's
+colouring (section~\ref{lit:sec:jp}), and Adams' algorithm on a
+partitioned graph (section~\ref{pr:sec:adams}); then a survey of the
+major papers, grouped by what they do, with what each gives our rounds,
+a table of them all (section~\ref{lit:sec:table}), and what the
+literature leaves open for us (section~\ref{lit:sec:open}). The rounds
+on the mesh follow in chapters~\ref{sec:threads} and~\ref{sec:batch}.
+More on remeshing on a GPU is in section~\ref{sec:gpulit}, and on fewer
+messages under MPI in chapter~\ref{pr:sec:comm}.
+
+% ----------------------------------------------------------------------
+\section{The problem, in one frame}
+\label{lit:sec:frame}
+
+Many operations wait to be made, each reading and writing a region of
+the mesh. The \emph{conflict graph} $H$ has the operations as nodes and
+joins two whose regions overlap (chapter~\ref{sec:batch}: for collapses,
+two edges at distance two or less, lemma~\ref{cb:lem:two}). Operations
+that may run together form an \emph{independent set} of $H$; a
+\emph{colouring} of $H$ splits all of them into such sets, one a colour.
+Three answers recur, often mixed:
+\begin{enumerate}[label=(\alph*)]
+  \item \emph{An independent set each round}: choose disjoint
+    operations, make them, recompute on the changed mesh, repeat
+    (sections~\ref{lit:sec:mis} and~\ref{lit:sec:mesh}).
+  \item \emph{A colouring first}: colour $H$ once, run one colour at a
+    time (section~\ref{lit:sec:col}). Exact on a graph that does not
+    change; for remeshing it goes stale after the first colour
+    (section~\ref{cb:sec:stale}).
+  \item \emph{Speculation}: run everything, find the conflicts after,
+    redo or undo the losers (sections~\ref{lit:sec:col}
+    and~\ref{lit:sec:mesh}).
+\end{enumerate}
+Our setting asks three things the classical problem does not: $H$
+changes after every batch; the conflict is at distance two, not one;
+and the result must be the same on any number of threads and processes
+(section~\ref{pr:sec:why}), which rules out choices made by timing or by
+the partition.
+
+% ----------------------------------------------------------------------
+\section{Does the order matter? One thread}
+\label{lit:sec:order}
+
+Before any parallel work, a simpler question: on one thread, operations
+made one after another, does the \emph{order} in which they are made
+change the mesh they end at? For some processes it provably does not;
+for the remeshing operations it does, and the result is fixed only by
+fixing the order. Three theories say when the order does not matter,
+and one says what happens when it does.
+
+\textbf{Rewriting: confluence.} Write $x \to y$ when one operation takes
+the mesh $x$ to $y$, and $\to^*$ for any number of them. A mesh with no
+operation left is a \emph{normal form}. The process \emph{terminates} if
+no infinite chain $x_0 \to x_1 \to \cdots$ exists (a measure falls with
+every step); it is \emph{locally confluent} if any two one-step results
+of one mesh lead on to a common mesh: $x \to y_1$ and $x \to y_2$ give
+some $z$ with $y_1 \to^* z$ and $y_2 \to^* z$.
+
+\begin{lemma}[Newman \cite{newman42}]
+  \label{lit:lem:newman}
+  A terminating, locally confluent process gives every mesh one normal
+  form, whatever the order of the operations.
+\end{lemma}
+\begin{proof}
+  By well-founded induction along $\to$ (it terminates): assume every
+  $y$ with $x \to^+ y$ has one normal form. If $x$ is not one, take two
+  first steps $x \to y_1$, $x \to y_2$ and a common $z$ by local
+  confluence. $z$ is reached from $y_1$ and from $y_2$, so the normal
+  form of $y_1$ is that of $z$, which is that of $y_2$. Every order
+  starts with some first step, so every order ends at that form.
+\end{proof}
+
+The check of local confluence reduces to the overlaps of two operations
+(critical pairs, Knuth and Bendix \cite{knuthbendix}; Huet
+\cite{huet80} for the abstract setting); operations far apart commute.
+Two classic cases:
+\begin{itemize}
+  \item \emph{Delaunay flips.} Lawson's algorithm \cite{lawson77} flips
+    any edge that is not locally Delaunay. It terminates (in $O (n^2)$
+    flips in the plane), and its normal form is unique when no four
+    points are cocircular: a triangulation whose every edge is locally
+    Delaunay is \emph{the} Delaunay triangulation (the Delaunay lemma).
+    Local optimality is global optimality here, and that is what makes
+    the order irrelevant. On a surface the intrinsic Delaunay
+    triangulation is unique in the same way (Bobenko and Springborn
+    \cite{bobenko07}).
+  \item \emph{Chip-firing.} A node holding at least as many chips as its
+    degree fires one to each neighbour. If the game ends, it ends in the
+    same configuration, after the same number of firings of each node,
+    whatever the order (Björner, Lovász and Shor \cite{bls91}): the
+    \emph{abelian} property, the diamond case of the lemma.
+\end{itemize}
+
+\textbf{Fixed points: chaotic relaxation.} An iteration $x \gets F (x)$
+made one component at a time, in any order in which every component is
+updated again and again, converges to the \emph{same} fixed point when
+$F$ contracts in a weighted maximum norm (Bertsekas and Tsitsiklis
+\cite{bertsekas89}); for a linear $F (x) = A x + b$, Chazan and Miranker
+\cite{chazan69} show it converges for every such order exactly when
+$\rho (|A|) < 1$ (see also Baudet \cite{baudet78}). Laplacian smoothing
+of a connected mesh with some points held fixed is such an $A$, a
+nonnegative matrix of spectral radius below one: Jacobi, Gauss--Seidel
+and every other order reach the same positions. The order changes only
+the speed (Stein and Rosenberg \cite{steinrosenberg} compare Jacobi and
+Gauss--Seidel).
+
+\textbf{Monotone maps on a lattice.} If every update is monotone and the
+iteration starts at the bottom of a complete lattice, every fair order
+reaches the least fixed point (Cousot \cite{cousot77}): the reason a
+dataflow analysis may take its work list in any order.
+
+\textbf{Local search: the order picks the optimum.} If every operation
+lowers a potential $\Phi$, the process terminates, but it ends at a
+\emph{local} minimum of $\Phi$, and which one depends on the order:
+better-response dynamics in a potential game (Monderer and Shapley
+\cite{monderer96}) end at an equilibrium that depends on who moved
+first. Our valence flips are such a search, with $\Phi$ the energy $E =
+\sum_v (\val (v) - \val^*(v))^2$ of section~\ref{sec:flipsweep}. Mesh simplification by edge
+collapses is another, and Garland and Heckbert \cite{garland97} fix the
+order by a priority queue for that reason.
+
+\begin{proposition}[splits and collapses are not confluent]
+  \label{lit:prop:order}
+  \leavevmode
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item \emph{Splits at midpoints.} Let the triangle $ABC$ have two
+      edges to split, $AB$ (at $m_1$) and $BC$ (at $m_2$). Split $AB$
+      first, then $BC$: the triangles $A m_1 C$, $m_1 B m_2$, $m_1 m_2 C$.
+      Split $BC$ first, then $AB$: $A m_1 m_2$, $m_1 B m_2$, $A m_2 C$.
+      The first has the edge $m_1 C$, the second $A m_2$.
+    \item \emph{Collapses to midpoints.} On a curve with points at $0, 4,
+      5, 6, 10$ (part of a longer curve), $l_{\min} = 2$ and $l_{\max}
+      \ge 6$: collapsing $(4, 5)$ first leaves a point at $5.25$,
+      collapsing $(5, 6)$ first leaves it at $4.75$.
+  \end{enumerate}
+  Each order ends at a normal form (no edge left to split, or to
+  collapse), and the two normal forms differ.
+\end{proposition}
+\begin{proof}
+  (a) A split of an edge joins its midpoint to the point opposite it in
+  each triangle on it. In $ABC$, $C$ is opposite $AB$: $m_1 C$. Then $BC$
+  lies in $m_1 B C$, opposite $m_1$: $m_1 m_2$. In the other order $A$ is
+  opposite $BC$ in $ABC$: $A m_2$; then $AB$ lies in $A B m_2$, opposite
+  $m_2$: $m_1 m_2$. (In a mesh, the triangles beyond $AB$ and $BC$ are
+  split the same way in both orders.)
+
+  (b) The two edges $(4, 5)$ and $(5, 6)$ have length $1 < 2$. Collapsing
+  $(4, 5)$ makes a point at $4.5$; the edge to $6$ has length $1.5 < 2$
+  and collapses to $5.25$. Collapsing $(5, 6)$ first makes $5.5$; the edge
+  from $4$ has length $1.5$ and collapses to $4.75$. The edges left,
+  $5.25$ and $4.75$ long in either order, are neither short nor above
+  $l_{\max}$, and the curve's tests (section~\ref{sec:ops}) allow every
+  step.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.5cm, y=1.5cm]
+  \newcommand{\orderpanel}[3]{%
+    \begin{scope}[xshift=#1]
+      \coordinate (A) at (0,0); \coordinate (B) at (2,0);
+      \coordinate (C) at (1,1.6);
+      \coordinate (m1) at (1,0); \coordinate (m2) at (1.5,0.8);
+      \draw[edge] (A) -- (B) -- (C) -- cycle;
+      \draw[new edge] (m1) -- (m2);
+      \draw[thick edge] #2;
+      \foreach \p in {A, B, C} \node[pt] at (\p) {};
+      \node[newpt] at (m1) {}; \node[newpt] at (m2) {};
+      \node[font=\small, below left] at (A) {$A$};
+      \node[font=\small, below right] at (B) {$B$};
+      \node[font=\small, above] at (C) {$C$};
+      \node[font=\small, below] at (m1) {$m_1$};
+      \node[font=\small, right] at (m2) {$m_2$};
+      \node[font=\small] at (1,-0.5) {#3};
+    \end{scope}}
+  \orderpanel{0cm}{(m1) -- (C)}{$AB$ first, then $BC$}
+  \orderpanel{5.4cm}{(A) -- (m2)}{$BC$ first, then $AB$}
+\end{tikzpicture}
+\caption{Two midpoint splits of one triangle in the two orders
+  (proposition~\ref{lit:prop:order}(a)). Both make $m_1 m_2$ (red); the
+  first order makes $m_1 C$, the second $A m_2$ (blue).}
+\label{lit:fig:order}
+\end{figure}
+
+So a split or collapse loop has no order-free result to converge to:
+any order gives a valid mesh, but a different one.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l l l l@{}}
+  \toprule
+  process & ends because & the order & the end \\
+  \midrule
+  Delaunay flips & a measure falls (the lifting) & free & the Delaunay
+    triangulation \\
+  linear smoothing, to convergence & a contraction & free & the one
+    fixed point \\
+  valence flips & $E$ falls, or the cap & matters & a local minimum
+    of $\Phi$ \\
+  splits & bounded lengths & matters & proposition~\ref{lit:prop:order}
+    (a) \\
+  collapses & points fall & matters & proposition~\ref{lit:prop:order}
+    (b) \\
+  smoothing, projection, $k$ passes & $k$ passes & matters & not a fixed
+    point \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{For libhmesh.} The result is fixed by fixing the order, and our
+rounds do exactly that: they give the result of one sequential sweep in
+the order of the keys (proposition~\ref{pr:prop:greedy}), the same on
+any number of threads and processes. How much the order of the moves
+changes the mesh, measured, is in section~\ref{cb:sec:movecol}. One
+consequence: the serial loops (\fn{hm\_split\_long},
+\fn{hm\_collapse\_short} on a mesh with no partition) take the edges by
+a heap of exact lengths, ties by edge id, while the rounds (any mesh
+with a partition, on one process too) take them by length class, then a
+hash of the positions (section~\ref{pr:sec:keys}). The two are
+different orders, so they end at different meshes, both valid: the
+serial and the partitioned results are not compared bit for bit, and
+should not be.
+
+% ----------------------------------------------------------------------
+\section{Independent sets and colourings, compared}
+\label{cb:sec:miscol}
+
+Both split a graph's nodes into sets that can run at once. On any graph
+$G = (V, E)$ with $n$ nodes and largest degree $\Delta$:
+\begin{itemize}[nosep]
+  \item an \emph{independent set} $I \subset V$ holds no edge; it is
+    \emph{maximal} (an MIS) when every node outside it has a neighbour
+    in it;
+  \item a \emph{proper $k$-colouring} is a map $c : V \to \{1, \dots,
+    k\}$ with $c (u) \ne c (v)$ on every edge; its classes $C_i = c^{-1}
+    (i)$ are independent sets that cover $V$. The least $k$ is the
+    chromatic number $\chi (G)$, at least the largest clique $\omega
+    (G)$.
+\end{itemize}
+An MIS is one set, chosen so that nothing more fits; a colouring is a
+partition, chosen so that nothing is left out.
+
+\begin{center}
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  & an MIS & a colouring \\
+  \midrule
+  what it gives & one batch & every batch, an order of $k$ \\
+  size & $|I| \ge n / (\Delta + 1)$ & a class of $\ge n / k$ \\
+  how many & --- & $\omega (G) \le \chi (G) \le k \le \Delta + 1$ (greedy) \\
+  parallel rounds & $O (\log n)$ expected (Luby) & $O (\log n / \log \log n)$
+    expected,\\
+  & & bounded degree (Jones--Plassmann \cite{jones}) \\
+  if $G$ changes & made again, on the new graph & stale (lemma
+    \ref{cb:lem:contract}) \\
+  suits & split, collapse, flip & smoothing, projection \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The size of an MIS: every node is in $I$ or next to one in $I$, and a
+node of $I$ covers itself and at most $\Delta$ others, so $n \le |I|
+(\Delta + 1)$. A class of a $k$-colouring is at least $n / k$ by
+pigeonhole, but need not be maximal.
+
+\begin{proposition}[each from the other]
+  \label{cb:prop:miscol}
+  \leavevmode
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item \emph{Colours by repeated MIS.} Let $I_1$ be an MIS of $G$,
+      $I_2$ an MIS of $G - I_1$, and so on. The $I_i$ are the classes of
+      a colouring with at most $\Delta + 1$ colours, each class maximal
+      in what was left.
+    \item \emph{An MIS by sweeping colours.} Given a $k$-colouring, let
+      sweep $i$ add to $I$ every node of $C_i$ with no neighbour in $I$.
+      After $k$ sweeps $I$ is an MIS, and each sweep is one parallel
+      step with no draw: the result is deterministic.
+    \item \emph{One problem in the other.} Let $G \,\square\, K_{\Delta +
+      1}$ have nodes $(v, c)$, $c = 1, \dots, \Delta + 1$, with $(v, c)$
+      joined to $(v, c')$ for $c \ne c'$ and to $(u, c)$ for $uv \in E$.
+      An MIS of it holds exactly one $(v, c)$ for each $v$, and $v
+      \mapsto c$ is a proper $(\Delta + 1)$-colouring of $G$.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) The $I_i$ are disjoint and independent. Every node left after
+  $I_i$ has a neighbour in $I_i$, so its degree in what is left drops by
+  one at least. After $\Delta$ sets the nodes left have no neighbours,
+  and $I_{\Delta + 1}$ takes them all.
+
+  (b) Nodes of one colour are never joined, and each is checked against
+  the $I$ built before it, so $I$ stays independent. A node is left out
+  only when a neighbour is in $I$, so $I$ is maximal.
+
+  (c) The copies of $v$ form a clique: at most one is in the MIS. If none
+  were, each $(v, c)$ would have a neighbour $(u, c)$ in it, $u \in N
+  (v)$, for $\Delta + 1$ values of $c$; but $v$ has at most $\Delta$
+  neighbours, each with one copy in the MIS. Two neighbours $u, v$ with
+  the same $c$ would give joined nodes $(u, c)$, $(v, c)$ in the MIS: so
+  the colouring is proper.
+\end{proof}
+
+(a) is Johnson's greedy colouring \cite{johnson74} made parallel and is
+noted in Luby's paper \cite{luby}; (b) is how deterministic distributed
+MIS algorithms work, after a colour reduction (Linial \cite{linial}),
+with as many rounds as colours instead of $O (\log n)$; (c) is Luby's
+and Linial's reduction of colouring to an MIS. One priority serves both:
+in a round, the nodes whose priority is the least of their
+neighbourhood (still uncoloured) are independent; Luby's rule puts them
+in $I$ and removes their neighbours, Jones and Plassmann's gives each
+the least colour no coloured neighbour has \cite{jones}.
+
+% ----------------------------------------------------------------------
+\section{Luby's rule}
+\label{lit:sec:luby}
+
+On any graph $G = (V, E)$, with $n$
+nodes and $m$ edges, $d (v)$ the degree of $v$ and $N (v)$ its
+neighbours. The rule builds a maximal independent set in rounds. In a
+round, every node still in $G$ draws a random number $\pi (v)$,
+independent and uniform (distinct with probability one). A node joins
+the set if its number is below those of all its neighbours. The nodes
+that joined and their neighbours leave $G$, with their edges. The rounds
+repeat until $G$ is empty.
+
+\begin{proposition}[Luby's rule]
+  \label{cb:prop:luby-general}
+  \leavevmode
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item The nodes that join in a round are independent, and at least
+      one joins.
+    \item When $G$ is empty, the set is a maximal independent set of the
+      graph at the start.
+    \item A round removes, in expectation, at least half of the edges
+      left: $\mathbb{E} [m_{k+1} \mid m_k] \le m_k / 2$, with $m_k$
+      the edges left after $k$ rounds.
+    \item The expected number of rounds is at most $\log_2 m + 3$:
+      $O (\log n)$.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) Two neighbours cannot each have the smaller number. The node with
+  the least number of all has none below it.
+
+  (b) A node leaves only by joining or when a neighbour joins. So no node
+  left out of the set could be added: it has a neighbour in the set.
+  Independence holds across rounds too, because a joined node's
+  neighbours leave with it.
+
+  (c) Take an edge $uv$, in either direction, and the event $A (u \to
+  v)$: $\pi (u)$ is the least of $N (u) \cup N (v)$. That set contains
+  $u$ and $v$ and has at most $d (u) + d (v)$ nodes, so
+  \[
+    P \bigl( A (u \to v) \bigr) \ge \frac{1}{d (u) + d (v)}.
+  \]
+  If $A (u \to v)$ holds, $u$ is below all its neighbours and joins, and
+  $v$ leaves with its $d (v)$ edges. For a fixed $v$, the events $A (u
+  \to v)$ over its neighbours $u$ are disjoint: they all ask for the
+  least of a set containing $N (v)$, and only one node of $N (v)$ can be
+  it. So the sum
+  \[
+    X = \sum_{u \to v} \mathbf{1} [A (u \to v)] \, d (v)
+  \]
+  counts, for every $v$ removed this way, its edges once. An edge has
+  two ends, so it is counted at most twice, and the edges removed are at
+  least $X / 2$. In expectation,
+  \[
+    \mathbb{E} [X] \ge \sum_{uv \in E} \left( \frac{d (v)}{d (u) + d
+    (v)} + \frac{d (u)}{d (u) + d (v)} \right) = m,
+  \]
+  so at least $m / 2$ edges are removed. The numbers are drawn again in
+  every round, so this holds for every round, given the one before.
+
+  (d) By (c), $\mathbb{E} [m_k] \le m / 2^k$, and by Markov's
+  inequality $P (m_k \ge 1) \le m / 2^k$. The rounds that start with an
+  edge number
+  \[
+    \sum_{k \ge 0} P (m_k \ge 1) \le \sum_{k \ge 0} \min (1, m / 2^k)
+    \le \lceil \log_2 m \rceil + 1 \le \log_2 m + 2.
+  \]
+  Once no edge is left, every node left is isolated and joins in one
+  more round.
+\end{proof}
+
+This proof is the short one of M\'etivier et al.\ \cite{metivier}.
+Luby's own analysis \cite{luby} and that of Alon, Babai and Itai
+\cite{abi} reach the same $O (\log n)$ bound. 
+% ----------------------------------------------------------------------
+\section{Greedy orders: Jones and Plassmann}
+\label{lit:sec:jp}
+
+Give every node a distinct key, and write $u \prec v$ when $u \sim v$
+and $u < v$: $u$ is a \emph{smaller neighbour} of $v$. Many parallel
+rules decide a node once its smaller neighbours are decided; they all
+give the result of one sequential sweep in increasing keys.
+
+\begin{proposition}[the greedy order does not depend on the schedule]
+  \label{pr:prop:greedy}
+  Let each point's decision be a function of its own data and of the
+  decisions of its smaller neighbours: for the moves, its new position,
+  from the new positions of its smaller neighbours and the old ones of
+  its larger; for the rounds, $r (v) = 1 + \max_{u \prec v} r (u)$; for
+  Jones and Plassmann's colouring, the least colour no smaller neighbour
+  has; for the MIS, $v \in I$ if and only if no smaller neighbour is.
+  Then every schedule that decides $v$ after all its smaller neighbours,
+  and before its larger ones read it, gives the same decisions: those of
+  the sequential sweep in increasing keys.
+\end{proposition}
+\begin{proof}
+  By induction along $<$: the least point has no smaller neighbour and
+  decides alone; if every $u < v$ is decided as in the sweep, $v$ sees
+  the same inputs and decides the same. A larger neighbour has not yet
+  changed anything $v$ reads.
+\end{proof}
+
+
+\begin{proposition}[rounds and rising paths]
+  \label{cb:prop:rounds}
+  Let the conflict graph $G$ be fixed, with $n$ candidates, largest
+  degree $\Delta$, distinct fixed keys, and let every candidate win once
+  (as a point is moved once by a pass of smoothing).
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item $v$ wins in round $r (v) = 1 + \max \{ r (u) : u \sim v,\
+      \mathrm{key} (u) < \mathrm{key} (v) \}$ (1 if there is no such
+      $u$). The rounds are the most nodes on a path whose keys rise.
+    \item If the keys are a uniform random order,
+      \[
+        P (\text{rounds} \ge k) \le \frac{n \, \Delta^{k - 1}}{k!},
+      \]
+      and the rounds are $O (\log n / \log \log n)$ for a bounded
+      $\Delta$, with high probability.
+    \item If the key is a class first (one of $K$), then a random order
+      inside each class, the rounds are at most $K$ times the most nodes
+      on a rising path inside one class, each bounded as in (b).
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) By induction on the key: $v$ waits exactly while a smaller
+  neighbour is left, and wins in the round after the last of them. A
+  chain of rounds $r (v) = k$, $k - 1$, \ldots, 1 is then a path of $k$
+  nodes with falling keys.
+
+  (b) There are at most $n \Delta^{k - 1}$ paths of $k$ nodes (a start,
+  then at most $\Delta$ choices a step), and the $k$ keys of a given path
+  are in rising order with probability $1 / k!$. Sum over the paths.
+  With $k! \ge (k / e)^k$, the bound falls below $1 / n$ once $k \log (k
+  / (e \Delta)) \ge 2 \log n$ (as $n \Delta^{k - 1} / k! \le n (e \Delta /
+  k)^k$), which holds for $k = c \log
+  n / \log \log n$ with a $c$ that depends only on $\Delta$.
+
+  (c) Along a rising path the classes never fall, so the path is at most
+  $K$ runs of one class each; each run is a rising path of the hash
+  inside one class.
+\end{proof}
+
+(b) is Jones and Plassmann's bound \cite{jones}. For the MIS form of the
+same rule, where a winner's neighbours are removed, Blelloch, Fineman and
+Shun \cite{bfs12} showed $O (\log^2 n)$ rounds with high probability for
+one random order, and Fischer and Noever \cite{fn18} $O (\log n)$, which
+is tight.
+
+\begin{algorithm}[H]
+\caption{Jones and Plassmann's colouring \cite{jones}, smaller keys first}
+\label{lit:alg:jp}
+\begin{algorithmic}[1]
+  \While{some node is uncoloured}
+    \ForAll{uncoloured $v$ whose smaller neighbours are all coloured,
+      \textbf{in parallel}}
+      \State $c (v) \gets$ the least colour no coloured neighbour of $v$
+        has
+    \EndFor
+  \EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[Jones and Plassmann's colouring]
+  \label{lit:prop:jp}
+  With distinct keys, algorithm~\ref{lit:alg:jp}:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item colours properly, with at most $\Delta + 1$ colours;
+    \item colours in each round an independent set, which holds the
+      uncoloured node of least key; in the first round, the local minima;
+    \item gives the colouring of the sequential greedy colouring in
+      increasing keys, whatever the schedule;
+    \item ends in as many rounds as the most nodes on a path of rising
+      keys: $O (\log n / \log \log n)$ with high probability for random
+      keys and a bounded $\Delta$.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (b) If $u \prec v$ were coloured in one round, $v$ would have waited
+  for $u$. The uncoloured node of least key has no uncoloured smaller
+  neighbour. (a) Of two neighbours $u \prec v$, $v$ is coloured in a later
+  round, by (b), and avoids $c (u)$. A node has at most $\Delta$
+  neighbours, so one of $\Delta + 1$ colours is free. (c) When $v$ is
+  coloured its larger neighbours wait for it, so its colour is a function
+  of its smaller neighbours' colours: proposition~\ref{pr:prop:greedy}.
+  (d) $v$ is coloured in round $1 + \max_{u \prec v} r (u)$:
+  proposition~\ref{cb:prop:rounds}, (a) and (b).
+\end{proof}
+
+Our rounds (chapter~\ref{sec:batch}) are this order without the
+colours: a candidate wins when its smaller conflicting candidates are
+done, and the round it wins in is its colour. They differ from Luby's
+rule (proposition~\ref{cb:prop:luby-general}) in two ways: a loser keeps
+its key (no new draw), and a winner's neighbours stay candidates.
+
+% ----------------------------------------------------------------------
+\section{Adams' algorithm}
+\label{pr:sec:adams}
+
+Adams \cite{adams98} builds a maximal independent set on a partitioned
+graph with the processes' ranks as the priority. We give it in his
+notation, with our proofs: his maximality argument assumes termination,
+which he proves for the distributed version only (his section 3), his
+independence argument leaves out the races between threads, and his
+figure 4, the distributed algorithm as printed, can hang.
+
+\textbf{Setting.} $G = (V, E)$ an undirected graph, its points split
+among the processes $0, \dots, P - 1$: $\pi (v)$ is $v$'s process. Each
+point has a state in $\{\mathrm{U}, \mathrm{S}, \mathrm{D}\}$ (undone,
+selected, deleted), all U at the start; the set is $I = \{v :
+\mathrm{state} (v) = \mathrm{S}\}$. The highest process among a point's
+neighbours not yet deleted (Adams' \emph{mpivs}) is
+\[
+  \mu (v) = \max \, \{\pi (w) : w \sim v,\ \mathrm{state} (w) \ne
+  \mathrm{D}\}, \qquad \mu (v) = -1 \text{ if there is none}.
+\]
+\begin{enumerate}[label=(R\arabic*), nosep]
+  \item process $p$ selects only its own points: $\pi (v) = p$;
+  \item process $p$ selects $v$ only if $\mu (v) \le p$: every
+    neighbour on a higher process is deleted.
+\end{enumerate}
+
+\begin{algorithm}[H]
+\caption{Adams' shared-memory MIS (SMMA), run by every process $p$ at
+  once}
+\label{pr:alg:smma}
+\begin{algorithmic}[1]
+  \While{some $v$ with $\pi (v) = p$ has $\mathrm{state} (v) =
+    \mathrm{U}$}
+    \ForAll{$v$ with $\pi (v) = p$, in any order}
+      \If{$\mathrm{state} (v) = \mathrm{U}$ \textbf{and} $\mu (v) \le p$}
+        \Comment{(R1), (R2)}
+        \State $\mathrm{state} (v) \gets \mathrm{S}$
+        \ForAll{$w \sim v$}
+          \State $\mathrm{state} (w) \gets \mathrm{D}$
+          \Comment{also on other processes}
+        \EndFor
+      \EndIf
+    \EndFor
+  \EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+We assume that a single read or write of a state is atomic, and
+sequential consistency: the steps of all the threads happen in one order,
+each thread's in its program order (any interleaving).
+
+\begin{lemma}[who writes]
+  \label{pr:lem:adamswrites}
+  Only $\pi (v)$ writes S on $v$, after reading $\mathrm{state} (v) =
+  \mathrm{U}$ and then $\mu (v) \le p$; D is written on $v$ only by the
+  thread of a neighbour $u$, after it wrote S on $u$; nothing writes U.
+\end{lemma}
+\begin{proof}
+  The algorithm's only writes.
+\end{proof}
+
+\begin{proposition}[Adams' algorithm is correct]
+  \label{pr:prop:smma}
+  For any interleaving of the threads of algorithm~\ref{pr:alg:smma}:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item no point is written both S and D: a selected point stays
+      selected, a deleted one deleted;
+    \item $I$ is independent at every moment;
+    \item every thread's loop ends, if every thread keeps running;
+    \item at the end every point is S or D, and $I$ is maximal.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) Suppose not, and let $\tau$ be the first moment at which some point
+  $v$ has been written both; $\tau$ is the time of the later of the two
+  writes, $t_S$ that of S (by $p = \pi (v)$, whose test of
+  $\mu (v)$ was at $t_r < t_S$), $t_D$ that of D, choosing the first D
+  written on $v$; it comes from the thread of a neighbour $u$, written S
+  at $t_u < t_D$. Before $\tau$ no point has both writes.
+  \begin{itemize}[nosep]
+    \item $\pi (u) > p$. The test at $t_r$ found $u$ deleted: $u$ was
+      written D before $t_r < \tau$, and S at $t_u < \tau$, both before
+      $\tau$.
+    \item $\pi (u) < p$. $u$'s test, before $t_u < t_D$, found $v$
+      (on a higher process) deleted: a D written on $v$ before the first
+      one.
+    \item $\pi (u) = p$. One thread makes both: a selection and its
+      deletions are consecutive steps of it. If it selected $v$ first,
+      it deleted $u$ next and later wrote S on $u$: both before $\tau$.
+      If it selected $u$ first, it deleted $v$ next, and its later step
+      on $v$ read D, so it did not select $v$.
+  \end{itemize}
+  Each case, whichever of the two writes comes first, contradicts the
+  choice of $\tau$ or of $t_D$.
+
+  (b) If $v \sim w$ are both selected, say $v$ first, $v$'s thread then
+  writes D on $w$: $w$ is written both, against (a).
+
+  (c) By induction on $p$ downward. Let every thread above $p$ have ended:
+  each of its points is S or D, its deletions done. Take an undone $v$ on
+  $p$. A neighbour on a higher process is not selected (it would have
+  written D on $v$), so deleted, and stays so: in its next sweep $p$ finds
+  $\mu (v) \le p$ and selects $v$, unless $v$ was deleted before, by a
+  neighbour on $p$ selected earlier in the sweep or by one below. After
+  that sweep no point of $p$ is undone, and its loop ends. Process $P - 1$
+  has no process above it: its first sweep decides every one of its
+  points.
+
+  (d) The threads end only when their points are S or D. A deleted point
+  has a selected neighbour (lemma~\ref{pr:lem:adamswrites}) and stays
+  deleted (a): adding it to $I$ breaks (b). So no point can be added:
+  $I$ is maximal.
+\end{proof}
+
+\textbf{The distributed algorithm} (his ADMMA). Process $p$ holds its
+own points $V_p$ and one layer of ghosts, the points of other processes
+next to its own: a \emph{copy} of each, with a state of its own. The
+\emph{holders} of a point $w$ are its owner and every process owning a
+neighbour of $w$: $H (w) = \{\pi (w)\} \cup \{\pi (u) : u \sim w\}$. A
+point of $V_p$ is a \emph{boundary} point if a neighbour lies on another
+process, else \emph{interior}. Every test reads $p$'s own copies;
+$\mu_p (v)$ is $\mu (v)$ on them. Messages are reliable, of any delay,
+in any order.
+
+\begin{algorithm}[H]
+\caption{Adams' distributed MIS (ADMMA), run by every process $p$, in
+  the form his proof uses}
+\label{pr:alg:admma}
+\begin{algorithmic}[1]
+  \Procedure{Select}{$v$}
+    \State $\mathrm{state}_p (v) \gets \mathrm{S}$
+    \ForAll{$w \sim v$}
+      \State $\mathrm{state}_p (w) \gets \mathrm{D}$
+      \State send \textsc{Delete} ($w$) to every process of $H (w)
+        \setminus \{p\}$
+    \EndFor
+  \EndProcedure
+  \Statex
+  \While{some $v \in V_p$ has $\mathrm{state}_p (v) = \mathrm{U}$}
+    \ForAll{boundary $v \in V_p$, in any order}
+      \If{$\mathrm{state}_p (v) = \mathrm{U}$ \textbf{and} $\mu_p (v) \le
+        p$}
+        \State \Call{Select}{$v$}
+      \EndIf
+    \EndFor
+    \ForAll{received \textsc{Delete} ($w$)}
+      \State $\mathrm{state}_p (w) \gets \mathrm{D}$ \textbf{if}
+        $\mathrm{state}_p (w) = \mathrm{U}$
+    \EndFor
+    \ForAll{interior $v \in V_p$, in any order}
+      \If{$\mathrm{state}_p (v) = \mathrm{U}$ \textbf{and} $\mu_p (v) \le
+        p$}
+        \State \Call{Select}{$v$}
+      \EndIf
+    \EndFor
+  \EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+The boundary points come first so that their messages travel while the
+interior is swept; an interior point's neighbours are all on $p$, so
+its selection sends only the deletions of $p$'s boundary points. In the
+\emph{synchronous} form, used for Adams' measurements, the receiving
+waits at a barrier for every message of the iteration.
+
+\textbf{Figure 4 as printed hangs.} There, a boundary selection sends
+``select $v$'' to the holders of $v$ only, who delete their copies of
+$v$'s neighbours. A process holding a neighbour $w$ of $v$ but not $v$
+is never told that $w$ is deleted. On the path $u \sim x \sim y \sim z$
+with $u$ on process 1, $x$ and $y$ on 2, $z$ on 0: process 2 selects $y$
+($\mu_2 (y) = 2$) and deletes $x$, and tells process 0 only, the one
+holder of $y$; process 1 holds $x$, not $y$, and waits for $x$ forever
+($\mu_1 (u) = 2 > 1$). If 2 selects $x$ first, process 0 waits for $y$
+in the same way. Simulated in the synchronous form, figure 4 never ended
+in 722 of 20\,000 random graphs (2 to 9 points, 1 to 4 processes). Adams' consistency argument (his section
+2.2) uses a transformed algorithm in which \textsc{Select} sends
+\textsc{Delete} to the processes touching each neighbour, and only
+\textsc{Delete} travels: algorithm~\ref{pr:alg:admma}.
+
+\begin{proposition}[the distributed algorithm is correct]
+  \label{pr:prop:admma}
+  For algorithm~\ref{pr:alg:admma}, with any delays of the messages:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item a copy of $w$ is deleted only after a neighbour of $w$ has been
+      selected by its owner; copies never change back;
+    \item no two neighbours are both selected;
+    \item every process's loop ends;
+    \item at the end the owners' copies give a maximal independent set.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) The only writes of D: in \textsc{Select} of a neighbour, on its
+  owner, and on receiving \textsc{Delete}, which that \textsc{Select}
+  sent. S is written only on the owner's copy; nothing writes U.
+
+  (b) Suppose not; order the selections in time, let $x$, selected at
+  $t$, be the first point selected with a neighbour already selected, and
+  $y$ the earliest selected of its neighbours, at $t_y < t$.
+  \begin{itemize}[nosep]
+    \item $\pi (y) = \pi (x)$: \textsc{Select} ($y$) wrote D on $x$'s
+      copy on that process at $t_y$; at $t$ the test read D, and did not
+      select $x$.
+    \item $\pi (y) > \pi (x)$: $x$'s test found its copy of $y$ deleted,
+      so by (a) a neighbour $z$ of $y$ was selected before $t$; $y$ and
+      $z$, neighbours, were both selected before $t$, against the choice
+      of $x$.
+    \item $\pi (y) < \pi (x)$: $y$'s test, before $t_y$, found its copy of
+      $x$ deleted, so by (a) a neighbour of $x$ was selected before
+      $t_y$, against the choice of $y$.
+  \end{itemize}
+
+  (c) By induction on $p$ downward. Let every process above $p$ have
+  ended, its messages delivered, and take $v \in V_p$ with $\mathrm{state}
+  _p (v) = \mathrm{U}$. A neighbour $w$ of $v$ on a higher process is
+  decided on its owner. If selected, its \textsc{Select} sent
+  \textsc{Delete} ($v$) to $p \in H (v)$. If deleted, a neighbour $z$ of
+  $w$ was selected, whose \textsc{Select} sent \textsc{Delete} ($w$) to
+  every holder of $w$, $p$ among them, as $w \sim v$. So $p$'s copies
+  become D in time; then $\mu_p (v) \le p$, and $p$ selects $v$ in its
+  next sweep, unless $v$ is deleted before. Process $P - 1$ has no
+  process above it. Here figure 4 fails: the deletion of $w$ reaches $p$
+  only if $p$ also holds $z$.
+
+  (d) Every owner's copy is S or D at the end. A point deleted on its
+  owner has a selected neighbour (a), so with (b) $I$ is independent and
+  no point can be added to it.
+\end{proof}
+
+\begin{definition}[weaving monotonic path]
+  A path $v_1 \sim v_2 \sim \dots \sim v_t$ with $\pi (v_1) < \pi (v_2) <
+  \dots < \pi (v_t)$: the ranks rise strictly, every edge a cut edge.
+  $W$ is the most points on one; $W \le P$.
+\end{definition}
+
+\begin{proposition}[iterations of the synchronous form]
+  \label{pr:prop:adamsiter}
+  The synchronous form of algorithm~\ref{pr:alg:admma} with one sweep of
+  all the owned points an iteration, then the barrier, ends in at most
+  $W \le P$ iterations (Adams' lemma 3.2 and corollary 3.1).
+\end{proposition}
+\begin{proof}
+  At the start of an iteration, let $h (v)$ be, for an undone $v$, the
+  most points on a weaving monotonic path of undone points starting at
+  $v$. If $h (v) = 1$, every neighbour of $v$ on a higher process is
+  decided, and deleted (a selected one would have deleted $v$); every
+  deletion before the barrier has reached every holder, so $\pi (v)$
+  knows it; in this iteration $\pi (v)$
+  selects $v$ or deletes it through a neighbour on its own process. So
+  the last point of every such path is decided in the iteration: $h$
+  drops by one at least for every point still undone, and $\max h \le W$
+  at the start.
+\end{proof}
+With the boundary sweep before the barrier and the interior after it, as
+in algorithm~\ref{pr:alg:admma}, the simulation below ended within $W$
+iterations too, in every case; we have not proved it for that form.
+
+\begin{proposition}[the outcome depends on the partition]
+  \label{pr:prop:adams}
+  On a path $u \sim v$ of two points, $u$ on process 1 and $v$ on process
+  2 select $v$; the parts swapped, they select $u$. So Adams' algorithm
+  does not give the same mesh on any number of processes; the
+  asynchronous form depends also on the timing of the messages.
+\end{proposition}
+\begin{proof}
+  The point on the higher process has no neighbour above it and is
+  selected; the other one waits for it, then is deleted.
+\end{proof}
+
+\textbf{With threads.} In algorithm~\ref{pr:alg:smma}, as written, a
+thread writes D into the points of other threads, while their owners
+read them: in C11 a data race, undefined behaviour, though harmless to
+the algorithm: across threads only D is written, and every value a
+thread reads, the old one or the new, keeps the proof above (D is final;
+a stale U or S only blocks). So:
+\begin{itemize}[nosep]
+  \item one atomic byte a point (\fn{\_Atomic unsigned char}), relaxed
+    loads and stores: no ordering between threads is needed, only that
+    writes become visible in time, else a blocked thread spins; on x86
+    and ARM these are ordinary moves;
+  \item states packed in bits (a bitmap) need \fn{atomic\_fetch\_or}:
+    a plain store of a word loses a neighbour's bit written at the same
+    time, a real fault;
+  \item or no writes across threads: a thread deletes its own points
+    when it sees a selected neighbour (pull), or the rounds decide, then
+    apply after a barrier (our partitioned calls, and kernels on a GPU).
+\end{itemize}
+
+\textbf{Checked.} Algorithm~\ref{pr:alg:smma}, simulated with every read
+and write of a state a step of its own and the threads interleaved at
+random (a thread's test and its selection apart): 20\,000 random graphs
+of 2 to 9 points on 1 to 4 processes, each run ended, $I$ independent
+and maximal in all. Algorithm~\ref{pr:alg:admma} in the synchronous
+form, on 20\,000 such graphs and partitions, the order of each sweep at
+random: every run ended, independent and maximal, within $W$ iterations
+(both with one sweep an iteration and with the boundary and interior
+apart); figure 4 as printed did not end in 722.
+
+% ----------------------------------------------------------------------
+\section{Independent sets, in the literature}
+\label{lit:sec:mis}
+
+\textbf{By local minima.} Luby \cite{luby} gives the parallel maximal
+independent set (MIS): every node draws a random number, the local
+minima (or maxima) join, they and their neighbours leave, repeat. The
+rounds are $O(\log n)$ in expectation, as each round removes in
+expectation a constant fraction of the edges. Alon, Babai and Itai
+\cite{abi} reach the same bound with fewer random bits; Métivier,
+Robson, Saheb-Djahromi and Zemmari \cite{metivier} give the short proof
+we follow (proposition~\ref{cb:prop:luby-general}) and an algorithm
+optimal in the bits sent. Proposition~\ref{cb:prop:luby} is one round of
+the rule on $H$, and algorithm~\ref{cb:alg:tags} the rounds; we stop
+after one independent set a round, not a maximal one, because $H$
+changes after every batch.
+
+\textbf{The greedy order, in parallel.} Take one random order of the
+nodes and add a node if no earlier neighbour was added: the sequential
+greedy MIS. Blelloch, Fineman and Shun \cite{bfs12} showed that its
+chain of dependences is $O(\log^2 n)$ long with high probability, so it
+runs in that many parallel rounds and gives the same set as the
+sequential greedy; Fischer and Noever \cite{fn18} showed $O(\log n)$,
+which is tight. This is the rule of our rounds: the keys are the order,
+and a loser is tried again next round (section~\ref{cb:sec:nrounds}).
+Blelloch, Fineman, Gibbons and Shun \cite{blelloch} build on it
+\emph{deterministic reservations}: each round the operations of highest
+priority reserve their data, those holding all of it commit, the rest
+wait. The result is internally deterministic, the same as one thread's:
+our proposition~\ref{prop:det}.
+
+\textbf{A floor.} Linial \cite{linial} shows that some rounds cannot be
+avoided: a deterministic colouring of a ring with $O(1)$ colours needs
+$\Omega(\log^* n)$ rounds of messages, so the locality of the problem,
+not the algorithm, sets the floor.
+
+\textbf{Few rounds, in theory.} In the massively parallel model
+(machines of $\tilde O(n)$ bits), Ghaffari, Gouleakis, Konrad, Mitrović
+and Rubinfeld \cite{ghaffari18} find an MIS in $O(\log \log \Delta)$
+rounds: a sparsified Luby rule until the degree is polylogarithmic, then
+one machine finishes. The device behind such bounds is to gather a
+node's neighbourhood of radius $t$ and simulate $t$ rounds at once
+(proposition~\ref{pr:prop:compress}).
+
+\textbf{On a GPU.} ECL-MIS (Burtscher, Devale, Azimi, Jaiganesh and
+Powers \cite{burtscher18}) runs Luby's rule with priorities from the
+degrees (small degree first, ties by a deterministic hash), a node's
+state and priority packed in one byte; its sets are within 6\,\% of the
+largest, and it was 3.9 to 100 times faster than other GPU codes.
+
+\textbf{In distributed memory.} Adams \cite{adams98} uses the processes'
+ranks as the priority across the cut: a process selects its own points
+in any order, with no message, and a cut point only once no neighbour on
+a higher process is undecided. The outer iterations are bounded by the
+longest chain of cut edges along which the rank rises, about four on a
+good partition of a 3D mesh (section~\ref{pr:sec:adams}, with our
+proofs). Its outcome depends on the partition
+(proposition~\ref{pr:prop:adams}), which our rounds may not.
+Kanewala, Zalewski and Lumsdaine \cite{kanewala17} orient each edge from
+the higher priority to the lower and let a node decide as soon as those
+above it have: no synchronous rounds, messages only along cut edges,
+faster than distributed Luby in their measurements.
+
+% ----------------------------------------------------------------------
+\section{Colourings, in the literature}
+\label{lit:sec:col}
+
+\textbf{Greedy, and its orders.} The greedy colouring gives each node in
+turn the least colour its coloured neighbours do not use; Johnson
+\cite{johnson74} studies it among approximation algorithms. The order
+matters: in smallest-last order (Matula and Beck \cite{matulabeck}) it
+uses at most one more colour than the graph's degeneracy, 6 on a planar
+graph, whatever the valences (we use this for the moves,
+section~\ref{cb:sec:movecol}).
+
+\textbf{Colourings from priorities.} Jones and Plassmann \cite{jones}
+colour by random weights: a node takes the least colour unused by its
+neighbours once all its neighbours of larger weight are coloured. The
+rounds are $O(\log n / \log\log n)$ in expectation on graphs of bounded
+degree, with at most $\Delta + 1$ colours. On a static graph it is the
+whole colouring at once; ours is its first colour, made again on the new
+graph each round (section~\ref{cb:sec:stale}). Freitag, Jones and
+Plassmann \cite{freitagpar} use such independent sets to smooth meshes
+in parallel: no two neighbouring points move at once (a distance-1
+colouring of the points), enough for smoothing, which writes one point
+and reads its ring; a collapse writes a ring and so needs the distance-2
+rule of lemma~\ref{cb:lem:two}.
+
+\textbf{Speculative colouring.} Gebremedhin and Manne
+\cite{gebremedhinmanne} colour in parallel without locks, then find the
+edges whose ends got one colour and colour those again: few passes in
+practice, good on shared memory. Rokos, Gorman and Kelly \cite{rokoscol}
+make it fast on multi- and many-core processors (from the work on
+thread-parallel mesh adaptation).
+
+\textbf{In distributed memory.} Boman, Bozdağ, Çatalyürek, Gebremedhin
+and Manne \cite{boman05} and Bozdağ et al.\ \cite{bozdag} colour interior
+nodes locally and boundary nodes speculatively in supersteps that bundle
+the messages: the interior and band split of section~\ref{sec:deciders}.
+In distributed memory this has been found to scale better than Jones and
+Plassmann's independent sets. Bogle, Slota, Boman, Devine and
+Rajamanickam \cite{bogle22} colour over many GPUs with one ghost layer
+and with two: the second lets a process settle more conflicts itself,
+so fewer rounds of collective communication are needed, for larger
+exchanges; up to 76.7 billion edges on 128 GPUs.
+
+\textbf{On a GPU.} Grosset, Zhu, Liu, Venkatasubramanian and Hall
+\cite{grosset11} compare colouring heuristics on GPUs. Naumov, Castonguay
+and Cohen \cite{naumov15} colour by repeated Luby sets for incomplete LU
+(NVIDIA's \fn{csrcolor}). Deveci, Boman, Devine and Rajamanickam
+\cite{deveci16} run Gebremedhin and Manne's speculative colouring on
+GPUs with Kokkos, by edges rather than nodes: more parallel work and
+fewer colours than \fn{cuSPARSE}.
+
+\textbf{Distance two.} Gebremedhin, Manne and Pothen \cite{gmp} survey
+colourings at distance two (for sparse Jacobians and Hessians): the node
+analogue of our collapses' condition.
+
+% ----------------------------------------------------------------------
+\section{Edge colourings, in the literature}
+\label{lit:sec:edge}
+
+The collapses are edges, and their conflict is a distance between edges,
+so the batches are colour classes of an \emph{edge} colouring
+(section~\ref{cb:sec:edgecol}). Vizing's theorem gives $\Delta + 1$
+colours for the proper edge colouring, and Misra and Gries
+\cite{misragries} find one in $O(|E| \cdot |V|)$ (we use it for the
+process graph, section~\ref{sec:deciders}). The \emph{strong} edge
+colouring, each colour an induced matching, is Fouquet and Jolivet's
+\cite{fouquet}; Erdős and Nešetřil \cite{erdos} conjectured that
+$\frac54 \Delta^2$ colours always suffice, and Molloy and Reed
+\cite{molloyreed} proved $(2 - \epsilon) \Delta^2$. Kaiser and Kang
+\cite{kaiserkang} study the distance-$t$ chromatic index, of which ours
+is a member: colours of the order of $\Delta^t$ suffice and are needed
+in general, and our bounds on the triangulation (30 to 38 for all
+edges) are what that order gives for $\Delta = 6$ with the geometry's
+sparsity.
+
+% ----------------------------------------------------------------------
+\section{Mesh operations in parallel}
+\label{lit:sec:mesh}
+
+\textbf{Distributed memory.} De Cougny and Shephard \cite{decougny}
+refine and coarsen tetrahedral meshes in parallel, working on the part's
+interior and moving the partition so that what was on the boundary
+becomes interior. ParMmg (Cirrottola and Froehly \cite{parmmg}) does
+the same iteratively: remesh each part with its boundary frozen,
+repartition so that the frozen band moves inside, repeat. That is a
+third way across the cut, with no colouring at all: freeze the band, let
+a repartition (a change of the key intervals,
+\fn{tree\_mpi\_repartition}) bring it inside. It costs a migration
+instead of sub-phases; with a surface carried by the flow the cut moves
+anyway, so a band collapse that waits is often done a few steps later.
+
+\textbf{Shared memory.} Rokos, Gorman, Southern and Kelly \cite{rokos}
+adapt anisotropic meshes on threads by rounds of independent sets of
+operations, with colourings of the mesh's graph, the design of
+chapter~\ref{sec:threads}. Freitag, Jones and Plassmann \cite{freitagpar}
+smooth by colours (section~\ref{lit:sec:col}).
+
+\textbf{One source, many machines.} Omega\_h (Ibanez and Shephard
+\cite{ibanez16, ibanezthesis}) states the problem as we do: the nodes of
+a graph are the candidate modifications, an edge joins two whose
+cavities overlap, and each pass makes an independent set of it; the same
+Kokkos source runs on CPUs, a Knights Landing and a K80, with MPI across
+nodes.
+
+\textbf{GPUs.} RXMesh (Mahmoud, Porumbescu and Owens \cite{mahmoud21,
+mahmoud25}) stores the mesh in patches with a ribbon of neighbours, and
+its dynamic version handles conflicts by speculation with cheap
+rollbacks, for isotropic remeshing among others. Nasre, Burtscher and
+Pingali \cite{nasre13} add and remove graph elements on the GPU and find
+conflicts after the work. Ströter, Stork and Fellner \cite{stroter23}
+collapse tetrahedral edges on the GPU with up to 59\,\% fewer rounds by
+finding larger conflict-free sets. Chen, Tan and Ong \cite{chen20}: do
+not schedule what is likely to conflict. Papageorgiou and Platis
+\cite{papageorgiou15}, Mousa and Hussein \cite{mousa21} and PaMO
+\cite{pamo25} collapse on surfaces in independent regions; Navarro et
+al.\ \cite{navarro11} flip by an exclusion step and a repair. Section
+\ref{sec:gpulit} gives each in more detail.
+
+% ----------------------------------------------------------------------
+\section{What each machine asks}
+\label{lit:sec:machines}
+
+\begin{itemize}
+  \item \emph{Shared memory} (chapters~\ref{sec:threads}
+    and~\ref{ch:threads}). Rounds are cheap (a barrier), so their number
+    matters less than the work in each. Speculation (Gebremedhin and
+    Manne, Rokos et al.) is fast, but its result depends on the timing;
+    deterministic reservations \cite{blelloch} and priorities from
+    positions keep the result one thread's.
+  \item \emph{A GPU} (chapter~\ref{sec:gpu}). A round is a few kernel
+    launches and a global test, so the number of rounds is the cost that
+    does not shrink with more threads \cite{stroter23, chen20}. Little
+    state a node (one byte in ECL-MIS), ties by a hash rather than by
+    atomics, counts and a prefix sum rather than allocation, patches for
+    locality \cite{mahmoud21}.
+  \item \emph{Many processes} (chapters~\ref{pr:sec:comm}
+    and~\ref{ch:notdone}). A round costs the latency of its messages and
+    of a reduction. Interior first \cite{bozdag}, ranks as priorities
+    \cite{adams98}, no rounds at all \cite{kanewala17}, a second ghost
+    layer \cite{bogle22}, or no conflicts across the cut \cite{parmmg};
+    of these only the ones whose result does not depend on the
+    partition fit our rounds (section~\ref{pr:sec:comm}).
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{The papers, side by side}
+\label{lit:sec:table}
+
+Machine: T theory (PRAM, LOCAL or massively parallel models), S shared
+memory, G GPU, D distributed memory. ``For us'': where it enters this
+note.
+
+{\footnotesize
+\setlength{\tabcolsep}{3pt}
+\newcolumntype{R}[1]{>{\raggedright\arraybackslash}p{#1}}
+\begin{longtable}{@{}R{0.17\linewidth} l R{0.28\linewidth}
+    R{0.21\linewidth} R{0.24\linewidth}@{}}
+  \toprule
+  work & mach. & what it does & result & for us \\
+  \midrule
+  \endfirsthead
+  \toprule
+  work & mach. & what it does & result & for us \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endfoot
+  \multicolumn{5}{@{}l}{\emph{The order, on one thread}} \\
+  Newman 1942 \cite{newman42} & T & terminating and locally confluent
+    gives one normal form & order-free result & lemma~\ref{lit:lem:newman}
+    \\
+  Lawson 1977 \cite{lawson77} & T & Delaunay by flips of non-Delaunay
+    edges & unique end, any order & an order-free case \\
+  Chazan, Miranker 1969 \cite{chazan69} & T & chaotic relaxation & one
+    limit for every order iff $\rho(|A|) < 1$ & linear smoothing \\
+  Björner, Lovász, Shor 1991 \cite{bls91} & T & chip-firing & end
+    independent of the order & the abelian case \\
+  Monderer, Shapley 1996 \cite{monderer96} & T & potential games &
+    equilibria depend on the order & valence flips \\
+  Garland, Heckbert 1997 \cite{garland97} & S & collapses by a priority
+    queue & the order fixed & our keys fix it \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{Independent sets}} \\
+  Luby 1986 \cite{luby} & T & local minima of random numbers join, they
+    and their neighbours leave & MIS in $O(\log n)$ expected rounds &
+    the rule of our rounds (prop.~\ref{cb:prop:luby-general}) \\
+  Alon, Babai, Itai 1986 \cite{abi} & T & the same with fewer random
+    bits & $O(\log n)$ & -- \\
+  Métivier et al.\ 2011 \cite{metivier} & T & a random MIS with few bits
+    sent & optimal bit complexity; a short proof & our proof of Luby's
+    bound \\
+  Blelloch, Fineman, Shun 2012 \cite{bfs12} & T & greedy MIS in one
+    random order, in parallel & $O(\log^2 n)$ rounds w.h.p. & our
+    rounds are this greedy, keys as the order \\
+  Fischer, Noever 2018 \cite{fn18} & T & the same, analysed tightly &
+    $O(\log n)$, tight & the bound to expect (sec.~\ref{cb:sec:nrounds})
+    \\
+  Linial 1992 \cite{linial} & T & lower bounds for local algorithms &
+    $\Omega(\log^* n)$ rounds & some rounds are unavoidable \\
+  Ghaffari et al.\ 2018 \cite{ghaffari18} & T & sparsified Luby, then
+    one machine & $O(\log\log\Delta)$ MPC rounds & rounds compressed
+    (prop.~\ref{pr:prop:compress}) \\
+  Blelloch et al.\ 2012 \cite{blelloch} & S & deterministic
+    reservations & the same result on any schedule & threads agree
+    (prop.~\ref{prop:det}) \\
+  Burtscher et al.\ 2018 \cite{burtscher18} & G & ECL-MIS: degree
+    priorities, hash ties, one byte a node & within 6\,\% of the
+    largest; 3.9--100$\times$ & the GPU form of our tags \\
+  Adams 1998 \cite{adams98} & D & ranks as priorities across the cut &
+    about 4 iterations in 3D & studied; depends on the partition
+    (sec.~\ref{pr:sec:adams}) \\
+  Kanewala et al.\ 2017 \cite{kanewala17} & D & asynchronous, along a
+    DAG of priorities & faster than distributed Luby & no rounds; not
+    built \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{Colourings}} \\
+  Johnson 1974 \cite{johnson74} & T & greedy colouring & approximation
+    bounds & prop.~\ref{cb:prop:miscol}(a) \\
+  Matula, Beck 1983 \cite{matulabeck} & T & smallest-last order &
+    degeneracy $+ 1$ colours & 6 colours for the moves
+    (sec.~\ref{cb:sec:movecol}) \\
+  Jones, Plassmann 1993 \cite{jones} & T & colour once all heavier
+    neighbours are coloured & $O(\log n/\log\log n)$ rounds, $\le
+    \Delta+1$ colours & our order; its first colour each round \\
+  Freitag, Jones, Plassmann 1999 \cite{freitagpar} & D & smoothing by
+    colours of points & -- & distance 1 suffices for moves \\
+  Gebremedhin, Manne 2000 \cite{gebremedhinmanne} & S & speculative
+    colouring, conflicts recoloured & few passes & not deterministic \\
+  Boman et al.\ 2005, Bozdağ et al.\ 2008 \cite{boman05, bozdag} & D &
+    interior locally, boundary in supersteps & scales better than
+    Jones--Plassmann there & the band split
+    (sec.~\ref{sec:deciders}) \\
+  Grosset et al.\ 2011 \cite{grosset11} & G & colouring heuristics
+    compared & -- & -- \\
+  Rokos et al.\ 2015 \cite{rokoscol} & S & speculative colouring for
+    many cores & fast and scalable & -- \\
+  Naumov et al.\ 2015 \cite{naumov15} & G & colours by repeated Luby
+    sets (\fn{csrcolor}) & -- & -- \\
+  Deveci et al.\ 2016 \cite{deveci16} & G & speculative, by edges, Kokkos
+    & fewer colours than \fn{cuSPARSE} & -- \\
+  Bogle et al.\ 2022 \cite{bogle22} & D,G & two ghost layers & fewer
+    collective rounds; 76.7\,G edges, 128 GPUs & a second layer
+    (chapter~\ref{pr:sec:comm}) \\
+  Gebremedhin, Manne, Pothen 2005 \cite{gmp} & T & survey of distance-2
+    colourings & -- & the node analogue of ours \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{Edge colourings}} \\
+  Misra, Gries 1992 \cite{misragries} & T & Vizing's $\Delta+1$,
+    constructively & $O(|E|\,|V|)$ & the process graph
+    (sec.~\ref{sec:deciders}) \\
+  Fouquet, Jolivet 1983 \cite{fouquet} & T & strong edge colouring
+    defined & -- & a distance-2 relative \\
+  Erdős 1988 \cite{erdos} & T & the $\frac54\Delta^2$ conjecture & -- &
+    -- \\
+  Molloy, Reed 1997 \cite{molloyreed} & T & strong chromatic index &
+    $(2-\epsilon)\Delta^2$ & -- \\
+  Kaiser, Kang 2014 \cite{kaiserkang} & T & distance-$t$ chromatic index &
+    order $\Delta^t$ & 30--38 colours for our collapses \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{Mesh operations in parallel}} \\
+  de Cougny, Shephard 1999 \cite{decougny} & D & refine and coarsen
+    interiors, move the partition & -- & a way across the cut \\
+  Cirrottola, Froehly 2019 \cite{parmmg} & D & ParMmg: frozen
+    interfaces, repartition & -- & a way across the cut \\
+  Rokos et al.\ 2013 \cite{rokos} & S & anisotropic adaptation in rounds
+    & -- & our phases (chapter~\ref{sec:threads}) \\
+  Ibanez, Shephard 2016 \cite{ibanez16} & S,G,D & Omega\_h: independent
+    sets of cavities, Kokkos & one source on CPUs and GPUs & our
+    conflict graph \\
+  Nasre et al.\ 2013 \cite{nasre13} & G & morph algorithms, conflicts
+    found after & $80\times$ over serial Triangle & speculation (c) \\
+  Mahmoud et al.\ 2021, 2025 \cite{mahmoud21, mahmoud25} & G & patches
+    and ribbons; cavity operator, speculation & isotropic remeshing on
+    the GPU & leaves with ghosts \\
+  Ströter et al.\ 2023 \cite{stroter23} & G & larger conflict-free sets a
+    round & up to 59\,\% fewer rounds & cut the rounds \\
+  Chen, Tan, Ong 2020 \cite{chen20} & G & do not schedule likely
+    conflicts & -- & -- \\
+  Papageorgiou, Platis 2015 \cite{papageorgiou15} & G & collapses in
+    independent areas & -- & our collapse rounds \\
+  Navarro et al.\ 2011 \cite{navarro11} & G & Delaunay flips: exclusion
+    and repair & -- & our flip rounds \\
+  Oh et al.\ 2025 \cite{pamo25} & G & PaMO: one collapse a region a
+    round, undo on intersection & $2\cdot10^6 \to 2000$ faces in
+    under 3\,s & -- \\
+\end{longtable}
+}
+
+% ----------------------------------------------------------------------
+\section{What the literature leaves open}
+\label{lit:sec:open}
+
+\begin{itemize}
+  \item \emph{A graph that changes after every batch.} The bounds are for
+    a fixed graph (Luby, Jones and Plassmann, the greedy MIS). Our
+    rounds recompute on the new mesh and no bound is proved for splits,
+    collapses and flips; the measured rounds grow as a small multiple of
+    $\log_2 n$ (section~\ref{cb:sec:nrounds}).
+  \item \emph{Determinism across partitions.} Rarely asked: speculation
+    depends on timing, Adams on the partition. Ours holds by keys from
+    positions, strict while no two points coincide
+    (proposition~\ref{pr:prop:strict}).
+  \item \emph{Distance two on edges.} The node version (distance-2
+    colouring \cite{gmp}) and the strong edge colouring are studied; the
+    rounds for edges at distance two on a changing triangulation we
+    measured, not found.
+  \item \emph{Surfaces carried by a flow, partitioned.} The GPU surface
+    trackers (section~\ref{sec:gpulit}) run on one device; we found none
+    that remeshes such a surface across processes with the result
+    independent of their number.
+\end{itemize}

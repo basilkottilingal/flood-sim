@@ -1,0 +1,71 @@
+% remesh.tex, 00-overview (read by remesh.tex)
+
+\chapter*{Overview}
+\addcontentsline{toc}{chapter}{Overview}
+
+The interface between water and air is a triangulated surface carried by
+the flow (\fn{manifold\_advect}, \fn{hm\_part\_advect}). The flow
+stretches some triangles and crushes others, so the mesh must be repaired
+as it moves: long edges split, short ones collapsed, poor shapes fixed by
+flips and smoothing. This note designs that repair for libhmesh's data
+model and describes what is built.
+
+\textbf{The parts.}
+\begin{enumerate}[label=\Roman*.]
+  \item \emph{Remeshing a surface} (part~\ref{part:ops}): what the mesh
+    is and what the repair must reach (chapter~\ref{sec:setting}); the
+    four operations (chapter~\ref{sec:ops}) and their mathematics, with
+    the volume kept (chapter~\ref{sec:math}); the loops on one thread
+    (chapter~\ref{sec:serial}).
+  \item \emph{Parallel work without races} (part~\ref{part:par}): many
+    operations at once. Whether the order matters on one thread
+    (confluence, contraction, local search); independent sets and
+    colourings on any graph: the general results (Luby, Jones and Plassmann, Adams) with proofs,
+    and a survey of the literature (chapter~\ref{cb:sec:lit}); rounds of independent
+    operations, decided by priorities (chapter~\ref{sec:threads}); which
+    collapses may share a batch, as independent sets and colourings, and
+    how many rounds they take (chapter~\ref{sec:batch}); then each
+    machine: shared memory
+    (chapter~\ref{ch:threads}) and a GPU (chapter~\ref{sec:gpu}). Many
+    processes are part~III's.
+  \item \emph{A partitioned mesh, as built} (part~\ref{part:mpi}): the
+    rounds as written in \fn{hmesh-remesh.c} and \fn{hmesh-mpi.c}, to the
+    line: the design (chapter~\ref{ch:mpi}), the pieces
+    (chapter~\ref{ch:blocks}), the calls (chapter~\ref{ch:partrounds}),
+    tests and scaling (chapter~\ref{ch:measured}), fewer messages under
+    MPI (chapter~\ref{pr:sec:comm}), and what is not done, with the other
+    ways across the cut (chapter~\ref{ch:notdone}).
+  \item \emph{Tests planned and decisions} (part~\ref{part:end},
+    chapter~\ref{ch:decisions}), and the references.
+\end{enumerate}
+
+\textbf{Where each machine is treated.} Shared memory:
+chapters~\ref{sec:threads} and~\ref{ch:threads}. A GPU:
+chapter~\ref{sec:gpu}, with what the literature does to be fast and the
+tail of the rounds. Many processes: chapters~\ref{ch:mpi}
+to~\ref{ch:measured} as built, chapter~\ref{pr:sec:comm} for the
+messages (interior first, settling held points locally, a ghost
+update a round late; Adams' algorithm itself is in
+section~\ref{pr:sec:adams}), and chapter~\ref{ch:notdone} for the colourings of the process and
+peer graphs.
+
+\textbf{What is built.} \emph{Implemented} (30 November 2026), one
+thread: split, collapse, flip and smoothing of chapters~\ref{sec:ops}
+and~\ref{sec:serial}, with their loops (\fn{hmesh-remesh.[ch]}:
+\fn{hm\_split}, \fn{hm\_collapse}, \fn{hm\_split\_long},
+\fn{hm\_collapse\_short}, \fn{hm\_flip}, \fn{hm\_flip\_valence},
+\fn{hm\_smooth}; tested in \fn{tests/test\_remesh.c}); D1 the midpoint
+unless a point is given; D2 $a$ keeps its id; D3 valences; also the
+projection onto a reference (\fn{hm\_ref\_new}, \fn{hm\_ref\_closest},
+\fn{hm\_project}) and the loop of algorithm~\ref{alg:loop}
+(\fn{hm\_remesh}); D4 the volume kept locally (\fn{hm\_volume\_gradient},
+\fn{hm\_collapse\_point}, and \fn{hm\_remesh} with \fn{volume}:
+section~\ref{sec:volume} and chapter~\ref{sec:math}). \emph{Implemented}
+(3 December 2026), many processes: the rounds of splits, moves
+(smoothing, projection), flips and collapses of part~\ref{part:mpi}. Not
+implemented: the rounds on threads and on a GPU, \fn{hm\_remesh} on a
+partitioned mesh. It follows the criteria fixed in \fn{hmesh.tex} ((E):
+target $L = 0.7\,h_{\min}$; split above $\tfrac43 L$, collapse below
+$\tfrac23 L$, or $\tfrac45 L$ for the tight band; remeshing in rounds
+under MPI). Section~\ref{sec:decisions} lists the decisions, taken and
+open.

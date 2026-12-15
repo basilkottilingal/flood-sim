@@ -1,0 +1,400 @@
+% remesh.tex, 09-gpu (read by remesh.tex)
+
+\chapter{A GPU}
+\label{sec:gpu}
+
+The rounds on a device, then what others have done to make split,
+collapse, flip and smooth run on a GPU, what makes them fast, the tail
+of the rounds, and where libhmesh stands. Not built.
+
+\section{The rounds on a device}
+\label{sec:gpurounds}
+
+The phases of a round are maps, prefix sums, sorts and writes to private
+ranges: what a GPU does well. The cost is in the data layout and in the
+loop of rounds.
+
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  kernel & over & does \\
+  \midrule
+  K1 & edges & length, the class of $\pi$, the hash; the candidate flag \\
+  K2 & triangles & the best candidate among its edges \\
+  K3 & candidates & wins if every triangle of its star picked it \\
+  K4 & winners & counts; a prefix sum (CUB, Thrust, or a hand scan) \\
+  K5 & winners & new points, simplices, fields into their ranges \\
+  K6 & winners & removal marks; splice records \\
+  K7 & records & radix sort by facet; one thread a facet relinks \\
+  K8 & ids & the alive bits by blocks; the counters \\
+  K9 & -- & a reduction: any candidate left? \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Details:
+\begin{itemize}
+  \item \emph{Structures of arrays}, as libhmesh stores them already
+    (\fn{vert}, \fn{twin}, \fn{facet}, \fn{use}, \fn{x[d]}); no recursion,
+    no \fn{malloc} in a kernel, buffers sized from counts.
+  \item \emph{Reaching a star} on the device: the cycle of an edge is
+    short (two halves); the cycle of a point is its valence, a few steps
+    of pointer chasing. K2 and K3 read only these.
+  \item \emph{Precision.} GeForce cards run FP64 at a 64th of FP32. The
+    geometry of K1 (lengths compared with thresholds) can be FP32 with
+    the uncertain cases (within a relative $10^{-5}$ of a threshold)
+    decided again in FP64; the positions of new points stay FP64 (they
+    are the mesh). Measured first, as \fn{CLAUDE.md} says.
+  \item \emph{The loop of rounds.} K9's answer goes to the host each
+    round (a few microseconds of latency): with rounds of a few
+    milliseconds that is fine; else several rounds are launched in a row
+    and the extra ones find no candidate and cost little.
+  \item \emph{Splicing:} (R) with the sorted splice, or a full rebuild
+    (way 3) when rounds are few: sorts are cheap on a GPU and the
+    irregular in-place splicing of (P) is not.
+  \item \emph{Determinism:} atomics only where the result does not depend
+    on their order (setting a flag); offsets from scans, orders from
+    sorts.
+  \item \emph{Memory:} the new entities at the end of each level, the old
+    ones marked; peak about the mesh plus the touched part, until the
+    compaction.
+\end{itemize}
+% ======================================================================
+\section{The literature on remeshing on GPUs}
+\label{sec:gpulit}
+
+What others have done to make split, collapse, flip and smooth run on a
+GPU, and how it bears on section~\ref{sec:gpurounds}. The literature
+chapter (chapter~\ref{cb:sec:lit}) has the theory: Luby's independent
+sets, colourings from priorities, speculative colouring, strong edge
+colourings, parallel adaptation on CPUs and clusters. This one is about
+GPUs.
+
+\subsection{The problem, and three answers}
+
+A remeshing operation reads and writes a small region, its \emph{cavity}:
+for us, the stars of $V(e)$ (section~\ref{cb:sec:rw}). On a GPU,
+thousands of threads each take one candidate, and three things make that
+harder than smoothing or assembly:
+\begin{itemize}[nosep]
+  \item \emph{Conflicts.} Two operations whose cavities overlap cannot run
+    at once (section~\ref{cb:sec:race}).
+  \item \emph{The graph changes.} Every operation changes the mesh, so a
+    schedule made once goes stale (section~\ref{cb:sec:stale}).
+  \item \emph{Memory changes size.} Elements appear and disappear, and a
+    kernel cannot call \fn{malloc} cheaply.
+\end{itemize}
+The literature has three answers to conflicts, often mixed:
+\begin{enumerate}[label=(\alph*), nosep]
+  \item \emph{An independent set first}: choose operations whose cavities
+    are disjoint, run them, repeat in rounds. Ours (the tags,
+    algorithm~\ref{cb:alg:tags}), Omega\_h \cite{ibanez16}, Papageorgiou
+    and Platis \cite{papageorgiou15}, Ströter et al.\ \cite{stroter23},
+    PaMO \cite{pamo25}, the flips of Navarro et al.\ \cite{navarro11}.
+  \item \emph{A colouring first}: colour the conflict graph once, then run
+    one colour at a time. Natural on a static mesh (assembly, smoothing:
+    \cite{komatitsch09, cecka11, freitagpar}); for remeshing it goes
+    stale after the first colour.
+  \item \emph{Speculation}: run everything, detect the conflicts after,
+    undo or redo the losers. Morph algorithms \cite{nasre13}, the
+    dynamic RXMesh \cite{mahmoud25}, and PaMO's undo of collapses that
+    make the surface intersect itself \cite{pamo25}.
+\end{enumerate}
+
+\subsection{The conflict graph and the cavity}
+
+\emph{Omega\_h.} Ibanez and Shephard \cite{ibanez16, ibanezthesis} state
+the problem as ours is stated: the nodes of a graph are the candidate
+modifications, an edge joins two whose cavities overlap, and each pass
+makes an independent set of it. Their library, written with Kokkos, runs
+the same source on multicore CPUs, on an Intel Knights Landing and on an
+NVIDIA K80, with no architecture-specific algorithm; the modifications are
+scheduled by quality, and the refinement marks the edges longer than
+$\tfrac32$ of the desired length. This is our section~\ref{cb:sec:min}
+and proposition~\ref{cb:prop:luby}, on tetrahedra and with MPI across
+nodes.
+
+\emph{RXMesh.} Mahmoud, Porumbescu and Owens first built a static GPU
+mesh structure \cite{mahmoud21}: the mesh cut into small patches, each
+stored compactly with a \emph{ribbon} of the elements around it, so that
+one thread block works on one patch in shared memory without talking to
+the others. The dynamic version \cite{mahmoud25} adds the \emph{cavity
+operator}: any update removes a set of elements and fills the hole. It
+handles conflicts by speculation, keeping rollbacks cheap,
+and applies it to isotropic remeshing (split, collapse, flip, smooth: our
+loop), surface tracking, decimation and Delaunay flips. Its patches and
+ribbons are close to our leaves and their ghosts (\fn{hmesh.tex}, the
+partitioned mesh in the tree): a region worked on alone, with a margin
+read from its neighbours.
+
+\emph{Morph algorithms.} Nasre, Burtscher and Pingali \cite{nasre13}
+study GPU algorithms that add and remove nodes and edges of a graph,
+Delaunay refinement among them, with ways to add and delete subgraphs
+concurrently and to detect conflicts; the operations that lose a
+conflict are tried again in a later iteration. On a mesh of 10 million triangles their
+refinement was 80 times faster than Triangle run serially and 2.3 times
+faster than 48 CPU threads. That is (c): the conflicts found after the
+work, not before it.
+
+\subsection{Independent sets in rounds}
+
+\emph{Maximal independent sets on GPUs.} ECL-MIS \cite{burtscher18}
+builds on Luby's rule with priorities from the degrees (a node of small
+degree first, ties by a deterministic hash) and a node's status and
+priority packed in one byte; its sets are within 6\,\% of the largest,
+and it was 3.9 to 100 times faster than other GPU codes. NVIDIA's
+\fn{csrcolor} colours by repeated Luby sets \cite{naumov15}. These are
+the GPU forms of what proposition~\ref{cb:prop:luby-general} analyses.
+
+\emph{How many rounds.} The rounds are the cost that does not shrink with
+more threads: each is a few kernels and a global test. Ströter, Stork and
+Fellner \cite{stroter23} collapse edges of tetrahedral meshes on the GPU
+and find a compact set of conflict-free sub-meshes each round, with up to
+59\,\% fewer rounds than earlier massively parallel conflict detection.
+Their mesh optimisation by flips \cite{stroter22} is up to 318 times
+faster in parallel. Chen, Tan and Ong \cite{chen20} give rules for GPU
+mesh refinement that are about the same cost: waste is work a thread does
+that a conflict throws away, so when there is much work, do not schedule
+what is likely to conflict. Our rounds (tens a call, section~\ref{sec:mpi})
+are the same question; Luby's bound (proposition~\ref{cb:prop:luby-general})
+holds for random keys, and our length classes trade some rounds for the
+serial order (D7).
+
+\emph{Collapses on surfaces.} Papageorgiou and Platis \cite{papageorgiou15}
+collapse edges of a triangular surface on the GPU by quadric error: each
+round picks independent areas, each simplified by one collapse, and
+repeats. Mousa and Hussein \cite{mousa21} adapt the half-edge structure to
+CUDA's memory limits and collapse in disjoint regions with a lock-free
+priority queue. PaMO \cite{pamo25} remeshes, simplifies and projects on
+the GPU, with one collapse a region a round and the self-intersecting ones
+undone; a mesh of 2 million faces goes to 2000 in under 3\,s on an RTX
+4090. Gautron, Kubisch and Lorach \cite{gautron23} collapse without locks
+for interactive decimation. Shontz and Nistor \cite{shontz12} share the
+mesh between CPU and GPU; moving data between the two is what such hybrid
+schemes pay.
+
+\emph{Flips.} Navarro et al.\ \cite{navarro11} flip toward Delaunay on the
+GPU in phases: one thread an edge tests the angles, an exclusion step
+keeps only the flips that do not touch each other, the flips are made, a
+repair phase fixes the neighbour references; repeat. That is our flip
+round (tags on the four points) with an explicit repair, our splice.
+gDel3D \cite{gdel3d} inserts points and flips in parallel on the GPU to a
+nearly Delaunay mesh, then repairs the rest on the CPU (star splaying).
+
+\subsection{Colourings, and orders by colour}
+
+On a mesh that does not change, a colouring is made once and reused:
+each colour's elements touch no common data, so a kernel a colour needs
+no atomics. GPU finite elements use it for assembly
+\cite{komatitsch09, cecka11} (or atomics instead); Freitag, Jones and
+Plassmann \cite{freitagpar} smooth one colour of points at a time. On
+GPUs, Grosset et al.\ \cite{grosset11} compare colouring heuristics,
+Naumov et al.\ \cite{naumov15} colour for incomplete LU, and Deveci et al.\
+\cite{deveci16} make Gebremedhin and Manne's speculative colouring run
+on GPUs with Kokkos, by edges rather than vertices, which gives more
+parallel work and fewer colours than \fn{cuSPARSE}.
+
+For remeshing, an order by colour is attractive (the distance-$t$ edge
+colouring of section~\ref{cb:sec:edgecol}: about 30 to 38 colours for our
+collapses), but section~\ref{cb:sec:stale} shows it goes stale after the
+first colour, as the collapses change the graph. So a colouring is worth
+it only for what keeps the graph: smoothing and projection (one colour of
+points at a time is enough, distance 1), and the read-only phases. For
+the changing operations every method above recomputes an independent set
+each round, as we do.
+
+\subsection{Explicit surfaces carried by a flow}
+
+Closest to our use. Müller \cite{muller09} tracks a liquid's surface as a
+triangle mesh carried by the flow and repairs it where it intersects
+itself, from the crossings of the mesh with a regular grid: simple and,
+in his words, easy to parallelise. Chentanez, Müller, Macklin and Kim
+\cite{chentanez15} made the first surface tracker that runs wholly on the
+GPU, more than ten times faster than their CPU version, with parallel
+hole filling and mesh improvement, and a manifold mesh without boundary
+guaranteed. The dynamic RXMesh \cite{mahmoud25} includes surface tracking
+among its applications. El Topo \cite{brochu} is the robust CPU reference.
+Rokos, Gorman and Kelly \cite{rokosgpu} moved anisotropic mesh adaptivity
+to CUDA early (2011), before their thread-parallel CPU work
+\cite{rokos}; D'Amato and Vénere \cite{damato13} improve large meshes on
+CPUs and GPUs through OpenCL.
+
+\subsection{What they do to be fast}
+
+\begin{itemize}[nosep]
+  \item \emph{Locality.} Patches small enough for shared memory, with a
+    margin (RXMesh \cite{mahmoud21, mahmoud25}); graphs in CSR
+    \cite{nasre13}; for us, the tree's leaves in Morton order and the
+    points sorted by leaf.
+  \item \emph{No allocation in kernels.} Counts first, a prefix sum, then
+    the writes into reserved ranges; or pools sized ahead with the free
+    elements reused (Omega\_h's arrays, the dynamic RXMesh's patches).
+    Ours: kernels K4 and K5 of chapter~\ref{sec:gpu}, and the free-id
+    stacks.
+  \item \emph{Little state, few atomics.} ECL-MIS packs a node's state in a
+    byte \cite{burtscher18}; priorities break ties by a hash, not by an
+    atomic race, so the result does not depend on timing (ours: keys from
+    positions).
+  \item \emph{Not scheduling likely conflicts} \cite{chen20}, and fewer
+    rounds from larger conflict-free sets each round \cite{stroter23}.
+  \item \emph{Hybrid repair.} Let the GPU do the bulk and the CPU the rare
+    hard cases \cite{gdel3d, shontz12}; with transfers to pay for.
+  \item \emph{Portability.} Kokkos (Omega\_h, Deveci et al.), or OpenMP
+    target offload as libb-amr does now (\fn{CLAUDE.md}).
+\end{itemize}
+
+\subsection{The tail of the rounds}
+\label{sec:gputail}
+
+How much work is left in each round decides how a GPU runs the rounds.
+On the point graph of the steady mesh of 161\,594 points (after the
+preparation; every point a candidate, the library's point keys), the
+candidates, the winners, and Luby's MIS for comparison:
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{our rounds (Jones and Plassmann)} &
+    \multicolumn{2}{c}{Luby's MIS} \\
+  \cmidrule(lr){2-4} \cmidrule(l){5-6}
+  round & candidates & winners & winners / candidates & selected &
+    removed / left \\
+  \midrule
+  1     & 161\,594 & 23\,125 & 14\,\% & 23\,221 & 80\,\% \\
+  2     & 138\,469 & 21\,412 & 15\,\% & 11\,494 & 88\,\% \\
+  3     & 117\,057 & 20\,541 & 18\,\% & 2\,696  & 96\,\% \\
+  4     & 96\,516  & 19\,932 & 21\,\% & 131     & 99\,\% \\
+  5     & 76\,584  & 19\,382 & 25\,\% & 2       & 100\,\% \\
+  6     & 57\,202  & 17\,812 & 31\,\% & & \\
+  7     & 39\,390  & 14\,950 & 38\,\% & & \\
+  8     & 24\,440  & 10\,945 & 45\,\% & & \\
+  9     & 13\,495  & 6\,956  & 52\,\% & & \\
+  10    & 6\,539   & 3\,710  & 57\,\% & & \\
+  11--17 & 2\,829 to 1 & 1\,768 to 1 & 63 to 100\,\% & & \\
+  \midrule
+  all   & 735\,652 & 161\,594 & & 37\,544 & \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{Luby's sets shrink at once}: a selected point removes its
+    neighbours, a constant share of what is left goes each round (80 to
+    99\,\%), and the call ends in 5 rounds with one independent set of
+    23\,\% of the points. That is one batch, not a schedule of every
+    point.
+  \item \emph{Ours are nearly equal, then a tail.} Only the winners leave,
+    the losers wait. With random keys a point wins the first round if it
+    is the least of itself and its $d$ neighbours, with probability $1
+    / (d + 1)$: about 1/7, the 14.3\,\% measured. The first seven rounds
+    move 9 to 14\,\% of the points each; rounds 10 to 17 move 4\,\%
+    together. Few candidates are left, and most of them win, but they
+    are the ends of the longest falling paths, which set the count of
+    rounds (proposition~\ref{cb:prop:rounds}).
+  \item \emph{The threads a round} are the candidates, not the winners:
+    every candidate compares its key with its neighbours'. They fall to
+    half by round 5, to 15\,\% by round 8, under 2\,\% after round 10;
+    $735\,652$ tests in all, 4.6 a point.
+\end{itemize}
+
+\textbf{On a GPU.} A device keeps tens of thousands of threads resident
+(a laptop RTX A3000: 32 SMs of at most 1\,536 threads, about 49
+thousand). Rounds 1 to 6 fill it; round 8 half; rounds 10 to 17 a few
+per cent, and each still costs a launch, a reduction and its trip to
+the host (K9 of chapter~\ref{sec:gpu}), a few microseconds, for almost
+no work. Partitioned, each such round also costs its exchanges
+(chapter~\ref{pr:sec:comm}). What has been done:
+
+\begin{itemize}
+  \item \emph{All points every round}, the finished ones returning at
+    once: $17 n$ threads here, most of them idle after a few rounds.
+  \item \emph{A worklist}: the candidates left, compacted each round by
+    atomic counters or prefix sums. Deveci, Boman, Devine and
+    Rajamanickam keep such a list in their colourings ``to reduce the
+    amount of work done in later rounds'' and compare the two ways of
+    keeping it \cite{deveci16}: here $4.6 n$ threads, and one compaction
+    a round.
+  \item \emph{The tail on the CPU.} Grosset, Zhu, Liu, Venkatasubramanian
+    and Hall colour on the GPU in passes ``until the number of conflicts
+    become very small and can be quickly solved sequentially on the
+    CPU'', and note that dropping to the CPU for the conflicts ``is
+    common in many approaches'' \cite{grosset11}; Gebremedhin and Manne
+    resolve the conflicts sequentially \cite{gebremedhinmanne}, and the
+    hybrid repairs of meshing (the GPU the bulk, the CPU the rare hard
+    cases \cite{gdel3d, shontz12}) are of the same kind.
+  \item \emph{Stop early.} Naumov, Castonguay and Cohen (cuSPARSE's
+    \fn{csrcolor}) colour only a fraction of the nodes: 90\,\% needs 1.5
+    to 3 times fewer colours and 1.2 to 2.4 times less time than all of
+    them; the rest get a distinct colour each (processed one after
+    another) or one colour together (where the dependencies may be
+    ignored) \cite{naumov15}.
+  \item \emph{No rounds.} ECL-MIS (Burtscher, Devale, Azimi, Jaiganesh,
+    Powers) runs asynchronously with persistent threads that retry their
+    points until each is decided: one launch of each kernel, no
+    synchronisation, ``no termination information to be sent back to
+    the CPU'', and still deterministic \cite{burtscher18}.
+  \item \emph{A colouring kept} (section~\ref{cb:sec:movecol}): each batch
+    launches its colour's points only, 7 or 8 batches of about $n / 7$,
+    $n$ threads in all, no loser tested again.
+\end{itemize}
+
+\textbf{For libhmesh.}
+\begin{itemize}[nosep]
+  \item \emph{The moves} (smoothing, projection): any of these keeps the
+    mesh bit for bit, provided the order of the keys is kept: the
+    outcome does not depend on the schedule
+    (proposition~\ref{pr:prop:greedy}). The CPU may finish the tail by a
+    sweep of the points left in increasing keys, which is exactly what
+    the rounds would do; it needs the tail's points and their neighbours
+    on the host (a few thousand here) and their new positions back.
+    Stopping early as \fn{csrcolor} does, with every point left in a
+    batch of its own, is the same sweep. A kept colouring avoids the
+    tail altogether.
+  \item \emph{Splits, collapses, flips}: the graph changes in every
+    round, so a worklist (compacted each round) is the practical way; the
+    CPU may finish the tail by the same rule of keys in rounds (not by
+    another order, which would change the mesh), at the price of moving
+    the changed part of the mesh between the device and the host.
+  \item \emph{When to switch}: when the candidates no longer fill the
+    device, here about round 8 (24 thousand of 162 thousand); on a
+    larger mesh more rounds fill it, but the tail, of $\log n$ rounds,
+    stays.
+\end{itemize}
+
+\textbf{Not measured}: the times on a GPU, the cost of moving the tail
+to the host and back.
+
+\subsection{Where libhmesh stands}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  question & the literature & libhmesh \\
+  \midrule
+  conflicts & sets (a), colours (b), speculation (c) & sets: tags, (a) \\
+  conflict graph & cavities overlap \cite{ibanez16, mahmoud25} &
+    $d (e, e') \le 2$, regions $V (e)$ \\
+  priority & random, degree, quality & length class, then a hash \\
+  determinism & rarely asked & bit for bit on any npe \\
+  rounds & a concern \cite{stroter23, chen20} & tens a call (measured) \\
+  locality & patches with ribbons \cite{mahmoud21} & leaves with ghosts \\
+  memory & pools, prefix sums & free-id stacks, prefix sums \\
+  surfaces in a flow & \cite{muller09, chentanez15, mahmoud25} & the aim \\
+  \bottomrule
+\end{tabular}
+\end{center}
+What we take from it, for when the rounds go to the device:
+\begin{itemize}[nosep]
+  \item the tags of algorithm~\ref{cb:alg:tags} are already the GPU form
+    (a pass over candidates, a min over points, a check), an independent
+    set chosen each round as in Omega\_h;
+  \item a leaf, with its ghost layer, can be the unit of a thread block,
+    as a patch with its ribbon is in RXMesh;
+  \item the rounds, not the operations, are what to cut: larger sets a
+    round \cite{stroter23}, or fewer, longer kernels;
+  \item a colouring helps smoothing and projection only;
+  \item speculation would lose our bit-for-bit result across process
+    counts unless the winners are still chosen by keys.
+\end{itemize}

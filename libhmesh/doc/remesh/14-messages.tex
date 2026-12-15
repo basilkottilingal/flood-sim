@@ -1,0 +1,393 @@
+% remesh.tex, 14-messages (read by remesh.tex)
+
+\chapter{Fewer messages: the rounds under MPI}
+\label{pr:sec:comm}
+
+A round of the partitioned calls costs two exchanges with the peers (the
+candidates, then the changes: section~\ref{pr:sec:messages}) and one
+\fn{MPI\_Allreduce} to learn whether any process has a candidate left. A
+pass of smoothing or of projection takes 14 to 22 rounds
+(section~\ref{cb:sec:nrounds}), and the number grows with the mesh. On
+many processes each round costs at least the latency of its messages
+and of a reduction over all of them, whatever the work. This chapter
+collects what has been done to need fewer messages for an independent
+set or a colouring on a partitioned graph, states what of it holds for
+our rounds, with proofs, and measures it on our meshes.
+
+One constraint shapes the choice: our rounds give the same mesh on any
+number of processes (section~\ref{pr:sec:why}), because every decision
+is made by keys computed from positions. A method whose outcome depends
+on the partition is out, however few messages it needs.
+
+\section{What has been done}
+
+\begin{itemize}
+  \item \emph{Interior first, boundary later.} A point all of whose
+    neighbours a process owns is \emph{interior}; the others are
+    \emph{boundary}. Interior points can be decided with no message.
+    Bozdağ, Gebremedhin, Manne, Boman and Çatalyürek build distributed
+    greedy colouring on this split, the boundary coloured in supersteps
+    that bundle the messages, and report speedups gained in part by
+    communicating less often \cite{boman05, bozdag}.
+  \item \emph{The processor's rank as the priority.} Adams
+    \cite{adams98} (multigrid coarsening on finite-element meshes) lets a
+    process select a point only if no neighbour lies on a process of
+    higher rank; points of its own it selects in any order, with no
+    message. The number of outer iterations is at most the longest
+    \emph{weaving monotonic path}, a chain of cut edges along which the
+    rank rises (his lemma 3.2), and on a good partition of a large mesh
+    that is about the number of parts that meet at a point: some four
+    iterations in 3D, whatever the size. The synchronous version is
+    deterministic for a given partition; the asynchronous one is not.
+  \item \emph{Asynchronous, along the priorities.} Kanewala, Zalewski
+    and Lumsdaine \cite{kanewala17} orient each edge from the higher
+    priority to the lower (a directed acyclic graph) and let a vertex
+    decide as soon as those above it have: no synchronous rounds, and
+    messages only along cut edges. They report it faster than
+    distributed versions of Luby's algorithm.
+  \item \emph{Two ghost layers.} Bogle, Slota, Boman, Devine and
+    Rajamanickam \cite{bogle22} colour graphs over many GPUs with one
+    ghost layer and with two (D1 and D1-2GL): the second layer lets a
+    process settle more conflicts itself, so fewer rounds of collective
+    communication are needed, for larger exchanges; their colourings use
+    at most about 10\,\% more colours than Zoltan's in all but one case,
+    up to 76.7 billion edges on 128 GPUs.
+  \item \emph{Speculate, then repair.} Colour tentatively, find the
+    conflicts on the boundary, colour them again
+    \cite{gebremedhinmanne, bozdag}: in distributed memory this has been
+    found to scale better than Jones and Plassmann's independent sets.
+  \item \emph{Few rounds, in theory.} In the massively parallel model
+    (machines of $\tilde O (n)$ bits), Ghaffari, Gouleakis, Konrad,
+    Mitrović and Rubinfeld \cite{ghaffari18} find an MIS in $O (\log \log
+    \Delta)$ rounds: a sparsified rule for $O (\log \log \Delta)$
+    rounds, after which the degree is polylogarithmic and one machine
+    finishes. The device behind such bounds is to gather a vertex's
+    neighbourhood of radius $t$ and simulate $t$ rounds at once.
+  \item \emph{No conflicts across processes at all.} Freeze the
+    partition's interfaces, remesh the interiors, then repartition so
+    that the interfaces move (ParMmg \cite{parmmg}): no independent set
+    spans two processes, at the price of a migration each time.
+\end{itemize}
+
+\section{What holds for our rounds}
+
+Let $G$ be a fixed graph (for the moves, the point graph:
+lemma~\ref{cb:lem:moveconf}), $<$ the order of the keys (distinct), and
+write $u \prec v$ when $u \sim v$ and $u < v$: $u$ is a \emph{smaller
+neighbour} of $v$.
+
+By proposition~\ref{pr:prop:greedy} (section~\ref{lit:sec:jp}),
+\fn{part\_moves}, whose winners in a round are the points below all
+their candidate neighbours, makes the moves of the sequential sweep in
+key order, on any number of processes; and any other schedule with the
+same order constraint makes them too. That is the freedom the methods
+above use, and the constraint ours must keep.
+
+\begin{proposition}[settling the held points locally]
+  \label{pr:prop:local}
+  Let process $p$ own $V_p$ and hold $H_p^g$, the points within $g$
+  edges of $V_p$, with their data and adjacency inside $H_p^g$. Define,
+  along $<$, for $v \in H_p^g$,
+  \[
+    \varphi_p (v) = \max_{u \prec v} \begin{cases} \varphi_p (u) & u \in
+    H_p^g \\ \varphi (u) + 1 & \text{otherwise} \end{cases}, \qquad
+    \varphi (v) = \varphi_{\mathrm{own} (v)} (v),
+  \]
+  except that for a ghost $v \notin V_p$, $\varphi_p (v) = \varphi (v) + 1$
+  when it has a smaller neighbour outside $H_p^g$ or when that is less.
+  In phase $\varphi$ every process decides, by itself, every held point
+  with $\varphi_p (v) = \varphi$, then sends the decisions of its owned
+  points to their holders. Then:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item the decisions are those of proposition~\ref{pr:prop:greedy};
+    \item the exchanges are $E_g = \max_v \varphi (v)$;
+    \item $E_0 = C$, the most cut edges on a path of falling keys;
+      $E_{g + 1} \le E_g \le C \le R - 1$, $R$ the rounds of
+      proposition~\ref{cb:prop:rounds}.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) By induction along $<$, $p$ knows at phase $\varphi_p (v)$ every
+  input of $v$: a smaller neighbour it holds it has decided itself by
+  then, one it does not hold arrives after the exchange that follows
+  phase $\varphi (u)$; a ghost whose smaller neighbours are not all held
+  is not decided by $p$ but received. Proposition~\ref{pr:prop:greedy}
+  then gives the same decisions. (b) By the definition of the phases.
+  (c) With $g = 0$ a process holds only its own points, and $\varphi$
+  adds one for each cut edge along a falling path. Holding more only
+  turns some $\varphi (u) + 1$ into a $\varphi_p (u)$ that is no larger.
+  A path of $R$ points has $R - 1$ edges.
+\end{proof}
+
+\begin{proposition}[$g$ rounds for one exchange]
+  \label{pr:prop:compress}
+  For any rule in which a point's state after a round is a function of
+  its own and its neighbours' states before it (the rounds by keys, or
+  Luby's with its draws), the state of $v$ after $t$ rounds depends only
+  on the states within $t$ edges of $v$. A process holding $H_p^g$ can
+  therefore make $g$ rounds for its own points from one exchange of the
+  held states: $\lceil R / g \rceil$ exchanges instead of $R$.
+\end{proposition}
+\begin{proof}
+  By induction on $t$: after one round $v$ depends on its closed
+  neighbourhood; after $t$, on the closed neighbourhoods of the points
+  within $t - 1$. After an exchange $p$ has every state in $H_p^g$; the
+  states it computes are exact on the points within $g - s$ of $V_p$ after
+  $s$ rounds, so on $V_p$ after $g$.
+\end{proof}
+
+Proposition~\ref{pr:prop:local} counts more finely, because it follows
+the actual chains of keys instead of the worst radius.
+
+\begin{proposition}[without rounds]
+  \label{pr:prop:async}
+  Let every process decide a point as soon as it knows the decisions of
+  all its smaller neighbours, and send each decision of an owned point to
+  its holders as soon as it is made, with no barrier. The decisions are
+  those of proposition~\ref{pr:prop:greedy}, whatever the order in which
+  the messages arrive; the longest wait is a chain of at most $E_g$
+  messages, one per exchange of proposition~\ref{pr:prop:local}; and
+  the end needs one detection that no process has a point left, not a
+  reduction a round.
+\end{proposition}
+\begin{proof}
+  The order constraint of proposition~\ref{pr:prop:greedy} holds by
+  construction, and a decision never changes once made, so the arrival
+  order does not matter. A decision waits on a message only where the
+  phases of proposition~\ref{pr:prop:local} add one.
+\end{proof}
+
+Speculation and frozen interfaces stay outside: a tentative decision
+that a process makes before its neighbours' depends on who was first,
+so the repaired result depends on the partition and on timing, unless
+the repair is the rule of keys itself (and then it is
+proposition~\ref{pr:prop:greedy} with wasted work); a frozen interface
+makes the mesh depend on the sequence of partitions.
+
+\section{Adams' algorithm and our rounds}
+\label{pr:sec:adamsours}
+
+Adams' algorithm, its proofs and its flaw as printed are in
+section~\ref{pr:sec:adams}. How it compares with our rounds:
+
+\begin{remark}[ranks or keys]
+  With one point a process and $\pi$ the order of the keys, (R2) reads
+  ``select $v$ when every neighbour of a larger key is deleted'': the
+  greedy rule in decreasing keys, Jones and Plassmann's: our rounds, the
+  larger key winning; proposition~\ref{pr:prop:adamsiter} becomes
+  proposition~\ref{cb:prop:rounds} ($W$ the longest rising path, $R$).
+  Adams gains iterations by coarse priorities: $P$ values instead of $n$,
+  the points of one process settled in one sweep in any order; the same
+  coarseness makes the outcome depend on the partition.
+  Proposition~\ref{pr:prop:local} keeps the keys and settles locally what
+  a process holds, with the outcome of the keys: $E_2$ is no larger than
+  $W$ in the table below.
+\end{remark}
+
+\section{Measured}
+
+On the meshes of the steady case (after the preparation, one process),
+the points were split into $P$ parts of equal count along the Morton
+curve (the real partition cuts leaves by weight along the same curve),
+and for the moves (every point a candidate, the point keys of the
+library's kind) we counted: $R$, the rounds by keys (the longest falling
+path); $C$, the most cut edges on a falling path; $E_1$ and $E_2$, the
+exchanges of proposition~\ref{pr:prop:local} with one and two ghost
+layers; $W$, Adams' longest weaving monotonic path, which bounds his
+iterations; and the share of boundary points.
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r r r r r@{}}
+  \toprule
+  points & $P$ & a part & boundary & $R$ & $C$ & $E_1$ & $E_2$ & $W$ \\
+  \midrule
+  21\,305     & 2    & 10\,652  & 2.6\,\%  & 14 & 5 & 4 & 2 & 2 \\
+              & 16   & 1\,331   & 12\,\%   & 14 & 6 & 5 & 3 & 4 \\
+              & 128  & 166      & 44\,\%   & 14 & 7 & 6 & 3 & 5 \\
+              & 1024 & 20       & 88\,\%   & 14 & 9 & 8 & 4 & 8 \\
+  \midrule
+  161\,876    & 2    & 80\,938  & 0.9\,\%  & 17 & 6 & 4 & 2 & 2 \\
+              & 16   & 10\,117  & 4.6\,\%  & 17 & 7 & 5 & 2 & 4 \\
+              & 128  & 1\,264   & 18\,\%   & 17 & 8 & 6 & 2 & 4 \\
+              & 1024 & 158      & 45\,\%   & 17 & 8 & 6 & 3 & 5 \\
+  \midrule
+  1\,388\,310 & 2    & 694\,155 & 0.3\,\%  & 18 & 6 & 4 & 2 & 2 \\
+              & 16   & 86\,769  & 1.6\,\%  & 18 & 7 & 5 & 2 & 4 \\
+              & 128  & 10\,846  & 6.6\,\%  & 18 & 8 & 5 & 2 & 4 \\
+              & 1024 & 1\,355   & 18\,\%   & 18 & 8 & 6 & 3 & 5 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{Settling the interiors alone halves the exchanges.} $C$ is
+    5 to 9 against $R$ = 14 to 18: a falling path crosses a cut several
+    times, even between two parts, because it zigzags along the
+    boundary.
+  \item \emph{One ghost layer helps little} ($E_1$ = 4 to 8): the ghosts
+    of the outer ring have smaller neighbours a process does not hold,
+    and must be received.
+  \item \emph{Two ghost layers make it constant}: $E_2$ = 2 or 3 at every
+    size from 21 thousand to 1.4 million points and at every count of
+    parts from 2 to 1024 (4 only with parts of 20 points), against $R$
+    growing with the mesh; and with the outcome of the keys, the same on
+    any number of processes. Proposition~\ref{pr:prop:compress} alone
+    would give $\lceil R / 2 \rceil$ = 7 to 9.
+  \item \emph{Adams' iterations are as few} ($W$ = 2 to 5, 8 with tiny
+    parts), but the outcome depends on the partition
+    (proposition~\ref{pr:prop:adams}).
+\end{itemize}
+
+\textbf{For libhmesh.} For the moves, proposition~\ref{pr:prop:local}
+with two ghost rings would replace a pass's $R$ rounds (two exchanges and
+a reduction each) by two or three exchanges and one detection of the end,
+the outcome unchanged, at the price of deciding the two rings twice (on
+the owner and on the holders) and of holding them: a process holds its
+owned points' stars whole (proposition ``stars'' of \fn{hmesh.tex}), one
+ring; whether the held set always reaches a second ring has not been
+checked. The colouring's repair of section~\ref{cb:sec:movecol} follows
+the same rule of keys and gains the same. For splits, collapses and flips
+the graph changes in every round, and proposition~\ref{pr:prop:greedy}
+needs it fixed: whether a process may settle a sequence of operations
+locally with the outcome of the rounds is open.
+
+\textbf{Not measured}: the real partition (leaves by weight), the times,
+the bytes (the second ring), and the edge operations.
+
+\section{The moves with the ghost update a round late}
+\label{pr:sec:lag}
+
+In \fn{part\_moves} (section~\ref{pr:sec:moves}) every round ends with
+the new positions (B, tag 740) received before the next round starts,
+and with a reduction: each round waits for the slowest peer and for all
+the processes. Here the update of round $r$ is sent at the end of round
+$r$ and only waited for (\fn{MPI\_Waitall}) at the end of round $r + L$,
+so that round $r + 1$, \dots, $r + L$ run while it travels; $L = 1$ is
+the case of interest. This holds for smoothing and projection only: their
+point graph does not change in a pass, so their outcome does not depend
+on the schedule (proposition~\ref{pr:prop:greedy}). For splits,
+collapses and flips the graph changes in every round, and a candidate
+that waits longer because its competitor is remote changes the mesh.
+
+\textbf{The rule.} Every owned point to move (\fn{go}, the points not
+kept) is a candidate from the start; the others count as moved in round
+0. In round $r$ an owned point $v$ not yet moved moves if every neighbour
+of a smaller key is \emph{known} to have moved: a local one in an
+earlier round, a remote one by a record received and completed. Its
+record (global id, moved or not, the new position) goes to the owners of
+$v$'s neighbours (with today's receivers, for the refresh at the end).
+The record of a point that did not move (its move refused, or $v$ kept)
+is sent too: every ghost next to an owned point gets exactly one record a
+pass.
+
+\begin{proposition}[the moves with a lag of $L$ rounds]
+  \label{pr:prop:lag}
+  Let the records of round $r$ be completed at the end of round $r + L$,
+  $L \ge 0$, and the point graph $G$ fixed during the pass. Then:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item the moves, and every position at the end of the pass, are those
+      of the rounds of today, on any number of processes;
+    \item $v$ moves in round
+      \[
+        \rho (v) = \max \Bigl( 1,\ \max_{u \prec v} \bigl( \rho (u) + 1 + L
+        \, [\pi (u) \ne \pi (v)] \bigr) \Bigr),
+      \]
+      $u \prec v$ a smaller neighbour, $\pi$ the owner; the pass takes
+      $R_L = \max_v \rho (v)$ rounds, $R_0 = R$, and $R \le R_L \le R + L
+      C$, $C$ the most cut edges on a falling path
+      (proposition~\ref{pr:prop:local});
+    \item a process has finished when its own points have moved and it
+      has the record of every ghost next to them: no reduction is needed,
+      in any round.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) A point moves after every smaller neighbour has moved, reading
+  their new positions (in its own memory, or from their records) and the
+  old ones of its larger neighbours, which wait for it in turn. That is
+  the order constraint of proposition~\ref{pr:prop:greedy}, so the moves
+  are those of the sweep in increasing keys, which today's rounds also
+  make. (b) By induction along $\prec$: a local $u$ is known in round
+  $\rho (u) + 1$; the record of a remote one, sent at the end of round
+  $\rho (u)$, is completed at the end of round $\rho (u) + L$ and used in
+  round $\rho (u) + L + 1$. With $L = 0$ the recursion is that of the
+  longest falling path, $R$; each cut edge on a path adds $L$ at most, a
+  path has at most $C$ of them. (c) Each owner sends one record for each
+  ghost to each process owning one of the ghost's neighbours; that
+  process holds the ghost and its neighbours (one ring), so it knows how
+  many records to expect, and once they are all in, no later message can
+  concern its own points.
+\end{proof}
+
+So each round has no blocking wait for the latest messages, only for
+those sent $L$ rounds earlier, and no reduction at all; the price is
+the rounds that $C$ adds along the cut.
+
+\textbf{Measured} (the meshes of the steady case after the preparation,
+one process; the points in $P$ parts of equal count along the Morton
+curve; the library's point keys; $R_L$ from the recursion of (b); the
+preparation without the 25 flip sweeps of chapter~\ref{pr:sec:comm}, so
+the meshes differ a little from those of its table):
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r r@{}}
+  \toprule
+  points & $P$ & $R_0 = R$ (today) & $R_1$ & $R_2$ & $R_3$ \\
+  \midrule
+  21\,107     & 2    & 16 & 18 & 23 & 28 \\
+              & 16   & 16 & 18 & 23 & 28 \\
+              & 128  & 16 & 20 & 28 & 36 \\
+              & 1024 & 16 & 29 & 42 & 55 \\
+  \midrule
+  161\,594    & 2    & 17 & 17 & 21 & 27 \\
+              & 16   & 17 & 19 & 24 & 31 \\
+              & 128  & 17 & 21 & 30 & 39 \\
+              & 1024 & 17 & 22 & 30 & 39 \\
+  \midrule
+  1\,374\,831 & 2    & 19 & 19 & 22 & 28 \\
+              & 16   & 19 & 19 & 25 & 32 \\
+              & 128  & 19 & 22 & 28 & 34 \\
+              & 1024 & 19 & 23 & 28 & 36 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{A lag of one round is nearly free}: 0 to 4 rounds more than
+    today (up to 20\,\%) at every size and count of parts from 2 to
+    1024, except with parts of 20 points (13 more); in return no round
+    waits for its own messages, and none for a reduction.
+  \item \emph{Longer lags do not pay}: every cut on a falling path costs
+    the whole lag, 30 to 90\,\% more rounds with $L = 2$ or 3.
+  \item The bound $R + L C$ is far from reached: with $L = 1$, $R_1 - R$
+    is 0 to 4 against $C$ = 5 to 9 on the meshes of
+    chapter~\ref{pr:sec:comm}: the
+    falling paths with the most cut edges are not the longest.
+\end{itemize}
+
+\textbf{To build it} (not done):
+\begin{itemize}[nosep]
+  \item \emph{The winners' test}: ``every smaller neighbour known to have
+    moved'' in place of ``no candidate neighbour of a smaller key''; the
+    candidates' message (A, tag 730) once a pass, or not at all, as the
+    points to move are known from \fn{go} and the records.
+  \item \emph{Progress}: \fn{MPI\_Test} on the pending requests during the
+    round's work; without it many implementations move the data only in
+    the \fn{MPI\_Waitall}, and nothing overlaps.
+  \item \emph{Buffers and tags}: $L + 1$ rounds of buffers in flight, the
+    tag a function of $r \bmod (L + 1)$, so that the rounds do not match
+    each other's messages.
+  \item \emph{Sizes}: the exchange of the sizes before the data
+    (\fn{exchange} in \fn{hmesh-mpi.c}, two waits) is a synchronisation
+    of its own; the size goes with the data (\fn{MPI\_Improbe},
+    \fn{MPI\_Mrecv}) or the buffers are bounded (one record a ghost).
+  \item \emph{Without rounds}: the same rule, each point moved as soon as
+    its records are in (proposition~\ref{pr:prop:async}), with no round
+    at all; the lag of one round keeps the rounds of \fn{part\_moves}
+    and changes only when they wait.
+\end{itemize}
+
+\textbf{Not measured}: the times; whether the work of a round hides the
+latency of its messages; the real partition.

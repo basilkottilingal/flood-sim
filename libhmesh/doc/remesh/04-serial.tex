@@ -1,0 +1,175 @@
+% remesh.tex, 04-serial (read by remesh.tex)
+
+\chapter{On one thread}
+\label{sec:serial}
+
+\section{The order of the operations}
+
+Operations made one after another see the mesh as each left it, so their
+order matters (two collapses at one point: the second may be refused where,
+first, it would have been made). One thread may still choose a
+deterministic order:
+\begin{itemize}
+  \item \emph{splits}, longest first: a priority queue on the edges longer
+    than $\tfrac43 L$ (a heap, $O(n_s \log n_s)$ for $n_s$ candidates;
+    as built, \fn{libutils/heap.h}: 4-ary, lazy, ties by edge id). A split may leave new edges above $\tfrac43 L$: the
+    halves, $\ell/2$, when $\ell > \tfrac83 L$ (an edge of $3L$ in a coarse
+    mesh), and an edge $p c$ to an opposite point, a median, as long as
+    the longer of its triangle's other sides (proposition~\ref{prop:split}
+    (b)), when those are long (a thin triangle split along its long side
+    first). So each split pushes onto the heap the edges at $p$ still
+    above $\tfrac43 L$, split in their turn. It ends: no split makes an
+    edge longer than its triangle's longest, every split halves a long
+    one, and the number of edges is bounded by the area over $L^2$.
+  \item \emph{collapses}, shortest first, the same way, each tested on the
+    mesh as it is; a refused one is dropped for this round.
+  \item \emph{flips}, sweeps over the edges until none improves (a sweep
+    count cap).
+  \item \emph{smoothing}, Jacobi (all new positions from the old ones),
+    so that it is the same on one thread and on many.
+\end{itemize}
+The order should be a function of positions and global ids only (ties by
+the sorted global ids of the edge), so that one thread gives the mesh the
+rounds of chapter~\ref{sec:threads} give, when it runs them as rounds too.
+The simplest way to make all versions agree: run the rounds on one thread
+as well (chapter~\ref{sec:threads}); a heap is the faster serial choice
+when agreement is not needed.
+
+\section{The flip sweep}
+\label{sec:flipsweep}
+
+\fn{hm\_flip\_valence} (and the flips of \fn{hm\_remesh}) flips edges
+toward even valences. With $\epsilon_v = \mathrm{val}(v) - \mathrm{val}^*(v)$
+($\mathrm{val}^* = 6$ inside the surface, 4 on its boundary), it lowers the
+energy $E = \sum_v \epsilon_v^2$: a flip of $p q$ to $c d$ changes it by
+$\Delta E = -2(\epsilon_p + \epsilon_q) + 2(\epsilon_c + \epsilon_d) + 4$
+(proposition~\ref{prop:flip}(b)), so it is wanted when $\epsilon_p +
+\epsilon_q - \epsilon_c - \epsilon_d > 2$: $p$ and $q$ have edges to spare,
+$c$ and $d$ too few.
+
+\begin{algorithm}[H]
+  \caption{\textsc{FlipSweeps}$(M, \mathit{sweeps})$, \fn{flip\_sweeps}}
+  \label{alg:flipsweep}
+  \begin{algorithmic}[1]
+    \For{$s = 1, \ldots, \mathit{sweeps}$} \Comment{\fn{hm\_remesh}: 10}
+      \State $\mathrm{val}[v]$, $\mathrm{kind}[v]$ (inside, boundary,
+        junction) for every point, by one pass over the edges
+      \State $n \gets 0$;\quad $\mathit{end} \gets$ the edges' end, fixed
+        for the sweep
+      \For{$e = 0, \ldots, \mathit{end} - 1$} \Comment{in the order of the
+        ids}
+        \If{$e$ is dead, or has other than two triangles} \State
+          \textbf{continue} \EndIf
+        \State $p, q \gets$ $e$'s ends;\quad $c, d \gets$ its triangles'
+          third points
+        \If{one of $p, q, c, d$ is at a junction} \State \textbf{continue}
+          \EndIf
+        \If{$\Delta E < 0$ (from $\mathrm{val}$, $\mathrm{kind}$) and the
+          flip is made} \Comment{\fn{flip\_core}, or with the volume kept}
+          \State $\mathrm{val}[p] \mathrel{-}= 1$, $\mathrm{val}[q]
+            \mathrel{-}= 1$, $\mathrm{val}[c] \mathrel{+}= 1$,
+            $\mathrm{val}[d] \mathrel{+}= 1$;\quad $n \gets n + 1$
+        \EndIf
+      \EndFor
+      \If{$n = 0$} \State \textbf{break} \EndIf
+    \EndFor
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{Which edges.} An edge is tried if
+\begin{enumerate}
+  \item it has exactly two triangles (a boundary edge, one, and a junction
+    edge, three or more, are never flipped);
+  \item none of its four points is at a junction (the target valence is
+    not defined there; boundary points are, with target 4);
+  \item the flip lowers $E$, by the valences and kinds kept for the sweep;
+\end{enumerate}
+and it is made if \fn{flip\_core} allows it: the two triangles coherent,
+$c \ne d$ and not joined already; $p$ and $q$ keeping three edges (two on
+a boundary); the quad within $\theta \le 20^\circ$ of flat
+(\fn{HM\_FLIP\_PLANAR}); no new triangle turned (so the quad is convex);
+$c d$ fitting its cells (\fn{-DEULERIAN\_LAGRANGIAN}). With the volume
+kept, the tetrahedron $p q c d$ is given back by $c$, else $d$, the flip
+undone if neither can (proposition~\ref{prop:flip}(a)).
+
+\textbf{The valences, kept.} They are counted once a sweep, then kept up to
+date: a flip takes an edge from $p$ and $q$ and gives one to $c$ and $d$.
+The kinds do not change (an inside edge goes, an inside edge comes), so a
+sweep costs one pass over the edges and $O(1)$ an edge, besides the flips
+made. Before, every edge walked its four points' stars again; the result
+is the same, flip for flip.
+
+\textbf{What the sweep is.}
+\begin{itemize}
+  \item \emph{Greedy, in place} (as Gauss-Seidel): the edges after a flip
+    see it in the same sweep.
+  \item \emph{New edges wait for the next sweep}: a flip frees $e$ and its
+    triangles, and $c d$ takes a freed id back, usually $e$'s, which the
+    sweep has passed.
+  \item \emph{It ends}: each flip lowers $E$ by 2 at least ($\Delta E$ is
+    even), and $E \ge 0$, so there are $E_0 / 2$ flips at most; a few
+    sweeps converge (the tests' sphere: 1050 to 102, 160 flips).
+    Converged, no edge is left whose flip would lower $E$ and that
+    \fn{hm\_flip} would make (a test checks it, the energy counted on its
+    own).
+  \item \emph{A local minimum}: the result depends on the order of the
+    ids, deterministically for a given mesh and numbering; there is no
+    largest gain first.
+  \item \emph{Refusals are silent}: an edge the geometry refuses (a fold,
+    a concave quad, a long $c d$) is passed over; $E$ stays above what the
+    valences alone would allow there.
+\end{itemize}
+
+\textbf{Not done.} Largest gain first, by a heap of $-\Delta E$ (a lower
+energy, less dependence on the order); for threads and MPI the order of
+the ids becomes the rounds' priority (gain, then a hash of global ids:
+definition~\ref{def:priority}), the result the same on any number of
+threads and processes.
+
+\section{In libhmesh's calls}
+
+\begin{algorithm}[H]
+  \caption{\textsc{Split}$(e)$ with the current API}
+  \label{alg:splitapi}
+  \begin{algorithmic}[1]
+    \State $(a, b) \gets$ the points of $e$; $T \gets$ the triangles on
+      $e$, from the cycle of $e$ (\fn{hm\_use}, \fn{hm\_half\_twin}), each
+      as its oriented triple $(a, b, c_t)$ with its fields
+    \State $p \gets$ \fn{hm\_vertex\_add}$(M, \frac12 (\mathbf{x}_a + \mathbf{x}_b))$; point
+      fields of $p$ from $a$, $b$
+    \For{$t \in T$} \fn{hm\_remove}$(M, 2, t)$ \EndFor
+    \State \fn{hm\_remove}$(M, 1, e)$ \Comment{no triangle on it now}
+    \For{$(a, b, c) \in T$}
+      \State $t_1 \gets$ \fn{hm\_add}$(M, 2, (a, p, c))$;\quad $t_2 \gets$
+        \fn{hm\_add}$(M, 2, (p, b, c))$ \Comment{faces found or made}
+      \State the fields of $t_1$, $t_2$ from $t$
+    \EndFor
+  \end{algorithmic}
+\end{algorithm}
+
+Details that matter here:
+\begin{itemize}
+  \item \emph{Removal first, top down.} \fn{hm\_remove} refuses a simplex
+    that has cofaces, so the triangles go before $e$. Their fields must be
+    read before: a removed id may be reused by the next \fn{hm\_add} (the
+    stack of freed ids, last freed first).
+  \item \emph{\fn{hm\_add} searches.} It finds each face through
+    \fn{hm\_find} (the cycle of a point's edges: $O(\val)$) and makes the
+    missing ones. Here every face is known (the outer edges, the new
+    ones at $p$), so a split could add its simplices with the facets given
+    and skip the search: a variant \fn{hm\_add\_known} (decision
+    \ref{dec:api}).
+  \item \emph{Edge checks.} With \fn{-DEULERIAN\_LAGRANGIAN}, \fn{hm\_add}
+    refuses an edge longer than its cells: a collapse's new edges must be
+    tested before anything is removed, or the operation can stop half
+    made.
+  \item \emph{Caches.} \fn{hm\_vertex\_add} and \fn{hm\_remove} of a point
+    change \fn{generation} and \fn{points\_generation}: the tree's cache
+    sorts again at its next call. New points at the end make it an
+    insertion sort while few; a compaction after the remeshing puts every
+    level back along the curve.
+  \item \emph{Cost.} A split is $O(|\St(e)|)$ plus the searches of
+    \fn{hm\_add} ($O(\val)$ each), a collapse $O(|\St(a)| + |\St(b)|)$
+    with its checks; one remeshing is $O(n)$ for a mesh that moved by
+    less than a cell, with a few percent of its edges touched.
+\end{itemize}

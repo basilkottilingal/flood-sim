@@ -1,0 +1,707 @@
+% remesh.tex, 13-measured (read by remesh.tex)
+
+\chapter{Tests and measurements of the partitioned rounds}
+\label{ch:measured}
+
+The rounds counted, the tests of the partitioned calls, and their weak
+and strong scaling, measured.
+
+\section{Rounds, measured}
+\label{pr:sec:measured}
+
+\textbf{Rounds} (\fn{test\_part\_remesh.c}; the same rounds, candidates and
+winners on 1 and 3 processes; the counts include the last, empty round):
+
+\begin{center}
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{2D curve, 8878 edges} & \multicolumn{2}{c}{3D
+    sphere, 380 thousand triangles} \\
+  call & rounds & 90\,\% by & rounds & 90\,\% by \\
+  \midrule
+  \fn{hm\_split\_long}, to $0.6$ of the mean length & 4 & 2 & 15 & 7 \\
+  \fn{hm\_split\_long}, again (few) & 2 & 1 & 5 & 1 \\
+  \fn{hm\_smooth}, each of three passes & 8--9 & 3 & 18--19 & 9 \\
+  \fn{hm\_project} & 8 & 3 & 18 & 9 \\
+  \fn{hm\_flip\_valence (M, 10)} & -- & -- & 22 & 10 \\
+  \fn{hm\_collapse\_short}, below $0.8\,L$ & 5 & -- & 24 & -- \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Winners a round, 3D:
+\begin{itemize}
+  \item splits: 9570, 13493, 20797, 27517, 29279, 23547, 14438, 7248, \ldots
+    (a split makes edges to the opposite corners, some still long: the
+    candidates grow before they fall); 150544 in all;
+  \item smoothing: 28825 of 189795 candidates in the first round (15\,\%:
+    about one point in valence $+ 1$, Luby's rate), 23908, 23089, \ldots;
+  \item flips: 18145 of 192863 candidates in the first (9\,\%: four points
+    a quad to keep clear), 16605, 15814, \ldots; 138040 in all, the sum of
+    $(\mathrm{val} - 6)^2$ from 663740 to 71482;
+  \item collapses: 15257 in 3D (439 in 2D), 118657 edges left below
+    $0.8\,L$ (refused by the tests: the link, a turn, $\frac43 L$).
+\end{itemize}
+How the rounds grow with the mesh, from 39 thousand to 4.9 million
+triangles: section~\ref{cb:sec:nrounds}.
+On a curve the splits never compete and the rounds count the halvings of
+the longest edge; a third of the points win a smoothing round (two
+neighbours each).
+
+\textbf{Time}: about 30 to 40 s a 3D run of the test under ASan and UBSan
+(the forked MPI stand-in, one machine): not a measure of the rounds' cost.
+
+% ======================================================================
+\section{Tests of the partitioned rounds}
+\label{pr:sec:tests}
+
+\fn{tests/test\_part\_remesh.c}, built with \fn{-DEULERIAN\_LAGRANGIAN
+-D\_MPI} and libb-amr's forked MPI stand-in, run on 1 to 4 processes in 2D
+(a circle: a curve) and 3D (a sphere: a surface), ASan and UBSan, warnings
+failing:
+\begin{enumerate}
+  \item the interface from a function on the whole tree (2D: depth 4; 3D:
+    depth 2, radius $0.15$, as a tree of one level is one family of leaves,
+    which the partition never cuts); a field linear in position on the
+    points;
+  \item (3D, before the partition) two references of the same triangles in
+    opposite orders, queried just off every shared edge: the same bits;
+  \item partitioned, distributed; the cut checked to be real (two
+    processes or more own top simplices, some straddle it);
+  \item the refusals: \fn{hm\_remesh}, one process's split;
+  \item splits to $0.6$ of the mean edge length; a step of
+    \fn{hm\_part\_advect}; splits again; three passes of smoothing (points
+    must change hands: 318 in 3D on 3 processes); the projection onto the
+    mesh as before the smoothing; the flips (3D); the collapses of the
+    edges shorter than $0.8\,L$ with $l_{\max} = \frac43 L$ ($L$ the mean
+    length); collapses again, heavier, below $L$ with $l_{\max} = 2L$
+    (94056 in 3D: many points move into another process's leaves).
+\end{enumerate}
+After each: the same count on every process; \fn{hm\_check}; (splits) every
+owned edge within $l_{\max}$, the linear field exact at the new midpoints;
+(smoothing) the enclosed volume (an area in 2D) to $10^{-12}$; (flips) the
+sum of $(\mathrm{val} - 6)^2$ down; (collapses) no more edges above
+$\frac43 L$ than before; the whole mesh gathered (every point's
+position, every top as its points' positions, sorted) bit for bit that of
+one process (\fn{HM\_REF}: one process writes it, the others compare); the
+held sets by brute force from the gathered mesh and the gathered leaf boxes
+(each point's owner by the box holding it, each simplex's by the min rule,
+held if owned or its grown box meets a leaf here, closed under faces),
+compared level by level as sets, with the owners and the coface counts.
+
+\textbf{Deliberate bugs}, one line each, in a copy (checks failed on 1 and 3
+processes; ``crash'': a sanitizer or the stand-in stopped):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l l l l@{}}
+  \toprule
+  & bug & 2D & 3D \\
+  \midrule
+  splits & A never sent & 0 / 0 (a curve: no competition) & 0 / 69348 \\
+   & B not to the new point's owner & 0 / 0 & 0 / 0 (never arises) \\
+   & key from global ids & 0 / 1 & 0 / 6 \\
+   & no closing refresh & 0 / 121 & 582086 / crash \\
+   & removals skipped & 0 / 16 & 0 / 2898 \\
+   & stale ghosts kept & 0 / 0 & 0 / 14 \\
+   & owners not again & 0 / crash & 0 / crash \\
+  \midrule
+  moves & not to the old leaf's peers & 0 / crash & 0 / crash \\
+   & neighbours together & 0 / 3 & 0 / 7 \\
+   & smoothing sums not canonical & 0 / 0 (a curve) & 0 / 4 \\
+   & closest: ties not broken & 0 / 0 & 0 / 0 (never decides) \\
+   & no gradient plane & 1 / 3 & 1 / 5 \\
+   & no refresh after & 0 / 15 & 0 / 5326 \\
+  \midrule
+  flips & tags not exchanged & -- & 0 / crash \\
+   & valences not again & -- & 1 / 3 \\
+   & $c$ and $d$'s tags not read & -- & 0 / 0 (see below) \\
+   & first valences not shared & -- & 0 / 5 \\
+   & the local valences changed & -- & 0 / 2 \\
+  \midrule
+  collapses & stars not fetched & 0 / 0 & 0 / 3544 \\
+   & stale copies kept at fetched points & 0 / 0 & 0 / 1 \\
+   & tags not exchanged & 0 / crash & 0 / crash \\
+   & only the ends' tags read & 0 / 0 & 0 / 4 \\
+   & not to the midpoint's owner & 0 / 0 & 0 / 0 (never arises) \\
+   & $a$'s global id not kept & 0 / 0 & 0 / crash \\
+   & a removed point's star kept & 0 / 0 & 0 / 3 \\
+   & key without the hash & 0 / 0 & 0 / 0 (not a fault) \\
+  & the moved point's star not reset & -- & 0 / fails (``went wrong'') \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Not caught, and why: a split's update to a new point's owner who owns none
+of the region's points does not arise in the test; the closest-point tie
+rule decides nothing on these meshes; reading only $p$ and $q$'s tags makes
+flips sharing $c$ or $d$ win together, which changes the result the same way
+on any number of processes and overlaps no triangle: it guards the argument
+that each flip lowers the sum (and so that the rounds end), not the
+agreement, and only a test of that argument could see it. For the
+collapses: the midpoint's owner is always among the region's owners here
+(the midpoint lies between $a$ and $b$); a key without the hash still
+orders by the class, then the positions, a total order the same everywhere
+(the hash only spreads the winners). On a curve the collapses rarely meet
+across the cut, so the 2D column sees little; the 3D one is the test.
+
+% ======================================================================
+\section{Weak scaling, measured}
+\label{pr:sec:weak}
+
+\textbf{The run} (\fn{tests/bench\_part\_remesh.c}, \fn{.sh}, \fn{.py}).
+The same number of triangles a process on 1, 2, 4 and 8 processes. Not
+timed: a sphere of radius $0.3$ made on a tree of depth 3 refined near it
+(456 leaves), made even by the one-process \fn{hm\_remesh} to $2L_1$ on
+every process alike; the tree partitioned by weight (a leaf's: 1 and the
+mesh points in it, so the mesh is balanced, not the cells), the mesh
+distributed and split to $L = L_1 / \sqrt{npe}$, $L_1 = 0.0051$. Then
+timed, each call after a barrier, the slowest process's time: a step
+(\fn{hm\_part\_advect}), and one remeshing iteration's calls to $L' = 0.6L$
+in \fn{hm\_remesh}'s order: splits above $\frac43 L'$, collapses below
+$\frac45 L'$ (up to $\frac43 L'$), one sweep of flips, one smoothing pass,
+the projection. The MPI calls are intercepted (PMPI): the time in them
+(waits for the slowest peer included), the bytes sent, the
+\fn{MPI\_Allreduce} calls (one a round, two or three more a call).
+\emph{Machine}: a laptop, Intel i9-11950H, 8 cores (16 threads), 14 GB;
+Open MPI 4.1.6, \fn{--bind-to core}, one process a core; \fn{-O2}, no
+sanitizers. The median of three runs (their spread: 0 to 2\,\% mostly, up
+to 38\,\% for the shortest calls).
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+  \toprule
+  & & & & & \multicolumn{2}{c}{a call made} & & & \\
+  call & npe & time (s) & $E$ & made/npe ($10^3$) & $\mu$s & $E_{op}$ &
+    MPI (\%) & sums & MB sent \\
+  \midrule
+  \fn{hm\_part\_advect} & 1 & 0.91 & 1.00 & -- & -- & -- & 0 & 3 & 0 \\
+   & 2 & 0.95 & 0.95 & -- & -- & -- & 3 & 3 & 32 \\
+   & 4 & 1.52 & 0.60 & -- & -- & -- & 9 & 3 & 95 \\
+   & 8 & 2.03 & 0.45 & -- & -- & -- & 11 & 3 & 206 \\
+  \midrule
+  \fn{hm\_split\_long} & 1 & 0.66 & 1.00 & 71 & 9.3 & 1.00 & 0 & 8 & 0 \\
+   & 2 & 1.32 & 0.50 & 102 & 12.9 & 0.72 & 2 & 10 & 2 \\
+   & 4 & 1.64 & 0.41 & 74 & 22.1 & 0.42 & 7 & 8 & 8 \\
+   & 8 & 3.35 & 0.20 & 96 & 35.0 & 0.27 & 15 & 11 & 23 \\
+  \midrule
+  \fn{hm\_collapse\_short} & 1 & 11.87 & 1.00 & 86 & 138.0 & 1.00 & 0 & 28 & 0 \\
+   & 2 & 17.76 & 0.67 & 78 & 227.1 & 0.61 & 1 & 35 & 185 \\
+   & 4 & 17.64 & 0.67 & 83 & 213.5 & 0.65 & 10 & 32 & 808 \\
+   & 8 & 27.61 & 0.43 & 73 & 375.8 & 0.37 & 16 & 37 & 2594 \\
+  \midrule
+  \fn{hm\_flip\_valence} & 1 & 0.34 & 1.00 & 29 & 11.9 & 1.00 & 0 & 6 & 0 \\
+   & 2 & 0.94 & 0.37 & 47 & 19.9 & 0.60 & 5 & 6 & 31 \\
+   & 4 & 1.40 & 0.25 & 32 & 43.5 & 0.27 & 9 & 6 & 98 \\
+   & 8 & 3.19 & 0.11 & 46 & 69.9 & 0.17 & 14 & 6 & 538 \\
+  \midrule
+  \fn{hm\_smooth} & 1 & 0.79 & 1.00 & 152 & 5.2 & 1.00 & 0 & 21 & 0 \\
+   & 2 & 1.16 & 0.68 & 158 & 7.3 & 0.71 & 2 & 22 & 5 \\
+   & 4 & 1.57 & 0.51 & 153 & 10.2 & 0.51 & 9 & 21 & 25 \\
+   & 8 & 2.92 & 0.27 & 157 & 18.6 & 0.28 & 19 & 22 & 91 \\
+  \midrule
+  \fn{hm\_project} & 1 & 0.46 & 1.00 & 152 & 3.0 & 1.00 & 0 & 20 & 0 \\
+   & 2 & 0.80 & 0.58 & 157 & 5.1 & 0.60 & 3 & 20 & 5 \\
+   & 4 & 1.33 & 0.35 & 150 & 8.8 & 0.34 & 12 & 21 & 25 \\
+   & 8 & 2.11 & 0.22 & 148 & 14.2 & 0.21 & 13 & 22 & 86 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent $E = T(1)/T(npe)$, the weak-scaling efficiency (1 is ideal);
+$\mu$s: the time over the operations made a process (\fn{made}$/npe$); $E_{op}$
+the same ratio on that time, fairer as the operations made a process are
+not quite the same on every $npe$ (the mesh's edges do not split alike at
+each $L$). The triangles: 333, 537, 1295, 2166 thousand after the setup
+(333, 269, 324, 271 thousand a process).
+
+\textbf{The load.} In a weak-scaling run the total work grows as $npe$:
+the work a process stays the same. The triangles after the setup and the
+operations each call made, summed over the processes, against $npe$
+(thousands; the dashed line, $npe$ times the one-process load):
+
+\begin{center}
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.62\linewidth, height=0.42\linewidth,
+    xlabel={processes $npe$}, ylabel={total load ($10^3$)},
+    xtick={1,2,4,8}, xticklabels={1,2,4,8}, xmin=0.9, xmax=9,
+    ymin=20, ymax=3000,
+    legend pos=outer north east, legend style={font=\footnotesize},
+    grid=major, grid style={gray!20}]
+  \addplot[color=black!60, mark=*, thick] coordinates {(1,333) (2,537) (4,1295) (8,2166)};
+  \addlegendentry{triangles}
+  \addplot[color=blue, mark=square*, thick] coordinates {(1,71) (2,204) (4,296) (8,768)};
+  \addlegendentry{splits}
+  \addplot[color=red, mark=triangle*, thick] coordinates {(1,86) (2,156) (4,332) (8,584)};
+  \addlegendentry{collapses}
+  \addplot[color=orange, mark=diamond*, thick] coordinates {(1,29) (2,94) (4,128) (8,368)};
+  \addlegendentry{flips}
+  \addplot[color=teal, mark=pentagon*, thick] coordinates {(1,152) (2,316) (4,612) (8,1256)};
+  \addlegendentry{smoothed}
+  \addplot[color=violet, mark=o, thick] coordinates {(1,152) (2,314) (4,600) (8,1184)};
+  \addlegendentry{projected}
+  \addplot[black, dashed, domain=1:8, samples=2] {333 * x};
+  \addplot[black, dashed, domain=1:8, samples=2] {152 * x};
+  \addplot[black, dashed, domain=1:8, samples=2] {29 * x};
+\end{loglogaxis}
+\end{tikzpicture}
+\end{center}
+\noindent Slope 1 is ideal. The triangles and the points moved follow it
+(a process: 269 to 333 thousand triangles, 148 to 158 thousand points);
+the splits and flips wander by up to a factor 1.6 a process (71 to 102,
+29 to 47 thousand), as the edges of the mesh do not split alike at each
+$L$. That is why the time is also given per operation made
+($T_{op}$, $E_{op}$).
+
+\begin{center}
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.62\linewidth, height=0.42\linewidth,
+    xlabel={processes $npe$}, ylabel={$T_{op}(npe)\,/\,T_{op}(1)$},
+    xtick={1,2,4,8}, xticklabels={1,2,4,8}, ytick={1,2,4,8},
+    yticklabels={1,2,4,8}, ymin=0.8, ymax=8, xmin=0.9, xmax=9,
+    legend pos=outer north east, legend style={font=\footnotesize},
+    grid=major, grid style={gray!20}]
+  \addplot[color=black!60, mark=*, thick] coordinates {(1,1.000) (2,1.050) (4,1.677) (8,2.244)};
+  \addlegendentry{advect}
+  \addplot[color=blue, mark=square*, thick] coordinates {(1,1.000) (2,1.387) (4,2.368) (8,3.753)};
+  \addlegendentry{split}
+  \addplot[color=red, mark=triangle*, thick] coordinates {(1,1.000) (2,1.645) (4,1.547) (8,2.723)};
+  \addlegendentry{collapse}
+  \addplot[color=orange, mark=diamond*, thick] coordinates {(1,1.000) (2,1.668) (4,3.641) (8,5.853)};
+  \addlegendentry{flip}
+  \addplot[color=teal, mark=pentagon*, thick] coordinates {(1,1.000) (2,1.403) (4,1.958) (8,3.551)};
+  \addlegendentry{smooth}
+  \addplot[color=violet, mark=o, thick] coordinates {(1,1.000) (2,1.678) (4,2.905) (8,4.688)};
+  \addlegendentry{project}
+  \addplot[black, dashed, very thick, domain=1:8, samples=2] {1};
+  \addlegendentry{ideal}
+\end{loglogaxis}
+\end{tikzpicture}
+\end{center}
+\noindent The time per operation made a process, relative to one process
+(for the step: its time); flat is ideal.
+
+\textbf{What it is not.}
+\begin{itemize}
+  \item \emph{Not the messages}: the time inside MPI is 11 to 19\,\% on 8
+    processes, the waits for the slowest peer included.
+  \item \emph{Not the ghosts}: the triangles held over those owned, summed
+    over the processes: 1.016, 1.034, 1.054 on 2, 4, 8.
+  \item \emph{Not the balance, mostly}: the most owned triangles over the
+    mean, 1.004, 1.088, 1.174 (a family of leaves is never cut: 456 leaves
+    for 8 processes); at most 17\,\%.
+  \item \emph{Not the machine}: 8 independent one-process runs at once,
+    each on its core, took within 6\,\% of one alone (a quarter-size
+    problem: 8 full copies do not fit in memory; 2 full copies took the
+    one-process times to 2\,\%).
+\end{itemize}
+So the processes \emph{compute} more on more processes, for the same mesh
+a process.
+
+\textbf{Profile} (\fn{gprof}, \fn{-pg -fno-inline}: the times inflated;
+rank 0; seconds with the callees, the setup's included where it calls them):
+
+\begin{center}
+\footnotesize
+\begin{tabular}{@{}l r r l@{}}
+  \toprule
+  function & 1 process & 8 processes & \\
+  \midrule
+  \fn{part\_collapse\_short} & 13.6 & 25.6 & \\
+  \quad \fn{collapse\_allowed} & 10.3 & 16.7 & calls 4.28 M, 7.88 M \\
+  \fn{refresh} (7 calls) & 0.74 & 7.86 & the box tests below \\
+  \fn{box\_meets\_rank} & 0 & 9.60 & 85.8 M calls: refresh 57.7 M,
+    \fn{touching} 24.4 M \\
+  \fn{touching} (tags: flips, collapses) & 0.02 & 2.93 & \\
+  \fn{part\_split\_long} & 2.18 & 5.34 & \\
+  \fn{part\_moves} (smooth, project) & 1.04 & 3.51 & \\
+  \fn{part\_flip\_valence} & 0.38 & 2.50 & \\
+  \fn{set\_owners} (S3) & 1.43 & 2.27 & 93, 120 calls \\
+  \fn{insert\_entries} & 0.00 & 0.86 & \\
+  \fn{hm\_part\_advect} & 0.96 & 1.90 & \\
+  \midrule
+  not timed: \fn{hm\_remesh}, \fn{hm\_tree\_from\_function} & 6.7, 3.3 &
+    7.3, 3.7 & the same work \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Where the time goes.}
+\begin{enumerate}
+  \item \emph{The box tests} (\fn{box\_meets\_rank}: does a box meet a
+    peer's leaves, a walk of the tree from the root): the refresh asks it
+    for every held simplex and every peer (section~\ref{pr:sec:refresh}), and
+    the tags and valences (\fn{touching}) for every tagged point and every
+    peer. Their count grows with the peers ($n_p$ = 0, 1, 3, 7 here), for
+    the same mesh: 0 on one process, 9.6 s on 8, a fifth of the run. A
+    simplex well inside the owned region meets no peer; a test of its
+    leaf's distance to the cut first, or the boxes of the peers' leaves
+    near it kept, would answer most of them without a walk.
+  \item \emph{Collapses tested again}: a candidate failing the tests is
+    tested again in every round (section~\ref{pr:sec:collapses}); on 8
+    processes the calls to \fn{collapse\_allowed} are 1.8 times as many
+    for 0.86 times the collapses (more rounds, 37 against 28, and the
+    fetched stars making more candidates testable near the cut).
+  \item \emph{The whole held mesh each round}: owners (S3) twice a round
+    in the collapses, the scans for candidates; their share is the same on
+    any $npe$ but they make the collapses $O(\text{rounds} \times n)$: 138
+    $\mu$s a collapse on one process, against 6 to 15 $\mu$s for the
+    one-process loop without a partition (\fn{README}, remeshing).
+  \item \emph{Messages}: 2.6 GB sent by the collapses on 8 processes, most
+    of it the fetched stars (each candidate's, each round); 11 to 19\,\%
+    of the time in MPI.
+\end{enumerate}
+
+\textbf{Can it scale, if costs are $O(n \log n)$?} Yes, up to a
+factor $\log npe$. Weak scaling keeps the load a process, $n$, fixed; the
+whole mesh is $N = npe \cdot n$.
+\begin{itemize}
+  \item \emph{Local work does not grow.} A process sorting its own $n$
+    items pays $n \log n$ on one process and on ten thousand alike: a
+    local cost, even above linear, cancels in $T(npe)/T(1)$.
+  \item \emph{Global work adds a logarithm.} If the whole work is
+    $O(N \log N)$, shared evenly, a process pays $n \log (npe\, n) = n
+    \log n + n \log npe$, so the best ratio is
+    \[
+      \frac{T(npe)}{T(1)} = 1 + \frac{\log npe}{\log n},
+    \]
+    for $n = 3 \cdot 10^5$: 1.16 on 8 processes, 1.33 on 64, 1.55 on
+    1024, 1.91 on $10^5$. The reference is then this curve, not a flat
+    line: it grows without bound, but slowly (as for parallel sorts, FFTs,
+    multigrid).
+  \item \emph{The sorts here are not $n \log n$.} \fn{hm\_sort\_keys}
+    (radix: a fixed number of passes, 64-bit keys, 11 bits a pass), its
+    insertion path on nearly sorted keys, the counting sort of
+    \fn{orders\_by\_ranks}: $O(n)$. The gid map: a hash, $O(1)$ a lookup.
+    The \fn{qsort}s are of small local sets; the heap, $O(n \log n)$, is
+    the one-process loop's only, not the rounds'.
+  \item \emph{What does depend on $npe$}: a point's owner, a binary search
+    in the partition table ($O(\log npe)$); the sums, one
+    \fn{MPI\_Allreduce} a round and a few a call ($O(\log npe)$ latency);
+    the rounds, as long as the longest chain of candidates in conflict
+    (which may grow slowly with $N$, as rounds of independent sets do);
+    and the partition table gathered on every process, $O(npe)$ in memory
+    and time: the one term linear in $npe$, to be removed.
+\end{itemize}
+The measured slowdown is not this logarithm: 2.2 to 5.9 on 8 processes,
+where $1 + \log npe / \log n$ allows 1.16. It is the costs above, which
+grow with the peers, the rounds and the held mesh, not with $N$, and can
+be cut without changing an algorithm's order: a test of a simplex's
+distance to the cut before the box walk, candidates that failed not tested
+again, scans near the cut only, fewer and merged exchanges.
+
+One more caution on the baseline: one process has no peer, and up to 8 a
+piece has few. The peers of a piece level off (about 26 in 3D for compact
+pieces), and with them the costs that grow with the peers; the
+$\log npe$ terms keep growing, slowly. A fairer study goes to tens or
+hundreds of processes and compares with $T(8)$ or $T(27)$ as well as with
+$T(1)$.
+
+% ======================================================================
+\section{Strong scaling, measured}
+\label{pr:sec:strong}
+
+\textbf{The run.} The weak run's mesh on 4 processes, fixed, on 1, 2, 4
+and 8 processes: \fn{STRONG=4 CONTROL=0 sh tests/bench\_part\_remesh.sh}
+(\fn{STRONG=$k$} sets $L = L_1/\sqrt{k}$ on every $npe$), the setup and the
+calls as in section~\ref{pr:sec:weak}: 1\,295\,352 triangles after the
+setup on every $npe$. Five runs a $npe$, the median; their spread at most
+5\,\%. Then \fn{python3 tests/bench\_part\_remesh.py} \emph{dir}
+\fn{strong}.
+
+\textbf{The same mesh on every $npe$.} Every call made the same
+operations on 1, 2, 4 and 8 processes (296\,676 splits, 330\,586
+collapses, 128\,662 flips, 613\,453 points smoothed, 601\,239 projected),
+and \fn{hm\_check} passed: the rounds decide as one process does
+(section~\ref{pr:sec:weak}'s ``made'' varied with $L$; here $L$ is fixed).
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r@{}}
+  \toprule
+  call & npe & time (s) & $S$ & $E$ & MPI (\%) & MB sent & imbalance \\
+  \midrule
+  \fn{hm\_part\_advect} & 1 & 1.84 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 1.36 & 1.35 & 0.68 & 2 & 38 & 1.003 \\
+   & 4 & 1.05 & 1.76 & 0.44 & 7 & 95 & 1.089 \\
+   & 8 & 0.94 & 1.96 & 0.24 & 13 & 175 & 1.176 \\
+  \midrule
+  \fn{hm\_split\_long} & 1 & 1.76 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 1.44 & 1.22 & 0.61 & 2 & 3 & 1.001 \\
+   & 4 & 1.13 & 1.56 & 0.39 & 6 & 8 & 1.085 \\
+   & 8 & 1.02 & 1.73 & 0.22 & 10 & 12 & 1.168 \\
+  \midrule
+  \fn{hm\_collapse\_short} & 1 & 31.54 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 17.32 & 1.82 & 0.91 & 1 & 329 & 1.002 \\
+   & 4 & 10.97 & 2.87 & 0.72 & 8 & 808 & 1.088 \\
+   & 8 & 7.71 & 4.09 & 0.51 & 13 & 1429 & 1.174 \\
+  \midrule
+  \fn{hm\_flip\_valence} & 1 & 0.99 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 1.06 & 0.93 & 0.47 & 4 & 39 & 1.002 \\
+   & 4 & 0.94 & 1.05 & 0.26 & 7 & 98 & 1.089 \\
+   & 8 & 0.98 & 1.00 & 0.13 & 12 & 177 & 1.174 \\
+  \midrule
+  \fn{hm\_smooth} & 1 & 1.96 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 1.40 & 1.40 & 0.70 & 2 & 10 & 1.002 \\
+   & 4 & 1.05 & 1.87 & 0.47 & 7 & 25 & 1.088 \\
+   & 8 & 0.91 & 2.17 & 0.27 & 11 & 45 & 1.174 \\
+  \midrule
+  \fn{hm\_project} & 1 & 1.13 & 1.00 & 1.00 & 0 & 0 & 1.000 \\
+   & 2 & 0.97 & 1.17 & 0.58 & 2 & 10 & 1.002 \\
+   & 4 & 0.80 & 1.42 & 0.36 & 6 & 25 & 1.088 \\
+   & 8 & 0.75 & 1.51 & 0.19 & 11 & 44 & 1.174 \\
+  \midrule
+  all six & 1 & 39.21 & 1.00 & 1.00 & & & \\
+   & 2 & 23.55 & 1.67 & 0.83 & & & \\
+   & 4 & 15.93 & 2.46 & 0.62 & & & \\
+   & 8 & 12.31 & 3.19 & 0.40 & & & \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent $S = T(1)/T(npe)$, the speedup; $E = S/npe$, the efficiency
+(1 is ideal); time, the slowest process's; imbalance, the most owned
+triangles over the mean.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.62\linewidth, height=0.42\linewidth,
+    xlabel={processes $npe$}, ylabel={speedup $T(1)/T(npe)$},
+    xtick={1,2,4,8}, xticklabels={1,2,4,8}, ytick={1,2,4,8},
+    yticklabels={1,2,4,8}, ymin=0.8, ymax=9, xmin=0.9, xmax=9,
+    legend pos=outer north east, legend style={font=\footnotesize},
+    grid=major, grid style={gray!20}]
+  \addplot[color=black!60, mark=*, thick] coordinates {(1,1) (2,1.35) (4,1.76) (8,1.96)};
+  \addlegendentry{advect}
+  \addplot[color=blue, mark=square*, thick] coordinates {(1,1) (2,1.22) (4,1.56) (8,1.73)};
+  \addlegendentry{split}
+  \addplot[color=red, mark=triangle*, thick] coordinates {(1,1) (2,1.82) (4,2.87) (8,4.09)};
+  \addlegendentry{collapse}
+  \addplot[color=orange, mark=diamond*, thick] coordinates {(1,1) (2,0.93) (4,1.05) (8,1.00)};
+  \addlegendentry{flip}
+  \addplot[color=teal, mark=pentagon*, thick] coordinates {(1,1) (2,1.40) (4,1.87) (8,2.17)};
+  \addlegendentry{smooth}
+  \addplot[color=violet, mark=o, thick] coordinates {(1,1) (2,1.17) (4,1.42) (8,1.51)};
+  \addlegendentry{project}
+  \addplot[color=black, mark=x, very thick] coordinates {(1,1) (2,1.67) (4,2.46) (8,3.19)};
+  \addlegendentry{all six}
+  \addplot[black, dashed, very thick, domain=1:8, samples=2] {x};
+  \addlegendentry{ideal}
+\end{loglogaxis}
+\end{tikzpicture}
+\end{center}
+
+\textbf{What it shows.}
+\begin{itemize}
+  \item \emph{The collapses scale, the rest hardly.} The collapses, 80\,\%
+    of the one-process time, run 4.1 times faster on 8 processes; all six
+    calls together 3.2 times ($E = 0.40$). The flips do not speed up at
+    all (about 1\,s on every $npe$); the splits and the projection 1.5 to
+    1.7 times.
+  \item \emph{A fixed share, not a growing overhead.} The serial fraction
+    of Karp and Flatt, $e = (1/S - 1/npe)/(1 - 1/npe)$, is nearly the same
+    on 2, 4 and 8 processes for each call: collapses 0.10 to 0.14, smooth
+    0.38 to 0.43, advect 0.42 to 0.48, split 0.52 to 0.64, project 0.61 to
+    0.71, flips about 1; all six 0.20 to 0.22. Each call behaves as if a
+    fixed part of its one-process work did not shrink with $npe$ (Amdahl):
+    $S \le 1/e$, about 5 for all six however many processes.
+  \item \emph{What that part is}: mostly the box tests of the refresh
+    and of the tags, profiled below.
+  \item \emph{The balance caps it too}: a family of leaves is never cut
+    (456 leaves), the most loaded of 8 processes holds 17\,\% more than the
+    mean, so $E \le 0.85$ on 8 whatever the rest.
+  \item \emph{Not the messages, mostly}: 10 to 13\,\% of the time in MPI
+    on 8 processes (the waits included).
+\end{itemize}
+
+\textbf{The serial part, profiled.} The same run built with \fn{-pg
+-fno-inline -DBENCH\_GPROF}, on 1 and on 8 processes: \fn{moncontrol ()}
+samples the timed calls only, not the setup every process repeats. The
+times are inflated (no inlining, \fn{mcount}) and gprof sees the
+library's code only, not \fn{libc} or MPI: compare them with each other.
+For each function, its time on 1 process $t_1$, the largest on the 8,
+$t_8$, and what perfect scaling would leave, $t_1/8$:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r l@{}}
+  \toprule
+  function (with what it calls) & $t_1$ (s) & $t_8$ (s) & $t_1/8$ &
+    \\
+  \midrule
+  all sampled (the timed calls) & 36.20 & 10.31 & 4.53 & mean of the 8:
+    9.03 \\
+  \fn{box\_meets\_rank} & 0 & 3.43 & 0 & 34.4\,M calls \\
+  \quad from \fn{refresh} & 0 & 2.19 & 0 & 22.1\,M: every held
+    simplex, every peer \\
+  \quad from \fn{touching} (tags) & 0 & 1.05 & 0 & 10.6\,M, mostly
+    the collapses \\
+  \fn{refresh} (6 calls) & 1.42 & 2.62 & 0.18 & 0.43\,s a call on 8,
+    0.24 on 1 \\
+  \fn{part\_collapse\_short} & 28.83 & 6.67 & 3.60 & \\
+  \quad \fn{collapse\_allowed} & 19.09 & 3.13 & 2.39 & \\
+  \fn{part\_flip\_valence} & 0.86 & 0.79 & 0.11 & the refresh 0.42 of
+    it \\
+  \fn{set\_owners} & 2.84 & 0.64 & 0.36 & \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \emph{The box tests are most of the serial part}: 3.4\,s of the
+    5.8\,s above $t_1/8$ (59\,\%), none on one process. A test walks the
+    tree from the root (\fn{meets}, 320\,M recursive calls on a process)
+    and calls libb-amr's \fn{tree\_get\_origin} (728\,M calls),
+    \fn{tree\_get\_size} and \fn{tree\_morton\_key} on every step: functions
+    of another file, not inlined without LTO, even at \fn{-O2}.
+  \item \emph{Why a fixed share}: the refresh tests each held simplex
+    against each peer. A process holds $n/npe$ simplices but has more
+    peers (0, 1, 3, 7 here), so the product hardly falls: the refresh
+    takes 0.43\,s a call on 8 processes, more than the 0.24\,s on one.
+    Every call ends with one, so the calls with little work (flips,
+    splits, projection) are mostly refresh: the flips' 0.79\,s is 0.42 of
+    refresh and 0.22 of valences and tags.
+  \item \emph{The balance}: the slowest process sampled 10.31\,s, the mean
+    9.03 (14\,\%), the process with the most edges (below).
+  \item \emph{Ways to cut it} (not done): test a leaf, not each simplex
+    (the cache groups the points by leaf; a simplex's grown box lies in
+    its leaf's box grown by a cell and a half, as its edges are shorter
+    than the cells), leaves times peers instead of simplices times peers,
+    a superset of the ghosts; skip a simplex whose grown box lies in a
+    leaf of this process away from the cut; read the tree's origin and
+    size once, not at every step of the walk; refresh once a remeshing
+    pass, not once a call.
+\end{itemize}
+
+\textbf{Where the time goes, npe by npe.} A second profile, the same
+build and the same mesh, run on 1, 2, 4 and 8 processes one after the
+other. Each column is the process with the most sampled time (the one
+the others wait for), and each entry is a function's time, with what it
+calls, as a percentage of that process's sampled time. The six calls add
+up to 98\,\%; the rest is outside them. Rows below the rule cut across
+the calls and overlap each other. The two profiles agree within about a
+point (the refresh: 3.9 and 4.1\,\% on 1 process, 25.4 and 24.8\,\% on
+8), though their seconds differ: the laptop's clock is not the same from
+run to run.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  function (with what it calls), \% & $npe = 1$ & 2 & 4 & 8 \\
+  \midrule
+  \fn{hm\_part\_advect}, its refresh & 4.3 & 4.9 & 5.5 & 7.5 \\
+  \fn{hm\_split\_long} & 4.2 & 4.9 & 5.5 & 6.2 \\
+  \fn{hm\_collapse\_short} & 79.0 & 75.3 & 70.4 & 63.7 \\
+  \fn{hm\_flip\_valence} & 2.7 & 3.9 & 5.6 & 7.5 \\
+  \fn{hm\_smooth} & 3.9 & 4.5 & 5.5 & 7.0 \\
+  \fn{hm\_project} & 3.7 & 4.4 & 5.2 & 6.7 \\
+  \midrule
+  \fn{refresh} (one a call) & 4.1 & 9.7 & 16.2 & 24.8 \\
+  \quad its box tests & -- & 4.8 & 11.8 & 21.6 \\
+  \quad \fn{compact\_owned} & 2.4 & 1.8 & 1.6 & 1.2 \\
+  \fn{touching} (tags, valences) & 0.1 & 3.3 & 6.5 & 10.6 \\
+  \quad its box tests & -- & 2.4 & 5.7 & 10.1 \\
+  \fn{box\_meets\_rank}, every caller & -- & 7.6 & 18.4 & 33.2 \\
+  \fn{set\_owners} (every round) & 8.2 & 8.7 & 8.0 & 5.0 \\
+  \fn{collapse\_allowed} & 51.4 & 45.2 & 39.6 & 31.8 \\
+  \fn{apply\_changes} & -- & 0.5 & 1.1 & 1.2 \\
+  \fn{share\_valences} & 0.1 & 0.4 & 0.8 & 1.2 \\
+  \midrule
+  sampled (s) & 59.21 & 36.15 & 19.94 & 12.93 \\
+  \quad without the refresh (s) & 56.77 & 32.63 & 16.70 & 9.72 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \emph{The refresh grows from 4 to 25\,\%}, and most of the growth
+    is its box tests (none on one process, 22\,\% on 8). With the tags'
+    box tests, \fn{box\_meets\_rank} is a third of the time on 8.
+  \item \emph{The work that scales shrinks in share}: the collapses' tests
+    (\fn{collapse\_allowed}) fall from 51 to 32\,\%. The light calls
+    (flips, smoothing, projection) rise, as each has its refresh.
+  \item \emph{Without the refresh} the sampled time falls 5.8 times on 8
+    processes, against 4.6 times with it. These are speedups of the
+    profiled build: the instrumentation adds to the work that scales,
+    and gprof sees neither MPI's waits nor \fn{libc}, so they are larger
+    than the timed 3.19. The shares, not the speedups, are the result
+    here.
+\end{itemize}
+
+\textbf{The load, rank by rank.} The edges each process owns at the start
+of the splits and the operations each made (the call's own count, the
+input of its last sum), over the mean of the processes; 4 and 8
+processes, the same mesh. Each process's count adds to the call's total
+(checked by the benchmark).
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=3pt, width=0.48\linewidth,
+    height=0.34\linewidth, ymin=0.75, ymax=1.2,
+    xlabel={rank}, ylabel={over the mean}, title={$npe = 4$},
+    xtick={0,1,2,3}, enlarge x limits=0.2,
+    grid=major, grid style={gray!20}, legend to name=rankleg,
+    legend columns=4, legend style={font=\footnotesize}]
+  \addplot[fill=black!50] coordinates {(0,1.087) (1,0.916) (2,1.000) (3,0.996)};
+  \addlegendentry{owned edges}
+  \addplot[fill=blue] coordinates {(0,1.080) (1,0.918) (2,1.007) (3,0.995)};
+  \addlegendentry{splits}
+  \addplot[fill=red] coordinates {(0,1.079) (1,0.918) (2,1.005) (3,0.998)};
+  \addlegendentry{collapses}
+  \addplot[fill=orange] coordinates {(0,1.096) (1,0.912) (2,1.003) (3,0.989)};
+  \addlegendentry{flips}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=2pt, width=0.48\linewidth,
+    height=0.34\linewidth, ymin=0.75, ymax=1.2,
+    xlabel={rank}, title={$npe = 8$},
+    xtick={0,1,2,3,4,5,6,7}, enlarge x limits=0.08,
+    grid=major, grid style={gray!20}]
+  \addplot[fill=black!50] coordinates {(0,1.173) (1,1.002) (2,1.001) (3,0.832) (4,1.001) (5,0.999) (6,0.996) (7,0.995)};
+  \addplot[fill=blue] coordinates {(0,1.156) (1,1.004) (2,1.002) (3,0.834) (4,1.009) (5,1.004) (6,1.007) (7,0.984)};
+  \addplot[fill=red] coordinates {(0,1.156) (1,1.003) (2,1.001) (3,0.835) (4,1.003) (5,1.006) (6,1.006) (7,0.990)};
+  \addplot[fill=orange] coordinates {(0,1.178) (1,1.014) (2,0.995) (3,0.829) (4,0.997) (5,1.009) (6,0.989) (7,0.989)};
+\end{axis}
+\end{tikzpicture}
+
+\pgfplotslegendfromname{rankleg}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+  \toprule
+  $npe = 8$, rank & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & total \\
+  \midrule
+  owned edges ($10^3$) & 284.9 & 243.4 & 243.2 & 202.0 & 243.2 & 242.7 &
+    241.9 & 241.7 & 1943.0 \\
+  splits & 42\,874 & 37\,218 & 37\,173 & 30\,923 & 37\,406 & 37\,247 &
+    37\,346 & 36\,489 & 296\,676 \\
+  collapses & 47\,762 & 41\,452 & 41\,382 & 34\,493 & 41\,452 & 41\,572 &
+    41\,582 & 40\,891 & 330\,586 \\
+  flips & 18\,939 & 16\,304 & 16\,003 & 13\,337 & 16\,042 & 16\,224 &
+    15\,906 & 15\,907 & 128\,662 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Each process makes operations in proportion to the edges it
+owns: about 15 splits, 17 collapses and 6.6 flips a hundred edges owned
+at the start of the splits, on every rank. The spread is the
+partition's, not the remeshing's: six of the 8 processes are within 2\,\% of the mean, one holds 17\,\% more (rank 0)
+and one 17\,\% less (rank 3), as a family of leaves is never cut and a
+process has about 57 of the 456 leaves; on 4, 9\,\% and $-8$\,\%. The
+slowest process is the most loaded one, so the balance alone keeps $E$
+below $1/1.17 = 0.85$ on 8. A finer tree, a weight closer to the work
+(edges, not points), or cut families would even it.
+
+\textbf{The two runs compared.} The npe = 4 row is the weak run's mesh on
+4 processes, so the weak table's npe = 4 row is the same problem; it was
+measured on another day and is slower there (the collapses 17.6\,s
+against 11.0\,s): a laptop's clock and temperature vary between sessions,
+so each study is compared within itself only. A first attempt at this run,
+on a busy machine, spread by 22 to 72\,\% on 8 processes; the one above,
+on an idle machine, by at most 5\,\%.

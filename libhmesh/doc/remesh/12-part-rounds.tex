@@ -1,0 +1,1086 @@
+% remesh.tex, 12-part-rounds (read by remesh.tex)
+
+\chapter{The rounds, call by call}
+\label{ch:partrounds}
+
+The rounds of each partitioned call (splits, moves, flips, collapses),
+then their messages, the work of a round, and why the result is right
+and the same on any number of processes.
+
+\section{The rounds}
+\label{pr:sec:rounds}
+
+All three engines share a shape: candidates decided by their owner,
+announced, winners by a key, made by the decider, the changes to those who
+must know, another round while any process has a candidate, a refresh at
+the end.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.18cm]
+  \node[work] (c) {candidates\\(owned)};
+  \node[msg, right=of c] (a) {A: announce\\(exchange)};
+  \node[work, right=of a] (w) {winners\\(keys / tags)};
+  \node[work, right=of w] (m) {make own\\winners};
+  \node[msg, right=of m] (b) {B: changes\\(1 or 2 exch.)};
+  \node[work, right=of b] (o) {owners\\(S3)};
+  \node[sync, right=of o] (s) {sum: any\\left?};
+  \draw[arr] (c) -- (a); \draw[arr] (a) -- (w); \draw[arr] (w) -- (m);
+  \draw[arr] (m) -- (b); \draw[arr] (b) -- (o); \draw[arr] (o) -- (s);
+  \draw[arr] (s.south) -- ++(0,-0.45) -| node[pos=0.25, below,
+    font=\scriptsize] {another round} (c.south);
+  \node[sync, right=0.5cm of s] (r) {refresh\\(end)};
+  \draw[arr] (s) -- node[above, font=\scriptsize] {none} (r);
+\end{tikzpicture}
+\caption{A round. Orange: peer exchanges, two blocking waits each; red: a
+  reduction over all processes; blue: local work.}
+\end{figure}
+
+\subsection{Splits: \fn{part\_split\_long}}
+\label{pr:sec:splits}
+
+\begin{algorithm}[H]
+  \caption{\fn{part\_split\_long (P, lmax)} on process $me$}
+  \begin{algorithmic}[1]
+    \State owners (S3)
+    \Repeat
+      \State $C \gets$ edges $e$ with $\varrho(e) = me$, $|e| > l_{\max}$,
+        not refused by this call \Comment{a scan of every held edge}
+      \State \textbf{A} (tag 700): each $e \in C$, as 2 global ids, to the
+        owners of the points of the triangles on $e$ (not $me$)
+      \State mark $C$ and the announced edges held here as candidates
+      \State $W \gets \{ e \in C$ : no candidate $f$ on a triangle of
+        $e$ with $\mathrm{key}(f) < \mathrm{key}(e) \}$
+      \ForAll{$e \in W$}
+        \State receivers $\gets$ owners of the points of $e$'s triangles
+          $\cup$ owner of the midpoint
+        \State record the triangles on $e$ and $e$ as global ids; push the
+          triangles' tuples into \fn{mine}
+        \State $p \gets$ \fn{split\_core (M, e, NULL)} \Comment{the
+          one-process split, its tests and fields}
+        \If{refused} mark $e$ refused (its id and length), drop its tuples
+        \Else
+          \State $p$'s global id $\gets (me \ll 44) \mid
+            \mathit{counter}{+}{+}$
+          \State to each receiver: the removals, and the closures of the
+            triangles at $p$
+        \EndIf
+      \EndFor
+      \State the id map rebuilt if points were made
+      \State \textbf{B}: \fn{apply\_changes} (tags 710, 720)
+      \State owners (S3)
+    \Until{the sum of $|C|$ over the processes is 0}
+    \State refresh
+    \State \Return the sum of the splits, or $-1$ on a fault
+  \end{algorithmic}
+\end{algorithm}
+
+On a curve a split's region is its edge alone: no two compete, every
+candidate wins. A refused split (a turned triangle, an edge not fitting its
+cells, a point off the box) is not tried again by the call, as on one
+process.
+
+\subsection{Moves: \fn{part\_moves}, \fn{part\_smooth}, \fn{part\_project}}
+\label{pr:sec:moves}
+
+\begin{algorithm}[H]
+  \caption{\fn{part\_moves (P, to, go, adjust)} on process $me$}
+  \begin{algorithmic}[1]
+    \State $C \gets$ owned points with \fn{go}; the owners fixed through
+      the rounds \Comment{once}
+    \Repeat
+      \State \textbf{A} (tag 730): each $v \in C$, its global id, to the
+        owners of its neighbours (not $me$)
+      \State $W \gets \{ v \in C$ : $\mathrm{key}(v) <
+        \mathrm{key}(u)$ for every candidate neighbour $u \}$
+      \ForAll{$v \in W$}
+        \State \fn{go[v]} $\gets 0$; receivers $\gets$ peers whose leaves
+          meet $v$'s leaf's box (its old leaf)
+        \State \fn{adjust (M, v, to[v])} \Comment{smoothing: the volume's
+          gradient plane, the turns again}
+        \State \fn{hm\_vertex\_move} \Comment{the box, the cells}
+        \State to each receiver: global id and the new position
+      \EndFor
+      \State \textbf{B} (tag 740): the new positions written where held
+      \State $C \gets C \setminus W$
+    \Until{the sum of $|C|$ (before) over the processes is 0}
+    \State owners (S3); refresh
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{Smoothing} (\fn{part\_smooth}): each owned point not kept gets its
+target from the positions as they are (\fn{smooth\_target}, the
+one-process Jacobi step and turn test), then the moves with
+\fn{smooth\_adjust}. \textbf{Projection} (\fn{part\_project}): each owned
+point not kept and not on a face of the box gets its closest point on the
+reference \fn{R} (built by each process from what it holds), then the moves
+with no adjustment.
+
+Why the old leaf's peers suffice: its new owner is among them (a move is
+within the margin: for smoothing, proposition ``a smoothed point stays
+within two ghost cells'' of \fn{hmesh.tex}: under (A1), $|y - x_v|_2 <
+\tfrac23 \lambda h_{\min}$ on a surface and $\lambda h_{\min}$ on a
+curve, as the centroid is within $\tfrac23$ of an edge and the tangent
+and volume projections only shorten the move; so the point stays in the
+owner's leaves or within one cell, inside the two ghost layers, of its old
+leaf, whose touching leaves are peers'; for the projection, proposition ``a
+projected point stays within two ghost cells'': the move is the distance to
+the reference, below one edge if the point or a neighbour lies on it, below
+the smoothing passes' total drift if the point was a vertex of it; within
+one cell after the test's three passes with $\lambda = \frac12$), and so
+are the owners of its neighbours, who move next
+to it (a neighbour is less than a stretched edge away, so its leaf touches
+this one, lemma ``span'' of \fn{hmesh.tex}). A first version also sent to
+the neighbours' owners by name: redundant, so a break of either route
+could not show; it went.
+
+\subsection{Flips: \fn{part\_flip\_valence}}
+\label{pr:sec:flips}
+
+\begin{algorithm}[H]
+  \caption{\fn{part\_flip\_valence (P, sweeps)} on process $me$}
+  \begin{algorithmic}[1]
+    \State owners (S3); each owned point's valence and kind counted here
+      (\fn{valences\_kinds}), sent with its global id (tag 760) to the
+      peers whose leaves meet its leaf's box
+    \For{round $= 0, \ldots, 4\,\mathit{sweeps} - 1$}
+      \State $C \gets$ edges $e = pq$ with $\varrho(e) = me$, two
+        triangles, no junction among $p, q, c, d$, whose flip lowers
+        $\sum (\mathrm{val} - \mathrm{target})^2$ by the valences and kinds
+        known, not refused \Comment{a scan of every held edge}
+      \State tag at each of $p, q, c, d$ $\gets$ the least key of the
+        candidates at it
+      \State \textbf{tags} (tag 750): each tagged point, global id and tag,
+        to the peers whose leaves meet its leaf's box; the least kept
+      \State $W \gets \{ e \in C$ : $e$ holds the tags of $p, q, c, d \}$
+      \ForAll{$e \in W$}
+        \State receivers $\gets$ owners of $p, q, c, d$
+        \State record the triangles on $e$ and $e$; \fn{flip\_core (M, e,
+          val, kind)}
+        \If{refused} mark $e$ refused (its key) \Else
+          \State to each receiver: the removals, the closures of the two
+            new triangles
+        \EndIf
+      \EndFor
+      \State \textbf{B}: \fn{apply\_changes}; owners (S3)
+      \State the owned points' valences counted again; those changed sent
+        (tag 760)
+      \State \textbf{if} the sum of $|C|$ over the processes is 0
+        \textbf{then} stop
+    \EndFor
+    \State refresh
+  \end{algorithmic}
+\end{algorithm}
+
+Two flips conflict if their quads share a point (each flip moves an edge
+from $p$, $q$ to $c$, $d$): then each flip of a round sees valences no other
+changes, lowers the sum, and the rounds end. The valences and kinds are the
+whole mesh's, from the owners (a ghost point's held edges are not all its
+edges). The kinds do not change in flips; the valences are sent again where
+they change.
+
+
+\subsection{Collapses: \fn{part\_collapse\_short}}
+\label{pr:sec:collapses}
+
+A collapse of $e = ab$ removes $b$ and everything at it, moves $a$ to the
+midpoint $\bar x$ and makes again on $a$ the triangles (a surface) or edges
+(a curve) that were at $b$, but those on $e$. The one-process tests
+(\fn{collapse\_allowed (M, e, a, b, }$\bar x$\fn{, lmax)}, \fn{hmesh-remesh.c},
+called by \fn{collapse\_core}) read more than the edge's star. All run on
+the mesh as it is, before anything changes; one failing refuses the
+collapse, and the mesh is left bit for bit.
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l X X@{}}
+  \toprule
+  & condition & why \\
+  \midrule
+  0 & (\fn{collapse\_core}) $m = 1$ or $2$; $e$ alive; $\bar x$ in the
+    domain's box (\fn{hm\_inside})
+    & the point must stay in the tree \\
+  1 & $a$ and $b$ are inner points (\fn{inside\_point}): a surface, three
+    edges or more, each with exactly two triangles; a curve, exactly two
+    edges
+    & no boundary (after a clip), junction or open star is collapsed onto
+    or away \\
+  \midrule
+  \multicolumn{3}{@{}l}{\emph{a surface ($m = 2$): $e$ in the triangles
+    $(a, b, c)$ and $(b, a, d)$}} \\
+  2 & $e$ has exactly two triangles, and $c \ne d$
+    & a manifold edge \\
+  3 & the \emph{link condition}: the neighbours common to $a$ and $b$ are
+    exactly $c$ and $d$ (two of them)
+    & a third, $u$, would leave the edge $(a, u)$ twice: a fold, a
+    non-manifold \\
+  4 & $c$ and $d$ have four edges or more each
+    & each loses one ($cb$ joins $ca$): three are left \\
+  5 & $|E(a)| + |E(b)| \ge 7$
+    & $a$ has $|E(a)| + |E(b)| - 4$ edges after ($e$ counted twice,
+    $cb$, $db$ joined): three at least \\
+  6 & no triangle turns: each triangle of $\St(a) \cup \St(b)$ but the two
+    on $e$, with $a$ and $b$ at $\bar x$, keeps its normal within
+    \fn{HM\_REMESH\_TURN} (a cosine, $0.5$: $60^\circ$) of before and is
+    not flat (\fn{turns}; one flat before is let be)
+    & no fold or inverted triangle \\
+  \midrule
+  \multicolumn{3}{@{}l}{\emph{a curve ($m = 1$): $u$ the other neighbour
+    of $b$, $w$ of $a$}} \\
+  7 & $u \ne w$; $u \ne a$; $u$ not a neighbour of $a$
+    & no closed curve of three edges (to two edges on the same points),
+    of two, nor an edge $(a, u)$ twice \\
+  \midrule
+  8 & each edge at $a$ after, $(\bar x, u)$ for every neighbour $u$ of
+    $a$ or $b$: $|\bar x - x_u| \le l_{\max}$ (when $l_{\max} > 0$), and
+    it fits its cells (\fn{fits}: \fn{hm\_edge\_fits} under
+    \fn{-DEULERIAN\_LAGRANGIAN}, else true)
+    & no edge the splits would split again; edges shorter than their
+    cells \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+Not tested here: the volume (\fn{hm\_remesh} keeping it moves $\bar x$
+after); the triangles' shape but their turning (angles, aspect); and
+conflicts with other collapses, the rounds' business (tags on $V(e)$,
+below): \fn{collapse\_allowed} says whether one collapse, alone, is valid.
+So the decider needs $\St(a)$, $\St(b)$ and the edges at $c$ and $d$, whole.
+It owns one of $a$, $b$ (the min rule), whose star it holds whole; the other
+end and $c$, $d$ may be ghosts here with stars held in part. Until
+2026-12-15 each round \emph{fetched} them from their owners first; now their
+owners push the parts the decider lacks, which they can tell
+(section~\ref{pr:sec:nofetch}).
+
+The round as built is algorithm~\ref{pr:alg:collapse}
+(section~\ref{pr:sec:nofetch}).
+
+
+\textbf{The conflict} is at distance two (chapter~\ref{sec:batch}): two
+collapses conflict if their regions $V(e)$ and $V(f)$ share a point. With
+disjoint regions each one's tests and result read nothing the other
+changes: a triangle or edge that $e$'s collapse changes has $a$ or $b$
+(of $e$) as a point; were it in $f$'s star, or an edge at $f$'s $c$ or $d$,
+or were the moved $a$ a neighbour of $f$'s ends, a point of $e$ would be in
+$V(f)$.
+
+\textbf{The key}: \fn{edge\_key (M, e, lmin, -1)}: the length class
+$\lfloor 2 \log_2 (|e| / l_{\min}) \rfloor$, the shorter first, then the
+hash of the two positions; ties by the positions (\fn{key\_cmp}). The
+least candidate of all wins its round, so the rounds end: at most one a
+point.
+
+\textbf{Refused}: a winner refused by \fn{collapse\_core} (its tests
+passed on the same region: not expected) is recorded with its length and
+not tried again by the call; a candidate failing the tests is not a
+candidate this round and is tested again in the next (its region may
+change).
+
+\textbf{The global id.} \fn{collapse\_core} makes $a$'s fields between $a$'s
+and $b$'s (\fn{point\_fields\_between}); the partition's global id is a
+point field (not real: the nearer end's), so $a$ could take $b$'s id: the
+rounds put $a$'s back (a bug the test found: on three processes the
+receivers' entries named a dead point).
+
+\textbf{The fetch} (until 2026-12-15), why: the owners hold their points' stars whole and
+current (proposition~\ref{pr:prop:ownerstars}); a copy here may miss
+triangles (held is not whole). What is held here is current
+(proposition~\ref{pr:prop:current}), so the stars received are inserted
+over it, with nothing dropped first.
+
+\textbf{Before (to 2026-12-14): removals, a reset and closures.} Each
+winner sent its removals (the tops at $b$, the edges at $b$, $b$), a record
+of level $-1$ that made the receivers drop the tops at $a$ (a \emph{reset}),
+and the closures of the tops at $a$, to the owners of $V(e)$'s points and of
+$\bar x$ only. Other holders kept \emph{stale ghosts}: copies of triangles
+changed by collapses they were not told of. The reset was there because
+the move could make a receiver $a$'s new owner while it held such a stale
+copy of $a$'s star (found by the benchmark on 4 and 8 processes); the fetch
+dropped the copies at the fetched points for the same reason; the refresh
+dropped the rest at the end. The records below replace all three.
+
+% ----------------------------------------------------------------------
+\subsection{Collapses told as records: the replay}
+\label{pr:sec:replay}
+
+A winner tells the processes that may hold a part of its region what it
+did, in a few dozen bytes, and each replays it on what it holds. This was
+the first step, with the fetch kept: its propositions hold for it as
+stated; section~\ref{pr:sec:nofetch} then removes the fetch and keeps a
+stronger invariant. Nothing is
+removed and sent again whole, no star is reset, and no stale copy is left
+anywhere. This section gives the map, why replaying it on a part is exact,
+who must be told, and why the held copies stay current from round to round.
+
+\begin{definition}[a collapse as a map]
+\label{pr:def:map}
+Let $e = ab$, with $c$, $d$ the points opposite $e$ (a surface). The
+collapse of $b$ onto $a$ is the vertex map $\varphi(b) = a$, $\varphi(v) = v$
+otherwise, applied to every simplex: $\varphi(\sigma)$ is $\sigma$ with $b$
+relabelled $a$. A simplex holding both $a$ and $b$ (the edge $e$, the
+triangles on $e$) becomes \emph{degenerate} and is dropped. The mesh after
+is $K' = \{\varphi(\sigma) : \sigma \in K$, not degenerate$\}$, with:
+\begin{itemize}
+  \item each $\varphi(\sigma)$ carrying the fields of $\sigma$, except
+    $(a, u)$ for $u \in \{c, d\}$, which has two preimages, $(a, u)$ and
+    $(b, u)$, and keeps its own;
+  \item $a$ at $\bar x$, with the point fields $\bar f$ made between $a$'s and
+    $b$'s (its global id kept).
+\end{itemize}
+\fn{collapse\_map (M, a, b, x, fp, keep, nkeep, keepf, replay)} computes
+this on the copy at hand; \fn{collapse\_core} calls it after the tests, so
+the decider and every receiver run the same code.
+\end{definition}
+
+\begin{lemma}[two preimages]
+\label{pr:lem:preimages}
+If the collapse passes the tests (table above), then only the edges
+$(a, c)$ and $(a, d)$ of $K'$ have two non-degenerate preimages.
+\end{lemma}
+
+\begin{proof}
+A simplex $\tau \ni a$ of $K'$ has the preimages $\tau$ and $\tau[a \to b]$.
+Both are in $K$ only if every other point of $\tau$ is a neighbour of both
+$a$ and $b$, that is in $\{c, d\}$ (test 3, the link condition). For an
+edge this gives $(a, c)$ and $(a, d)$. For a triangle it gives $(a, c, d)$
+and $(b, c, d)$ both in $K$. Then $c$'s star holds $(a, b, c)$,
+$(a, c, d)$ and $(b, c, d)$, a closed fan of three edges, so $c$ has
+valence 3, which test 4 refuses. On a curve ($m = 1$), test 7 excludes a
+common neighbour, so no edge has two preimages.
+\end{proof}
+
+\begin{proposition}[replay on a part is exact]
+\label{pr:prop:replay}
+Let a process hold $S \subseteq K$, closed under faces, every simplex a
+current copy. Replaying the record
+\[
+  \bigl(\mathrm{gid}(a),\ \mathrm{gid}(b),\ \bar x,\ \bar f,\
+  (\mathrm{gid}(u), \text{fields of } (a, u))_{u \in \{c, d\}}\bigr)
+\]
+on $S$ gives $S' = \{\varphi(\sigma) : \sigma \in S$, not degenerate$\}$.
+$S'$ is a subset of $K'$, closed under faces, and every simplex of $S'$ has
+the points, position and fields it has in $K'$. The receiver gets exactly
+the image of what it held, no more.
+\end{proposition}
+
+\begin{proof}
+\emph{Subset and closure.} $\varphi$ acts on each simplex on its own. The
+faces of $\varphi(\sigma)$ are the images of the faces of $\sigma$, and a
+face of a non-degenerate simplex is not degenerate. So $S' \subseteq K'$,
+and $S'$ is closed under faces.
+
+\emph{Fields.} By lemma~\ref{pr:lem:preimages}, every $\tau \in S'$ but
+$(a, c)$ and $(a, d)$ has a single preimage $\sigma \in S$. That
+$\sigma$'s copy is current, so $\tau$ gets the fields it has in $K'$.
+
+\emph{The merged edges.} For $\tau = (a, u)$, $u \in \{c, d\}$: if the
+receiver holds $(a, u)$, its own current copy is kept, as in $K'$. If it
+holds only $(b, u)$, the record carries the decider's $(a, u)$ fields
+(\fn{keep}, \fn{keepf}).
+
+\emph{The point $a$.} Its position and fields come from the record. If the
+receiver held $b$ but not $a$, $a$ is added with its global id
+(\fn{hm\_part\_point\_add}). If it held neither, nothing is done.
+
+The orientations of the made simplices are those of their preimages, in
+the replay as in the decider's copy.
+\end{proof}
+
+\emph{Held sets.} $\mathcal{A}_r$ is the set of tops $t$ such that $r$ owns
+a point of $t$, or $t$'s box, grown by half the largest cell at its points
+(\fn{top\_box}, as \fn{grown\_box} in \fn{hmesh-mpi.c}), meets one of $r$'s
+leaves. The refresh makes each process hold $\mathcal{A}_r$, closed under
+faces (with the min rule, a top $r$ owns has a point $r$ owns).
+
+\begin{definition}[the receivers]
+\label{pr:def:receivers}
+For a winner $e = ab$ decided by $p$, $R(e)$ is the set of peers whose
+leaves the grown box of a top at $a$ or $b$ meets (every peer, if a box
+cannot be made here), without $p$. $p$ computes it before the collapse,
+from $\St(a) \cup \St(b)$, which it holds whole after the fetch.
+\end{definition}
+
+\begin{lemma}[the owners are among the receivers]
+\label{pr:lem:receivers}
+$R(e) \cup \{p\}$ holds (1) the owner of every point of $V(e)$, and (2) the
+owner of the midpoint $\bar x$.
+\end{lemma}
+
+\begin{proof}
+(1) A point $v \in V(e)$ is a point of a top $t$ at $a$ or $b$, so it lies
+in $t$'s box, and in a leaf of its owner. The box meets that leaf (closed
+comparisons, \fn{meets} in \fn{hmesh-mpi.c}). (2) $\bar x$ lies on the
+segment $ab$, in the box of every top on $e$ (on a curve $e$ is itself a
+top at $a$), and in a leaf of its owner.
+\end{proof}
+
+A first version also sent to the owners of $V(e)$ and of $\bar x$ by name:
+by the lemma this was redundant, so breaking either route showed nothing
+(table~\ref{pr:tab:replaybreaks}), and it went.
+
+\begin{proposition}[every held copy is current]
+\label{pr:prop:current}
+At the start of every round of \fn{part\_collapse\_short}, on every process
+$r$:
+\begin{enumerate}
+  \item[(H1)] every simplex $r$ holds is a current copy;
+  \item[(H2)] every top $r$ holds is in $\mathcal{A}_r$.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+By induction on the rounds. At the call's start both hold: each call
+before ends with the refresh, which sends current copies of
+$\mathcal{A}_r$ and drops the rest.
+
+Assume (H1) and (H2) at the start of a round. The fetch inserts the
+owners' stars, current copies (by (H1) at the owners), so (H1) still
+holds, though (H2) may not for what was fetched.
+
+A winner $e = ab$ changes exactly the simplices holding $a$ or $b$. Take a
+process $r \notin R(e) \cup \{p\}$ holding one of them. Then:
+\begin{itemize}
+  \item $r$ holds a top $t$ at $a$ or $b$: a point or edge is held only as
+    a face of a held top or as owned, and owning a point of $V(e)$ puts
+    $r$ in $R(e)$ (lemma~\ref{pr:lem:receivers}).
+  \item $t$ was not held at the round's start. Otherwise (H2) gives a point
+    of $t$ owned by $r$ (lemma~\ref{pr:lem:receivers}) or a grown box
+    meeting $r$'s leaves (definition~\ref{pr:def:receivers}). $p$ computes that box from its own copy, which is current,
+    so equal to $r$'s.
+  \item So every top at $a$ or $b$ that $r$ holds came with this round's
+    fetch, and $r$ owns none of their points, and their boxes meet none of
+    $r$'s leaves. At the end of the round \fn{drop\_unreached} evaluates
+    the same two tests on $r$'s copies. Those copies are unchanged (no
+    record reached $r$), and their points are moved by no other winner,
+    since regions are disjoint. The tests fail as at $p$, so the copies
+    are dropped, then their faces left bare, $a$ and $b$ among them.
+\end{itemize}
+Every receiver replays the record: its copy becomes $K'$'s by
+proposition~\ref{pr:prop:replay}. Replays of different winners touch
+disjoint sets of simplices, so their order does not matter. The closures
+for $\bar x$'s owner are current copies of $K'$. This gives (H1) at the
+round's end.
+
+(H2) is restored by \fn{drop\_unreached}, which keeps exactly the tops in
+$\mathcal{A}_r$ (with the owners recomputed, S3), and the faces still in
+use.
+\end{proof}
+
+\begin{proposition}[owners hold their stars whole]
+\label{pr:prop:ownerstars}
+At the start of every round, the owner of each point $v$ holds every top
+at $v$.
+\end{proposition}
+
+\begin{proof}
+At the call's start this is proposition ``stars''. In a round, a point
+outside every winner's region keeps its star and its owner, and the drop
+keeps every top with a point owned here.
+
+For $v \in V(e)$, $v \ne a$: its owner is a receiver
+(lemma~\ref{pr:lem:receivers}). Every top at
+$v$ after the collapse is the image of a top at $v$ before. By
+proposition~\ref{pr:prop:replay}, replaying on the whole star gives the
+whole star.
+
+For $a$: its owner after is that of $\bar x$. If that is $p$, $p$ held
+$\St(a)$ and $\St(b)$ whole and made $\St(a)$ after itself. Otherwise the
+owner receives the closures of all tops at $a$. $b$ is gone.
+\end{proof}
+
+\begin{proposition}[the same decisions as before]
+\label{pr:prop:sameold}
+The records change what the non-deciders hold of a region, not what any
+decision reads. The winners, their results and the mesh after the final
+refresh are bit for bit those of the removals-and-closures scheme.
+\end{proposition}
+
+\begin{proof}
+A round's decisions read:
+\begin{itemize}
+  \item the owned edges and their lengths;
+  \item the stars of $a$, $b$, $c$ and $d$, owned or fetched whole from
+    their owners;
+  \item the tags, set from the candidates' regions inside those stars.
+\end{itemize}
+In both schemes these are the current stars (proposition~\ref{pr:prop:current}
+here; the reset and the fetch's drop before), and the owners' copies are
+the same. The refresh rebuilds the ghosts from the owners.
+\end{proof}
+
+\emph{Checked:} in \fn{test\_part\_remesh.c}, 2D and 3D, the reference
+meshes written by one process after each of the test's seven stages (the
+two collapse stages among them) are byte for byte those of the old code.
+On 2, 3 and 4 processes, every stage is equal to one process and the held
+sets are equal to the brute-force ones. Six deliberate breaks are listed
+in table~\ref{pr:tab:replaybreaks}.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  break (one line each) & 2D, 3 / 4 processes & 3D, 3 processes \\
+  \midrule
+  no box receivers & 33 / 47 not current & 225 not current, 17 checks \\
+  no \fn{drop\_unreached} & passes & 160 not current, 6 checks \\
+  no owners of $V(e)$ by name & passes & passes (lemma~\ref{pr:lem:receivers}) \\
+  no owner of $\bar x$ by name & passes & passes (lemma~\ref{pr:lem:receivers}) \\
+  no closures to $\bar x$'s owner & passes & passes (never arises) \\
+  no kept-edge fields & -- & passes (no edge field) \\
+  \bottomrule
+\end{tabular}
+\caption{The replay's deliberate breaks, built with \fn{-DHM\_REMESH\_CHECK}:
+after each round every top held and not owned is sent to its owner, who
+must hold it with the same positions (\fn{check\_current}); ``not
+current'' counts the lines reporting such tops. The two routes by name
+went: they are implied by the boxes. The closures to $\bar x$'s owner
+stay: they make proposition~\ref{pr:prop:ownerstars} hold, but $\bar x$ is
+within half a cell of $b$, so its owner held those tops already in every
+case met. The test has no user field on edges.}
+\label{pr:tab:replaybreaks}
+\end{table}
+
+\textbf{The overlap check.} Each process marks the points of its winners'
+regions before collapsing (\emph{busy}). A record naming a busy point as
+$a$ or $b$ means two winners whose regions share a point, a bug, and is
+reported, as the old code reported a top removed twice.
+
+\textbf{What is gone}, with what remains:
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}X X@{}}
+  \toprule
+  before & after \\
+  \midrule
+  removals (tag 710) and closures of the tops at $a$ (720) to the owners
+    of $V(e)$ and of $\bar x$, by name
+    & one record of $16 + 8D + 4 + b_0 + n_u (8 + b_1)$ bytes ($b_k$ the
+    fields of level $k$, $n_u \le 2$) to $R(e)$; closures only to $\bar x$'s
+    owner, if not $p$ \\
+  the reset record (level $-1$)
+    & none: no copy of $a$'s star is stale \\
+  the fetch's drop of the copies at the fetched points
+    & none: inserted over current copies \\
+  stale ghosts, cleaned in \fn{apply\_changes} and dropped by the refresh
+    & none; the round's fetched copies that no one updates are dropped at
+    its end (\fn{drop\_unreached}, a scan of the held tops) \\
+  two exchanges at the end of a round & one (tag 800) \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Before and after, measured} (\fn{bench\_part\_remesh}, 3D, about
+$10^5$ triangles a process, the collapse call; 2026-12-15, on a machine
+also running a test on 4 of its 16 cores):
+\begin{center}
+\small
+\begin{tabular}{@{}r l r r r r r@{}}
+  \toprule
+  processes & & collapses & time (s) & MPI max (s) & bytes & messages \\
+  \midrule
+  2 & old & 156188 & 11.11 & 0.29 & 183.7 MB & 593 \\
+    & new & 156188 & 11.19 & 0.33 & 182.3 MB & 490 \\
+  4 & old & 330678 & 11.60 & 1.41 & 809.9 MB & 2990 \\
+    & new & 330678 & 11.94 & 1.73 & 806.3 MB & 2526 \\
+  8 & old & 587617 & 26.25 & 11.00 & 2596 MB & 14670 \\
+    & new & 587617 & 28.00 & 10.54 & 2589 MB & 12492 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The same collapses. Messages drop by 15 to 17\,\% (one exchange a round
+less), bytes by under 1\,\%, and the time does not change beyond the
+noise: the scan of \fn{drop\_unreached} costs about what the removals
+saved. The removals and closures were a small part of the traffic. Counted by
+tag (section~\ref{pr:sec:nofetch}), the rest was not mostly the fetch, as
+first guessed from the totals, but the tags: 84\,\%, against 15\,\% for
+the fetched stars.
+
+% ----------------------------------------------------------------------
+\subsection{Collapses without a fetch}
+\label{pr:sec:nofetch}
+
+The records of section~\ref{pr:sec:replay} kept the fetch, and the
+per-tag counts below showed that neither the fetch nor the records were
+the main cost: the tags were. This section removes the fetch, sends the
+tags to the few processes that can use them, and keeps the work of a round
+to what changed. The decisions are the same, so the mesh is bit for bit
+that of the two earlier versions.
+
+\textbf{The invariant.} $\mathcal{A}_r$ is the set of tops $t$ such that
+$r$ owns a point of $t$, or $t$'s grown box meets one of $r$'s leaves
+(section~\ref{pr:sec:replay}). The rounds keep:
+\begin{enumerate}
+  \item[(H1)] every simplex held is a current copy;
+  \item[(H)] the tops $r$ holds are exactly $\mathcal{A}_r$ (H2: no more;
+    H3: no fewer).
+\end{enumerate}
+The refresh makes (H) true at a call's start: it sends each process
+$\mathcal{A}_r$ and drops the rest. The rounds before this section kept
+(H2) and (H1) only. So a process $o$ can tell, with no message, what
+another process $q$ holds: \fn{top\_holders (P, np, peer, t)} computes the
+set of peers whose $\mathcal{A}$ has $t$, from $t$'s points' owners and its
+box.
+
+\begin{proposition}[the pushes give the whole stars]
+\label{pr:prop:pushwhole}
+At a round's start, let the owner $o$ of every point $v$ send, for each
+short edge $f$ (held at $o$) decided by $q \ne o$ with $v$ an end of $f$ or
+a point opposite $f$, the tops of $\St(v)$ not in $\mathcal{A}_q$. Assume
+(H) and (H1). Then every decider holds the stars of $a$, $b$, $c$ and $d$
+of each of its candidates whole and current.
+\end{proposition}
+
+\begin{proof}
+Let $q$ decide $f$ and need $\St(v)$, for $v$ one of $f$'s $a$, $b$, $c$,
+$d$. $f$ is an edge of a top at $v$, so $o$, who holds $\St(v)$ whole
+(proposition~\ref{pr:prop:ownerstars}), holds $f$. $o$ keeps every short
+edge it holds in a list (below), so it finds $f$, with $q$'s length and
+owner (exact copies; geometric owners). By (H), $q$ holds exactly the tops
+of $\St(v)$ in $\mathcal{A}_q$, and $o$ sends the others, current by (H1).
+If $o = q$, $q$ holds $\St(v)$ whole already.
+\end{proof}
+
+A star $q$ holds whole costs nothing: no request, and no top it holds.
+That is the common case:
+
+\begin{proposition}[no fetch for the ends]
+\label{pr:prop:nofetch}
+Let $p$ own $a$, with $a$ in one of $p$'s leaves, and let
+$|ab| \le h(b)/2$, where $h(b)$ is the cell at $b$. Then $p$ holds
+$\St(a)$ and $\St(b)$ whole and current, with no fetch.
+\end{proposition}
+
+\begin{proof}
+$p$ holds $\St(a)$ whole (proposition~\ref{pr:prop:ownerstars}). A top $t$
+at $b$ has a box that, grown by at least $h(b)/2$, contains every point
+within $h(b)/2$ of $b$, so $a$, which lies in $p$'s leaf. So $t \in
+\mathcal{A}_p$, and by (H2) and the refresh's construction $p$ held $t$ at
+the call's start. Since then, $t$ was either changed by a collapse, and
+$p$, holding it, was told (proposition~\ref{pr:prop:current}), or made by
+one at $b$ in $b$'s new star. Every top at $b$ is thus held and current,
+which (H3) gives.
+\end{proof}
+
+
+Proposition~\ref{pr:prop:push} (the push rule, as first stated) is the
+rule above without the filter by $\mathcal{A}_q$:
+
+\begin{proposition}[the stars pushed, not asked for]
+\label{pr:prop:push}
+Let the owner $o$ of $v$ send $\St(v)$ to $q \ne o$ whenever some edge $f$
+of a top at $v$ has $|f| < l_{\min}$ and $\varrho(f) = q$. Then $q$
+receives every star it would have asked for (tag 770), and possibly more:
+for the edges $q$ refused earlier in the call, and at junctions, where
+more than two points are opposite an edge.
+\end{proposition}
+
+\begin{proof}
+$q$ asks for $v$ exactly when $v \in \{a, b, c, d\}$ of an owned short
+edge $f$, that is, when $f$ is an edge of a top at $v$: $v$ is an end of
+$f$, or the point opposite $f$ in a triangle at $v$. $o$ holds $\St(v)$
+whole and current, so it sees every such $f$ with $q$'s length and owner
+(positions are exact copies, owners geometric).
+\end{proof}
+
+The push saves the request exchange (770): one exchange a round less.
+
+
+
+\begin{proposition}[the pushed tops go before the records]
+\label{pr:prop:pushdrop}
+Let each process, after its own collapses and before it replays others'
+records, drop the pushed tops not in $\mathcal{A}$ here (\fn{drop\_at}),
+with their bare faces. Then when the records are replayed, the tops each
+process holds at the winners' points $a$, $b$ are exactly those in its
+$\mathcal{A}$.
+\end{proposition}
+
+\begin{proof}
+Pushes add tops outside $\mathcal{A}$, and only they do. The tops at
+another winner's $a$ or $b$ are not changed by this process's collapses
+(the regions are disjoint), so their membership in $\mathcal{A}$ here is
+as at the round's start.
+\end{proof}
+
+\textbf{The receivers}, from (H): the peers whose $\mathcal{A}$ has a top at
+$a$ or $b$, before the collapse. These are exactly the processes holding
+such a top, by (H) and proposition~\ref{pr:prop:pushdrop}. Lemma
+\ref{pr:lem:receivers} still places the owners of $V(e)$ and of $\bar x$
+among them.
+
+\begin{proposition}[the closures keep (H3)]
+\label{pr:prop:closures}
+For each top $t'$ at $a$ after the collapse, let the decider send $t'$'s
+closure to the peers $q$ with $t' \in \mathcal{A}_q$ after, and no
+preimage of $t'$ (a top $t$ with $\varphi(t) = t'$) in $\mathcal{A}_q$
+before. Then after the records and closures each process holds every top
+of its $\mathcal{A}$.
+\end{proposition}
+
+\begin{proof}
+A top not at $a$ after the collapse has its points, positions and owners
+unchanged, so its membership in every $\mathcal{A}$ is unchanged. A top $t'$
+at $a$ in $\mathcal{A}_q$ after: if a preimage $t$ was in $\mathcal{A}_q$
+before, $q$ held $t$ (by (H)), and it is a receiver, so it replays the
+record and holds $\varphi(t) = t'$ (proposition~\ref{pr:prop:replay}).
+Otherwise it receives $t'$. The decider finds the preimages by their
+points' global ids with $b$ read as $a$ (\fn{mapped\_key}), and their
+holders were computed before the collapse.
+\end{proof}
+
+(H2) after the round: the tops at the changed points, $a$ for every
+collapse made or replayed here and every closure received, are tested
+against $\mathcal{A}$ here and dropped if outside (\fn{drop\_at}). Nothing
+else changed. So (H) holds at the next round's start, and with (H1) by
+proposition~\ref{pr:prop:current}. This replaces the scan of every held
+top by \fn{drop\_unreached}.
+
+\begin{proposition}[who needs a tag]
+\label{pr:prop:tagradius}
+Let $p$ decide a candidate $e$ with $v \in V(e)$. Then one of $p$'s leaves
+meets the box of half-width $\lambda h(v) + l_{\min}$ around $v$, where
+$\lambda$ is \fn{HM\_EDGE\_FACTOR} (1) and $h(v)$ the cell at $v$.
+\end{proposition}
+
+\begin{proof}
+$p$ owns an end $u$ of $e$, in one of its leaves. $v$ is a point of a top
+at an end $w$ of $e$, so $|v - w| \le$ an edge at $v$, less than $\lambda
+h(v)$ under \fn{-DEULERIAN\_LAGRANGIAN} (an edge is shorter than
+$\lambda$ times the smaller of its cells). And $|w - u| \le |e| < l_{\min}$.
+\end{proof}
+
+So the tag at $v$ goes to the peers whose leaves that box meets
+(\fn{near\_peers}). The old rule sent it to the peers touching $v$'s leaf
+of the tree, a block of $16^3$ cells: every tagged point of a block on a
+partition's border went to all the block's neighbours.
+
+\textbf{The short edges, listed once.} A collapse makes no edge shorter
+than $l_{\min}$? It can. With $l_{\min} = 1$, $a = (0, 0)$, $b = (0.8, 0)$
+and a neighbour $u = (0.4, 0.95)$ of both, $|au| = |bu| \approx 1.03$
+before, and $|\bar x u| = 0.95$ after. A collapse also changes the owners
+of the edges at $a$ (its owner is now $\bar x$'s). But it changes lengths,
+owners and opposite points only at the tops at $a$. So the list $S$ of the
+short edges held is made once per call (a scan of every edge). After each
+round the dead and long edges leave it, and the short edges of the tops at
+the changed points join it (\fn{short\_update}). The candidates are the
+edges of $S$ owned here, and the pushes read $S$. A round's work no longer
+scans the mesh, but for the tests of every candidate.
+
+\begin{proposition}[the push condition]
+\label{pr:prop:pushcond}
+Let $q$ decide $f$ and own its end $u$, in one of $q$'s leaves, and let $v$
+be one of $f$'s $a$, $b$, $c$, $d$ with $|u - v| \le h(v)/2$. Then every top
+at $v$ is in $\mathcal{A}_q$, and $v$'s owner pushes nothing for it.
+\end{proposition}
+
+\begin{proof}
+A top $t$ at $v$ has its box grown by half the largest cell at its points,
+at least $h(v)/2$; the box holds $v$, so the grown box holds every point
+within $h(v)/2$ of $v$ in each coordinate, $u$ among them. $u$ lies in a leaf
+of $q$, which the box therefore meets.
+\end{proof}
+
+The owner tests it with one distance and one cell size (\fn{near\_enough},
+with $0.49\,h(v)$ for a margin against the rounding of the boxes), before
+looking at any top. In the benchmark the condition holds for every point
+(no top was ever pushed), so the pushes cost a scan of the short edges and
+nothing else.
+
+\begin{proposition}[a test's result is kept]
+\label{pr:prop:keeptest}
+The result of \fn{collapse\_allowed} for $e$, and $e$'s key, can change
+only if one of $e$'s $a$, $b$, $c$, $d$ is a point moved or removed by a
+collapse, or a neighbour of one.
+\end{proposition}
+
+\begin{proof}
+The tests read $\St(a)$ and $\St(b)$ (points, positions, the triangles of
+every edge at $a$ and $b$), the edges at $c$ and $d$, and the cells and the
+box at fixed positions. The key reads $a$'s and $b$'s positions. A
+collapse $\varphi$ of $b'$ onto $a'$ changes the tops at $a'$ and $b'$ and
+$a'$'s position, and nothing else. $\St(a)$ changes only if a top at $a$
+holds $a'$ or $b'$, that is if $a \in N[a'] \cup N[b']$; after the
+collapse that is $a \in N[a']$ ($b'$'s neighbours are $a'$'s). The same
+holds for $b$, $c$ and $d$.
+\end{proof}
+
+So each process keeps, by edge id, the result of its candidates' tests
+(failed, or passed with its key). After each round it forgets those of
+every edge of a top at a changed point $a'$ or a neighbour of one. These
+are the edges with an end or an opposite point in $N[a']$: an end $w$ of
+$e$ in $N[a']$ puts $e$ in a top at $w$, and so does an opposite point. A
+candidate whose stars came by a push is not kept (\fn{near\_enough} fails
+for one of its points): the changes in its pushed parts are not seen here.
+A new edge at $a'$, or an id used again, is an edge of a top at $a'$, so it
+is forgotten too. The winners and losers of each round are the same as
+when every candidate is tested again, so the mesh is the same bit for
+bit.
+
+\textbf{Owners} likewise: \fn{hm\_part\_set\_owners} once per call. In a
+round, \fn{own\_top} sets the owners again at the tops at the changed
+points and at the pushed points only.
+
+\begin{algorithm}[H]
+  \caption{\fn{part\_collapse\_short (P, lmin, lmax)} on process $me$}
+  \label{pr:alg:collapse}
+  \begin{algorithmic}[1]
+    \State owners (S3); $S \gets$ the short edges held \Comment{once}
+    \For{round $= 0, 1, \ldots$}
+      \State \textbf{pushes} (tag 770): for $f \in S$ with $q =
+        \varrho(f) \ne me$, each of $f$'s $a$, $b$, $c$, $d$ owned here:
+        its global id and the closures of its tops not in $\mathcal{A}_q$
+      \State the pushes inserted; owners at the pushed points
+      \State $C \gets \{ e \in S$ : $\varrho(e) = me$, $|e| < l_{\min}$, not
+        refused, $\bar x$ inside, \fn{collapse\_allowed}$\}$
+      \State tag at each point of $V(e)$, $e \in C$ $\gets$ the least key
+      \State \textbf{tags} (tag 790): to the peers within $\lambda h(v) +
+        l_{\min}$ of $v$; the least kept
+      \State $W \gets \{ e \in C$ : $e$ holds the tags of all of $V(e)\}$
+      \ForAll{$e \in W$}
+        \State receivers $\gets$ the holders of the tops at $a$ and $b$;
+          their keys
+        \State \fn{collapse\_core}; $a$'s global id back; owners at $a$
+        \State the record to the receivers; each top at $a$ to the peers
+          whose $\mathcal{A}$ it enters with no preimage there
+      \EndFor
+      \State drop at the pushed points and at the $a$'s: tops not in
+        $\mathcal{A}$ here
+      \State \textbf{records} (tag 800): replayed; the closures inserted;
+        owners and drop at the changed points
+      \State $S \gets$ \fn{short\_update}
+      \State \textbf{if} the sum of $|C|$ over the processes is 0
+        \textbf{then} stop
+    \EndFor
+    \State owners (S3); refresh
+  \end{algorithmic}
+\end{algorithm}
+
+\emph{Checked} with \fn{-DHM\_REMESH\_CHECK} after each round
+(\fn{check\_held\_sets}): (H1) each top held and not owned is held by its
+owner with the same positions; (H2) each top held is in $\mathcal{A}$ here;
+(H3) each owned top is held by every peer whose $\mathcal{A}$ has it. On 1 to 4
+processes, 2D and 3D: no fault; the seven reference meshes byte for byte
+those of the old code.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  break (one line each) & 2D, 3 / 4 processes & 3D, 3 processes \\
+  \midrule
+  no pushes & passes & passes (none needed) \\
+  pushed tops not dropped & passes & passes (none pushed) \\
+  no closures & 8 / 14 faults & 225 faults \\
+  no drop after the replay & passes & 221 faults \\
+  no owners after the replay & passes / 6 faults & 101 faults \\
+  records to nobody & 39 / 52 faults & 72 faults \\
+  tag radius without $l_{\min}$ & passes & passes \\
+  short list not updated (``made once'') & passes & 2 checks: other collapses \\
+  kept test results never forgotten & 2 checks / 2 checks & another mesh \\
+  forgotten at the moved points only & passes & another mesh \\
+  \bottomrule
+\end{tabular}
+\caption{Deliberate breaks of the round without a fetch, built with
+\fn{-DHM\_REMESH\_CHECK} (\fn{check\_held\_sets}); ``faults'' counts the
+lines reporting a held set wrong. The pushes are never needed here: an
+instrumented run of the benchmark on 4 processes looked at 452384 tops to
+push and pushed none (proposition~\ref{pr:prop:nofetch}: every edge is
+shorter than half the cells at its ends), so neither push break can show.
+The tag radius's $l_{\min}$ term is needed by the proof, not by these
+meshes: $\lambda h(v)$ alone is far above an edge. A list of short edges
+made once and never updated misses the edges a collapse shortens or hands
+over, and the count of collapses differs. The kept results (proposition
+\ref{pr:prop:keeptest}) broken: run on one process in 3D, whose final mesh
+differs from the reference (176726 and 165666 triangles, not 161202); a
+curve's tests rarely see a neighbour's move.}
+\label{pr:tab:nofetchbreaks}
+\end{table}
+
+\textbf{Measured} (\fn{bench\_part\_remesh}, 3D, about $10^5$ triangles a
+process, the collapse call on 4 processes; bytes by tag, an exchange's
+sizes on tag $t$, its contents on $t + 1$):
+\begin{center}
+\small
+\begin{tabular}{@{}l r r@{}}
+  \toprule
+  & before (fetch, removals, entries) & now (no fetch) \\
+  \midrule
+  tags (791) & 677.0 MB & 45.3 MB \\
+  stars fetched (781) or pushed (771) & 123.2 MB & 0.69 MB \\
+  requests (771) & 0.69 MB & -- \\
+  removals, entries (711, 721) or records (801) & 5.2 MB & 1.4 MB \\
+  refresh (301) & 3.8 MB & 3.8 MB \\
+  \midrule
+  total & 809.9 MB & 51.2 MB \\
+  messages & 2990 & 1863 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The records with the fetch kept (the step before) totalled 806.3 MB.
+\textbf{Time}, with the push condition and the kept results
+(proposition~\ref{pr:prop:pushcond}, \ref{pr:prop:keeptest}); the old and
+the new code alternately, the machine otherwise idle, 2026-12-15; two
+runs each:
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r@{}}
+  \toprule
+  processes & old (s) & new (s) & old / new & MPI max, old / new (s) \\
+  \midrule
+  1 & 7.14, 7.23 & 4.94, 4.80 & 1.48 & -- \\
+  4 & 11.33, 11.29 & 7.98, 7.99 & 1.42 & 1.6--1.8 / 1.0 \\
+  8 & 18.84, 18.73 & 11.78, 11.81 & 1.59 & 5.1--5.5 / 2.9--3.0 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+Before the kept results the new code was no faster: fewer bytes saved
+little, since on one machine the exchanges cost their waits, not their
+bytes. Eight independent one-process runs at once took 11.0\,s each, as one
+alone, so the machine shares well. The time went to 3.6 million tests for
+86 thousand collapses (one process), a candidate tested again in every
+round. A first version of the short list also visited the candidates out
+of the mesh's order in memory (new edges at its end), and the same tests
+took 25\,\% longer; the list is sorted by id each round.
+
+The same 330678 collapses in each. The traffic falls 16-fold, nearly all of
+it from the tags' radius; the fetch was the second cost.
+
+% ======================================================================
+\section{The messages}
+\label{pr:sec:messages}
+
+\begin{center}
+\footnotesize
+\begin{tabular}{@{}l l p{0.14\linewidth} p{0.27\linewidth} p{0.25\linewidth}@{}}
+  \toprule
+  tag & call & from & to & contents, a record \\
+  \midrule
+  700/701 & splits A & the edge's owner & owners of its triangles' points &
+    int $k = 1$, 2 global ids: 20 B \\
+  710/711 & B removals & the decider & owners of the region's points (and of
+    a split's new point); not the collapses & int $k$, $k + 1$ global ids: 20 or 28 B \\
+  720/721 & B entries & the same & the same & closures of the new tops
+    (section~\ref{pr:sec:entries}) \\
+  730/731 & moves A & the point's owner & owners of its neighbours & a
+    global id: 8 B \\
+  740/741 & moves B & the mover & peers touching its old leaf & global id,
+    $D$ doubles: $8 + 8D$ B \\
+  750/751 & flip tags & the tag's holder & peers touching the point's leaf &
+    global id, \fn{EdgeKey}: 64 B \\
+  760/761 & valences & the point's owner & peers touching its leaf & global
+    id, valence, kind: 13 B \\
+  770/771 & collapse pushes & the point's owner & the deciders of short
+    edges at it & global ids, closures of the tops they lack \\
+  790/791 & collapse tags & the tag's holder & peers within $\lambda h(v) +
+    l_{\min}$ & global id, \fn{EdgeKey}: 64 B \\
+  800 & collapse records & the decider & holders of a top at $a$ or $b$
+    (section~\ref{pr:sec:nofetch}) & 2 global ids, $D$ doubles, point
+    fields, 2 (global id, edge fields): $16 + 8D + 4 + 16$ B and the fields;
+    closures where a new top enters an $\mathcal{A}$ \\
+  300/301 & refresh & each owner & peers that must hold & entries \\
+  --- & sums & all & all & \fn{MPI\_Allreduce} of a \fn{long} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+An entry of a triangle in 3D with no user field is $4 + 24 + 0 + 0 = 28$
+bytes, of an edge $4 + 16 + 4 = 24$, of a point $4 + 8 + 24 + 4 = 40$,
+plus the user fields; a closure of a triangle is the triangle, its three
+edges and three points: 220 bytes and the fields.
+
+\textbf{Blocking waits a round} (each exchange two, each sum one):
+
+\begin{center}
+\begin{tabular}{@{}l c c c c@{}}
+  \toprule
+  & exchanges & waits & sums & total waits \\
+  \midrule
+  splits & A, removals, entries & 6 & 1 & 7 \\
+  moves & A, positions & 4 & 1 & 5 \\
+  flips & tags, removals, entries, valences & 8 & 1 & 9 \\
+  collapses & pushes, tags, records & 6 & 1 & 7 \\
+  \midrule
+  each call, besides & refresh (and flips' first valences) & 2 (4) & 2 & 4
+    (6) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+% ======================================================================
+\section{The work of a round}
+\label{pr:sec:work}
+
+$n_k$: held $k$-simplices; $|C|$: candidates; $|W|$: winners; $n_p$:
+peers; $L$: the tree's depth.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l p{0.72\linewidth}@{}}
+  \toprule
+  splits & a scan of every held edge ($n_1$); $|C|$ announcements; the
+    winner test, $O(|C|)$ (the edges of $\le 2$ triangles); each winner a
+    split and its closures; the id map rebuilt ($n_0$) if points were made;
+    owners ($n_0 + n_1 + n_2$) \\
+  moves & announcements and the winner test over the candidates left
+    (the list kept, the marks cleared one by one); each winner a leaf
+    search (\fn{hm\_tree\_locate}) and $n_p$ box walks ($O(L\,2^D)$ each);
+    the adjustment ($O(\text{valence})$) \\
+  flips & a scan of every held edge ($n_1$, with \fn{triangles\_on});
+    a scan of every held point for tags ($n_0$, $n_p$ box walks a tagged
+    point); \fn{valences\_kinds} ($n_1$); owners ($n_0 + n_1 + n_2$) \\
+  collapses & once a call: a scan of every held edge ($n_1$) and owners;
+    a round: the short-edge list $S$ (pushes, candidates), each pushed
+    top's holders ($n_p$ box walks), each candidate
+    \fn{collapse\_allowed} ($O$ of its stars) and $V(e)$ three times, each
+    tagged point $n_p$ box walks, each winner's tops' holders; owners and
+    drops at the changed points only \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The splits and flips scan the whole held mesh each round although few
+candidates remain in the later rounds: their work is $O(\text{rounds}
+\times n)$, not $O(\text{changes})$. The moves keep their candidate list,
+and the collapses their list of short edges (section~\ref{pr:sec:nofetch}).
+
+% ======================================================================
+\section{Why it is right, and the same on any number of processes}
+\label{pr:sec:why}
+
+\begin{enumerate}
+  \item \emph{The decider's region is up to date.} A split or flip of $e$
+    is decided by $\varrho(e)$, who owns a point $u$ of $e$ and so holds
+    $\St(u)$ whole (proposition ``stars''). Every change to a triangle at
+    $u$, in any round, is sent to the owners of that triangle's points, $u$'s
+    owner among them; every new triangle at $u$ too. So the decider's
+    $\St(e)$ is the current one, and stale ghosts are never in it.
+  \item \emph{Every competitor is seen.} Splits: a competitor $f$ shares a
+    triangle with $e$; its decider owns a point of that triangle and
+    announces $f$ to the owners of the points of $f$'s triangles, among
+    them the owner of $e$'s point in it. Moves: the candidates go to the
+    owners of their neighbours. Flips: the tags at $c$ go to every peer
+    touching $c$'s leaf, among them the owner of $p$ (a neighbour of $c$).
+    Collapses: a competitor $f$ tags every point $u$ of $V(f)$; the tag goes
+    to every peer whose leaves are within $\lambda h(u) + l_{\min}$ of $u$,
+    and $e$'s decider is one (proposition~\ref{pr:prop:tagradius}).
+  \item \emph{Winners commute.} Splits: no shared triangle; moves: no two
+    neighbours, each move reading only its star; flips: no shared point;
+    collapses: no shared point of their regions $N[a] \cup N[b]$
+    (section~\ref{pr:sec:collapses}). All four rest on a strict key: true
+    while no two points coincide (proposition~\ref{pr:prop:strict}); a
+    tie breaks them (proposition~\ref{pr:prop:tie}).
+  \item \emph{The same decisions everywhere.} Candidates by owners, keys
+    from positions (exact copies), competitors all seen, and each winner
+    made by the one-process code on an up-to-date region: the winners and
+    their results do not depend on the partition. Sums over triangles in a
+    canonical order; closest-point ties by position.
+  \item \emph{Every owner applies.} A triangle on $e$ may be owned by a
+    lower rank than $e$ ($\varrho(t) \le \varrho(e)$); split by $e$'s owner
+    alone, its owner would send it back at the refresh. So the changes go
+    to every owner of a point of the region; new points' owners too.
+  \item \emph{The ghosts at the end.} The refresh sends from the owners
+    what each peer must hold and drops the rest: stale ghosts never owned
+    (an owner of a point of a changed triangle is told), so dropped.
+\end{enumerate}

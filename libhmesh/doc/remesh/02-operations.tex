@@ -1,0 +1,330 @@
+% remesh.tex, 02-operations (read by remesh.tex)
+
+\chapter{The four operations}
+\label{sec:ops}
+
+For each operation: what it does, its \emph{region} $R(o)$ (the
+triangles it removes), its new triangles $R'(o)$, what it reads, what it
+writes, when it is allowed, and what it does to the volume, the counts
+$n_0, n_1, n_2$ of points, edges and triangles, the Euler characteristic
+$\chi = n_0 - n_1 + n_2$ (a topological invariant: 2 for a sphere, 0 for
+a torus; an operation that keeps it neither tears the surface nor glues
+it to itself) and the fields. All four keep the
+boundary of their region: $\partial R'(o) = \partial R(o)$, the same
+closed loop of edges. That one fact gives the volume change
+(section~\ref{sec:volume}) and makes operations with disjoint regions
+commute.
+
+\section{Split}
+\label{sec:split}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.25]
+  \coordinate (a) at (0,0); \coordinate (b) at (2.4,0);
+  \coordinate (c) at (1.1,1.5); \coordinate (d) at (1.3,-1.5);
+  \fill[region] (a) -- (b) -- (c) -- cycle;
+  \fill[region] (a) -- (d) -- (b) -- cycle;
+  \draw[edge] (a) -- (c) -- (b) -- (d) -- cycle;
+  \draw[thick edge] (a) -- node[above, font=\scriptsize, pos=0.35] {$e$} (b);
+  \foreach \p/\n/\pos in {a/a/left, b/b/right, c/c/above, d/d/below}
+    \node[pt, label=\pos:$\n$] at (\p) {};
+  \draw[spliced] (a) -- (c); \draw[spliced] (c) -- (b);
+  \draw[spliced] (b) -- (d); \draw[spliced] (d) -- (a);
+  \node[font=\small] at (1.2,-2.05) {before: $R(o) = \St(e)$};
+  \draw[arr] (2.9,0) -- (3.6,0);
+  \begin{scope}[xshift=4.2cm]
+    \coordinate (a) at (0,0); \coordinate (b) at (2.4,0);
+    \coordinate (c) at (1.1,1.5); \coordinate (d) at (1.3,-1.5);
+    \coordinate (p) at (1.2,0);
+    \fill[region2] (a) -- (b) -- (c) -- cycle;
+    \fill[region2] (a) -- (d) -- (b) -- cycle;
+    \draw[edge] (a) -- (c) -- (b) -- (d) -- cycle;
+    \draw[new edge] (a) -- (p); \draw[new edge] (p) -- (b);
+    \draw[new edge] (p) -- (c); \draw[new edge] (p) -- (d);
+    \foreach \p/\n/\pos in {a/a/left, b/b/right, c/c/above, d/d/below}
+      \node[pt, label=\pos:$\n$] at (\p) {};
+    \node[newpt, label={[c4]above right:$p$}] at (p) {};
+    \node[font=\small] at (1.2,-2.05) {after: four triangles,
+      four new edges};
+  \end{scope}
+\end{tikzpicture}
+\caption{The split of $e = ab$ in a manifold: the two triangles of
+  $\St(e)$ become four. The edges in pink keep their ids, but their
+  cycles are spliced; the cycles of the points $a$, $b$, $c$, $d$ are
+  spliced too ($e$ leaves them, $ap$, $pb$, $pc$, $pd$ join).}
+\label{fig:split}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Does:} adds $p$; replaces each $(a, b, c) \in \St(e)$ by
+    $(a, p, c)$ and $(p, b, c)$, in the same orientation; removes $e$. At
+    a junction, $\St(e)$ has $k \ge 3$ triangles, all split at once; on a
+    boundary, one.
+  \item \emph{Reads:} the triangles of $\St(e)$, the positions of their
+    points. Nothing beyond the star: the faces it needs are the outer
+    edges of the star (known from the triangles' halves) and the new
+    edges at $p$, so no \fn{hm\_find} is needed.
+  \item \emph{Writes:} the new point, $|\St(e)| + 2$ new edges, $2|\St(e)|$
+    new triangles; removes $e$ and $\St(e)$; splices the cycles of the
+    outer edges (a half out, a half in) and of the points $a$, $b$ and the
+    opposite points (an edge out or in).
+  \item \emph{Allowed:} always, for a manifold, a boundary or a junction.
+  \item \emph{Position:} the midpoint keeps the surface exactly as it was
+    (the four triangles tile the two): no volume change, $c$ unchanged.
+    A point projected onto a smooth surface (fitted normals, a Loop or
+    butterfly stencil) is closer to the true interface but changes the
+    volume (section~\ref{sec:volume}). Default: the midpoint
+    (decision~\ref{dec:splitpos}).
+  \item \emph{Counts:} $\Delta n_0 = 1$ (the point $p$), $\Delta n_1 = 1 +
+    |\St(e)|$ ($e$ replaced by two, one new edge $p c$ a triangle),
+    $\Delta n_2 = |\St(e)|$ (each triangle cut in two); so $\Delta \chi =
+    1 - (1 + |\St(e)|) + |\St(e)| = 0$.
+  \item \emph{Lengths:} the halves are $\tfrac12|e|$; a new edge $pc$ is a
+    median, no longer than the longer of $ac$, $bc$. So splitting the
+    longest edge first never makes a longer edge, and splits end with
+    every edge within $\tfrac43 L$ (Rivara's longest-edge bisection
+    \cite{rivara}, which also bounds the smallest angle from below).
+  \item \emph{Fields:} a point field at $p$ the mean of $a$'s and $b$'s;
+    a density on triangles copied to both children, an integrated quantity
+    halved; the global id of $p$ from the deciding process's counter.
+\end{itemize}
+
+\section{Collapse}
+\label{sec:collapse}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.2]
+  \coordinate (a) at (0,0); \coordinate (b) at (1.3,0);
+  \coordinate (u1) at (-0.9,0.9); \coordinate (u2) at (-1.2,-0.4);
+  \coordinate (u3) at (-0.5,-1.1); \coordinate (c) at (0.65,1.2);
+  \coordinate (d) at (0.65,-1.2); \coordinate (w1) at (2.1,0.9);
+  \coordinate (w2) at (2.4,-0.3); \coordinate (w3) at (1.8,-1.1);
+  \fill[region] (a) -- (c) -- (u1) -- (u2) -- (u3) -- (d) -- cycle;
+  \fill[region] (b) -- (c) -- (w1) -- (w2) -- (w3) -- (d) -- cycle;
+  \fill[c0!30] (a) -- (b) -- (c) -- cycle; \fill[c0!30] (a) -- (b) -- (d) -- cycle;
+  \foreach \u in {u1, u2, u3, c, d} \draw[edge] (a) -- (\u);
+  \foreach \w in {w1, w2, w3, c, d} \draw[edge] (b) -- (\w);
+  \draw[spliced] (c) -- (u1) -- (u2) -- (u3) -- (d) -- (w3) -- (w2) --
+    (w1) -- cycle;
+  \draw[thick edge] (a) -- node[below, font=\scriptsize] {$e$} (b);
+  \foreach \p in {u1, u2, u3, w1, w2, w3} \node[pt] at (\p) {};
+  \node[pt, label=above:$c$] at (c) {}; \node[pt, label=below:$d$] at (d) {};
+  \node[pt, label=left:$a$] at (a) {}; \node[pt, label=right:$b$] at (b) {};
+  \node[font=\small] at (0.6,-1.75) {before: $R(o) = \St(a) \cup \St(b)$};
+  \draw[arr] (2.8,0) -- (3.5,0);
+  \begin{scope}[xshift=5cm]
+    \coordinate (x) at (0.65,0);
+    \coordinate (u1) at (-0.9,0.9); \coordinate (u2) at (-1.2,-0.4);
+    \coordinate (u3) at (-0.5,-1.1); \coordinate (c) at (0.65,1.2);
+    \coordinate (d) at (0.65,-1.2); \coordinate (w1) at (2.1,0.9);
+    \coordinate (w2) at (2.4,-0.3); \coordinate (w3) at (1.8,-1.1);
+    \fill[region2] (c) -- (u1) -- (u2) -- (u3) -- (d) -- (w3) -- (w2) --
+      (w1) -- cycle;
+    \foreach \u in {u1, u2, u3, c, d, w1, w2, w3} \draw[new edge] (x) -- (\u);
+    \draw[edge] (c) -- (u1) -- (u2) -- (u3) -- (d) -- (w3) -- (w2) --
+      (w1) -- cycle;
+    \foreach \p in {u1, u2, u3, w1, w2, w3} \node[pt] at (\p) {};
+    \node[pt, label=above:$c$] at (c) {}; \node[pt, label=below:$d$] at (d) {};
+    \node[newpt, label={[c4]below right:$x$}] at (x) {};
+    \node[font=\small] at (0.6,-1.75) {after: one point, two triangles
+      fewer};
+  \end{scope}
+\end{tikzpicture}
+\caption{The collapse of $e = ab$ to a point $x$. The two triangles on $e$
+  vanish; every other triangle at $a$ or $b$ is rebuilt on $x$. The link of
+  the region (pink) keeps its edges; their cycles are spliced.}
+\label{fig:collapse}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Does:} removes $e$, $a$, $b$ and every triangle of $\St(a)
+    \cup \St(b)$; adds a point $x$ and, for each triangle of $\St(a) \cup
+    \St(b)$ not on $e$, the same triangle with $a$ or $b$ replaced by
+    $x$. In libhmesh ids, nothing is renamed in place: the simplices at
+    $a$ and $b$ are removed and new ones added (or $x$ reuses $a$'s id and
+    only $\St(b)$ is rebuilt; decision~\ref{dec:collapseid}).
+  \item \emph{Reads:} both stars whole (every cycle at $a$ and $b$
+    complete), the positions in them.
+  \item \emph{Writes:} the new simplices, the removals; splices the cycles
+    of the link edges (figure~\ref{fig:collapse}, pink) and of the link's
+    points.
+  \item \emph{Allowed} if all of:
+    \begin{enumerate}
+      \item the \emph{link condition} \cite{dey, brochu}: $\Lk(a) \cap \Lk(b) =
+        \Lk(e)$; on a surface, $a$ and $b$ have no common neighbour but the
+        two opposite points $c$, $d$ (figure~\ref{fig:link});
+      \item no triangle turns over: for each rebuilt triangle, its normal
+        after makes an angle below a bound (say $60^\circ$) with its
+        normal before;
+      \item no new edge above $\tfrac43 L$ (and so (A1) kept);
+      \item neither $a$ nor $b$ on a boundary, a junction or a feature
+        (or, for one of them on it, $x$ placed there);
+      \item the valences after at least 3 (4 is better), so no point is
+        left with two triangles.
+    \end{enumerate}
+  \item \emph{Position:} the midpoint; or the end on a boundary; or the
+    point that keeps the volume (Lindstrom and Turk's constraint
+    \cite{lindstrom}, a plane through the region: $x$ on the plane where
+    $\Delta V = 0$, then the shape optimised within it).
+  \item \emph{Counts} (inside the manifold): $\Delta n_0 = -1$, $\Delta n_1
+    = -3$, $\Delta n_2 = -2$; $\Delta \chi = 0$ when the link condition
+    holds.
+  \item \emph{Fields:} point fields at $x$ interpolated along $e$; the
+    rebuilt triangles keep their densities.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.1]
+  \coordinate (a) at (0,0); \coordinate (b) at (1.4,0);
+  \coordinate (c) at (0.7,1.1); \coordinate (d) at (0.7,-1.1);
+  \coordinate (u) at (-1,0.2); \coordinate (w) at (2.4,0.2);
+  \draw[edge] (a) -- (b); \draw[edge] (a) -- (c) -- (b) -- (d) -- (a);
+  \draw[edge] (a) -- (u) -- (c); \draw[edge] (u) -- (d);
+  \draw[edge] (b) -- (w) -- (c); \draw[edge] (w) -- (d);
+  \foreach \p/\n/\pos in {a/a/below left, b/b/below right, c/c/above,
+    d/d/below, u/u/left, w/w/right} \node[pt, label=\pos:$\n$] at (\p) {};
+  \node[font=\small, align=center] at (0.7,-1.8) {(a) allowed:\\
+    $\Lk(a) \cap \Lk(b) = \{c, d\}$};
+  \begin{scope}[xshift=5.2cm]
+    \coordinate (a) at (0,0); \coordinate (b) at (1.4,0);
+    \coordinate (c) at (0.7,1.1); \coordinate (d) at (0.7,-1.1);
+    \coordinate (g) at (0.7,2.0);
+    \draw[edge] (a) -- (b); \draw[edge] (a) -- (c) -- (b) -- (d) -- (a);
+    \draw[line width=1.2pt, c4] (a) .. controls (-0.8,1.6) .. (g);
+    \draw[line width=1.2pt, c4] (b) .. controls (2.2,1.6) .. (g);
+    \draw[edge] (c) -- (g);
+    \foreach \p/\n/\pos in {a/a/below left, b/b/below right, c/c/left,
+      d/d/below} \node[pt, label=\pos:$\n$] at (\p) {};
+    \node[pt, label=above:$g$] at (g) {};
+    \node[font=\small, align=center] at (0.7,-1.8) {(b) refused: $g$ is a
+      third common\\ neighbour; $ag$ and $bg$ would become one edge};
+  \end{scope}
+\end{tikzpicture}
+\caption{The link condition. In (b) the collapse would fold the two edges
+  $ag$, $bg$ into one edge with four triangles: a non-manifold edge, or a
+  pinch of the surface (a neck of one triangle's width).}
+\label{fig:link}
+\end{figure}
+
+\section{Flip}
+\label{sec:flip}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.25]
+  \coordinate (a) at (0,0); \coordinate (b) at (2.2,0);
+  \coordinate (c) at (1.0,1.3); \coordinate (d) at (1.2,-1.3);
+  \fill[region] (a) -- (b) -- (c) -- cycle; \fill[region] (a) -- (d) -- (b) -- cycle;
+  \draw[edge] (a) -- (c) -- (b) -- (d) -- cycle;
+  \draw[thick edge] (a) -- (b);
+  \node[pt, label=left:{$a$ \scriptsize(7)}] at (a) {};
+  \node[pt, label=right:{$b$ \scriptsize(7)}] at (b) {};
+  \node[pt, label=above:{$c$ \scriptsize(5)}] at (c) {};
+  \node[pt, label=below:{$d$ \scriptsize(5)}] at (d) {};
+  \draw[arr] (3.3,0) -- (4.0,0);
+  \begin{scope}[xshift=5.1cm]
+    \coordinate (a) at (0,0); \coordinate (b) at (2.2,0);
+    \coordinate (c) at (1.0,1.3); \coordinate (d) at (1.2,-1.3);
+    \fill[region2] (a) -- (d) -- (c) -- cycle; \fill[region2] (c) -- (d) -- (b) -- cycle;
+    \draw[edge] (a) -- (c) -- (b) -- (d) -- cycle;
+    \draw[new edge] (c) -- (d);
+    \node[pt, label=left:{$a$ \scriptsize(6)}] at (a) {};
+    \node[pt, label=right:{$b$ \scriptsize(6)}] at (b) {};
+    \node[pt, label=above:{$c$ \scriptsize(6)}] at (c) {};
+    \node[pt, label=below:{$d$ \scriptsize(6)}] at (d) {};
+  \end{scope}
+\end{tikzpicture}
+\caption{The flip of $ab$ to $cd$, the valences in brackets: $\sum (\val -
+  6)^2$ falls from 4 to 0.}
+\label{fig:flip}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Does:} replaces $(a, b, c)$ and $(b, a, d)$ by $(a, d, c)$
+    and $(b, c, d)$, in the same orientation (each outer edge keeps its
+    direction: $bc$ and $db$ in the second, $ca$ and $ad$ in the first);
+    $ab$ out, $cd$ in.
+  \item \emph{Reads and writes:} the two triangles; the cycles of the four
+    outer edges and of $a$, $b$, $c$, $d$.
+  \item \emph{Allowed} if: $e$ is inside the manifold (two triangles, not
+    a boundary, junction or feature); $cd$ is not already an edge (else a
+    duplicate, non-manifold); the two new triangles are not degenerate and
+    do not turn (the quad convex in its tangent plane); the dihedral angle
+    at $ab$ is small (say below $20^\circ$: a flip across a crease changes
+    the shape and the volume).
+  \item \emph{Criterion:} valences, $\sum_{v \in \{a,b,c,d\}} (\val(v) -
+    \val^*(v))^2$ smaller after, $\val^* = 6$ inside, 4 on a boundary
+    \cite{botsch}; or Delaunay, the two angles opposite $e$ summing to more
+    than $\pi$ (decision~\ref{dec:flip}).
+  \item \emph{Counts:} nothing changes; $\Delta\chi = 0$. The valences of
+    $a$, $b$ fall by one, those of $c$, $d$ rise by one.
+\end{itemize}
+
+\section{Smooth and project}
+\label{sec:smooth}
+
+Each point not on a boundary, junction or feature moves toward the
+centroid $\mathbf{g}$ of its neighbours (area-weighted), in its tangent plane:
+\[
+  \mathbf{x} \leftarrow \mathbf{x} + \lambda\,(I - \mathbf{n} \mathbf{n}^{\mathsf T})(\mathbf{g} - \mathbf{x}),
+  \qquad \lambda \approx 0.5,
+\]
+$\mathbf{n}$ the area-weighted normal at the point. The move is a fraction of an
+edge, so less than $h_{\min}$: like an advection step, it keeps the
+points in the cells about them. Then each point is projected onto the
+surface as it was before the loop (the reference): the closest point on
+the reference triangles near it, found through the tree's point cache
+(the triangles in its leaf and the ones beside it). Tangential moves
+change the volume only at second order; the projection removes the first
+order drift in the normal direction.
+
+\section{The volume and $c$}
+\label{sec:volume}
+
+\begin{proposition}[the volume change of an operation]
+  \label{prop:dV}
+  If an operation keeps the boundary of its region, $\partial R'(o) =
+  \partial R(o)$, the volume enclosed changes by
+  \[
+    \Delta V(o) = \frac16 \Big( \sum_{t \in R'(o)} \det [\mathbf{x}_{t_0}, \mathbf{x}_{t_1},
+    \mathbf{x}_{t_2}] - \sum_{t \in R(o)} \det [\mathbf{x}_{t_0}, \mathbf{x}_{t_1}, \mathbf{x}_{t_2}] \Big),
+  \]
+  each triangle in its orientation, and the sum does not depend on the
+  origin.
+\end{proposition}
+\begin{proof}
+  The volume of a closed oriented surface is $\frac16 \sum_t \det[\mathbf{x}_{t_0},
+  \mathbf{x}_{t_1}, \mathbf{x}_{t_2}]$ (the divergence theorem, a cone from the origin over
+  each triangle). Triangles outside the region are the same before and
+  after, so only the region's terms change. $R'(o)$ and $R(o)$ reversed
+  form a closed surface (the shared boundary), whose enclosed volume does
+  not depend on the origin.
+\end{proof}
+
+So: a split at the midpoint, $\Delta V = 0$ exactly (up to rounding of
+$p$); a flip, the signed volume of the tetrahedron $abcd$, $\frac16 \det
+[\mathbf{x}_b - \mathbf{x}_a, \mathbf{x}_c - \mathbf{x}_a, \mathbf{x}_d - \mathbf{x}_a]$ (zero for a planar quad); a collapse, the sum of
+the tetrahedra swept by $a$ and $b$ moving to $\mathbf{x}$; a smoothing move, the
+volume swept by the point's fan. Two consequences:
+\begin{itemize}
+  \item \emph{The mass of water} changes by $\sum_o \Delta V(o)$, known
+    exactly; it can be given back (a correction: decision
+    \ref{dec:volume}).
+  \item \emph{$c$} changes only in the cells that a triangle of some
+    $R(o)$ or $R'(o)$ meets; there it is made again exactly by the same
+    pieces as \fn{hm\_advect\_end}'s cut cells. Cells the surface left
+    (a collapse or a smoothing step moves it a fraction of a cell) are
+    found as in advection: the old candidate cells against the new cut
+    cells.
+\end{itemize}
+
+\textbf{Kept locally.} The volume is linear in each point, so each
+operation's change can be given back by one point of its own region,
+exactly: a collapse placed where its change is zero, a flip's tetrahedron
+given back by $c$ or $d$, smoothing in the plane of each point's gradient,
+the projection's changes shared over a ring (chapter~\ref{sec:math}:
+corollary~\ref{cor:giveback}, propositions~\ref{prop:collapse},
+\ref{prop:flip}, \ref{prop:smooth} and~\ref{prop:proj}).

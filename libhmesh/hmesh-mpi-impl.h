@@ -56,6 +56,8 @@
   void hm_part_put_closure (const HmPart * P, HmBuf * b, int k,
                             uint32_t s);
   int  hm_part_insert (HmPart * P, int nb, HmBuf * recv);
+  /* the point of global id g at x: moved there, or added with g */
+  uint32_t hm_part_point_add (HmPart * P, uint64_t g, const double * x);
   int  hm_part_refresh (HmPart * P);
   /* 1 if the box [lo, hi] meets one of rank's leaves (by the keys) */
   int  hm_part_box_meets_rank (const HmPart * P, int rank,

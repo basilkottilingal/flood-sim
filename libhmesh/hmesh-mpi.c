@@ -713,6 +713,32 @@ static void put_closure (const HmPart * P, Buf * b, int k, uint32_t s)
   }
 }
 
+/* the point of global id g, at x: there already (moved to x), or added
+   with g */
+uint32_t hm_part_point_add (HmPart * P, uint64_t g, const double * x)
+{
+  Hmesh * M = P->M;
+  uint32_t s = hm_part_local (P, g);
+  if (s != HM_NONE && hm_alive (M, 0, s) && gids (P)[s] == g) {
+    for (int d = 0; d < D; d++)
+      M->x[d][s] = x[d];
+    return s;
+  }
+  s = hm_vertex_add (M, x);
+  if (s == HM_NONE)
+    return HM_NONE;
+  gids (P)[s] = g;
+  if (2 * (hm_count (M, 0) + 1) > P->hcap)
+    hm_part_hash_build (P);
+  else {
+    uint32_t h = hslot (P, g);
+    while (P->hkey[h] != UINT64_MAX && P->hkey[h] != g)
+      h = (h + 1) & (P->hcap - 1);
+    P->hkey[h] = g, P->hval[h] = s;
+  }
+  return s;
+}
+
 /* every entry of the buffers, a level at a time (faces before cofaces,
    in the sender's orientation); seen[k] the local ids met. The number of
    entries that could not be placed */
@@ -740,28 +766,13 @@ static int insert_entries (HmPart * P, int nb, Buf * recv, Ids * seen)
           double x[3] = { 0, 0, 0 };
           for (int d = 0; d < D; d++)
             get (b, &x[d], sizeof (double));
-          s = hm_part_local (P, g[0]);
+          s = hm_part_point_add (P, g[0], x);
           if (s == HM_NONE) {
-            s = hm_vertex_add (M, x);
-            if (s == HM_NONE) {
-              bad++;
-              b->at += entry_bytes (P, 0) - sizeof (int) -
-                sizeof (uint64_t) - D * sizeof (double);
-              continue;
-            }
-            gids (P)[s] = g[0];
-            if (2 * (hm_count (M, 0) + 1) > P->hcap)
-              hm_part_hash_build (P);
-            else {
-              uint32_t h = hslot (P, g[0]);
-              while (P->hkey[h] != UINT64_MAX)
-                h = (h + 1) & (P->hcap - 1);
-              P->hkey[h] = g[0], P->hval[h] = s;
-            }
+            bad++;
+            b->at += entry_bytes (P, 0) - sizeof (int) -
+              sizeof (uint64_t) - D * sizeof (double);
+            continue;
           }
-          else
-            for (int d = 0; d < D; d++)
-              M->x[d][s] = x[d];
         }
         else {
           int ok = 1;

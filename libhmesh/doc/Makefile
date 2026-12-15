@@ -18,6 +18,8 @@ clean:
 
 hmesh.pdf: fig-part3d.tex
 
+remesh.pdf: $(wildcard remesh/*.tex)
+
 callgraph.pdf: fig-callgraph.pdf
 
 # the call graph of the public functions, from the sources (graphviz)

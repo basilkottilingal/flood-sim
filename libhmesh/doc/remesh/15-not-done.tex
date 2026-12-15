@@ -1,0 +1,844 @@
+% remesh.tex, 15-not-done (read by remesh.tex)
+
+\chapter{Not done yet, and other ways across the cut}
+\label{ch:notdone}
+
+What the partitioned rounds leave out, and the other ways of taking
+collapses across the cut that were weighed and not built: phases by the
+number of processes a collapse touches, the pairs of a band scheduled by
+an edge colouring of the process graph, the deciders scheduled by a
+colouring of the peer graph, and moving the cut instead.
+
+\section{What the partitioned rounds do not do (yet)}
+\label{pr:sec:limits}
+
+\begin{itemize}
+  \item \emph{\fn{hm\_remesh}} on a partitioned mesh (stage 5), with the volume option (the flip that keeps
+    the volume, the collapse at the volume's point, the projection's give
+    backs summed at the owners in an order of global ids).
+  \item \emph{One operation alone} (\fn{hm\_split}, \fn{hm\_collapse},
+    \fn{hm\_flip}) refuses a partitioned mesh.
+  \item \emph{The collapses' cap}: none; a round makes at least the least
+    candidate's collapse, so the rounds are at most the points.
+  \item \emph{Held is not whole}: a decider holds the stars of the points it
+    owns, not of its edge's other point (\fn{hmesh.tex}); the splits and
+    flips need only $\St(e)$; the collapses fetch the rest each round (up
+    to four stars a candidate, from their owners).
+  \item \emph{Whole-mesh scans each round} in splits, flips and collapses, and the id
+    map rebuilt each round of splits.
+  \item \emph{Blocking exchanges}: 5 to 9 waits a round, each as long as
+    the slowest peer (\fn{hmesh.tex}, ``Rounds and messages'', for the
+    ways to fewer: one message an exchange, B and the next A together, the
+    interior while the messages travel, no sum a round; and a colouring
+    made once for smoothing and projection).
+  \item \emph{At most 64 peers} (the refresh's bit masks).
+  \item \emph{The flips' cap}: $4\,\mathit{sweeps}$ rounds; the serial
+    \fn{sweeps} counts whole sweeps.
+\end{itemize}
+
+% ======================================================================
+\section{Collapses across processes: other ways (not built)}
+\label{sec:across}
+\label{sec:phases}
+
+The partitioned collapses as built (section~\ref{pr:sec:collapses}) take
+the batches across the cut by tags: each process tags the points of its
+candidates' regions, sends the tags to the peers touching them, and keeps
+the least; the decider fetches the stars it does not hold whole. Every
+round is then a few peer exchanges and an \fn{MPI\_Allreduce}, and the
+result is the same on any number of processes. This section keeps the
+other ways that were weighed: phases by the number of processes a
+collapse touches, with the pairs of a band scheduled by an edge colouring
+of the process graph (sections~\ref{sec:touch} to~\ref{sec:cutsmove});
+the deciders scheduled by a colouring of the peer graph
+(section~\ref{sec:deciders}); and moving the cut instead (ParMmg,
+chapter~\ref{cb:sec:lit}).
+
+
+The rounds (section~\ref{sec:mpi}) decide every operation: each round
+announces the candidates near the cut (A), sends the winners' updates (B)
+and ends with an \fn{MPI\_Allreduce}. With $O(\log n)$ rounds that is
+$O(\log n)$ global synchronisations, and an operation next to the cut
+waits a round for its neighbour's state. For collapses alone (a target,
+not a bound) the work can instead be split by \emph{how many processes a
+collapse touches}: most touch one and need no message at all; those along
+a cut touch two and are done pair by pair in a fixed number of steps
+between neighbours; the few at a junction of three are put off.
+
+\subsection{Who a collapse touches}
+\label{sec:touch}
+
+$\rho(v)$ is the owner of a point (of its leaf, from the keys $K$, with no
+message) and $\varrho(s) = \min_{v \in s} \rho(v)$ that of a simplex
+(\fn{hmesh.tex}, the min rule). For an edge $e = \{a, b\}$ the collapse
+removes $R(e) = \St(a) \cup \St(b)$ and adds triangles on the point
+$\mathbf{x}(e)$ (the midpoint, or \fn{hm\_collapse\_point}); its \emph{closed
+region} $C(e)$ is $R(e)$ with all its faces: the triangles, edges and
+points it reads or writes, the cycles it splices included
+(section~\ref{sec:conflicts}).
+
+\begin{definition}[the processes a collapse touches]
+  \label{def:touch}
+  $P(e) = \{\rho(v) : v \text{ a point of } C(e)\} \cup \{\rho(\mathbf{x}(e))\}$,
+  and $k(e) = |P(e)|$. The edge is \emph{inside} a process if $k(e) = 1$,
+  in a \emph{band} if $k(e) = 2$, at a \emph{junction} if $k(e) \ge 3$.
+\end{definition}
+
+$\mathbf{x}(e)$ is counted because the midpoint of two points of $r$ may lie in a
+leaf of $s$ (the leaves of $r$ need not be convex): the point that stays
+would then change owner. $P(e)$ is a function of positions and $K$ only,
+so any process that holds $C(e)$ computes it alike.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.85]
+  % a lattice of points (i + j/2, 0.866 j), owned by place
+  \foreach \j in {0,...,5}
+    \foreach \i in {0,...,9} {
+      \pgfmathsetmacro{\x}{\i + 0.5*\j}
+      \pgfmathsetmacro{\y}{0.866*\j}
+      \coordinate (p\i-\j) at (\x, \y);
+    }
+  % every triangle filled by its owner, the least of its points' (the
+  % min rule); a point's owner by place: x < 4.4: 0, else y < 2.2: 1, else 2
+  \foreach \j in {0,...,4}
+    \foreach \i in {0,...,8}
+      \foreach \t in {0, 1} {
+        \pgfmathsetmacro{\ax}{\i + 0.5*\j + \t}
+        \pgfmathsetmacro{\ay}{0.866*\j}
+        \pgfmathsetmacro{\bx}{\i + 0.5*(\j + 1) + \t}
+        \pgfmathsetmacro{\by}{0.866*(\j + 1)}
+        \pgfmathsetmacro{\cx}{\t == 0 ? \i + 1 + 0.5*\j : \i + 0.5*(\j + 1)}
+        \pgfmathsetmacro{\cy}{\t == 0 ? 0.866*\j : 0.866*(\j + 1)}
+        \pgfmathtruncatemacro{\oa}{\ax < 4.4 ? 0 : (\ay < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\ob}{\bx < 4.4 ? 0 : (\by < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\oc}{\cx < 4.4 ? 0 : (\cy < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\ot}{min(\oa, \ob, \oc)}
+        \ifcase\ot
+          \fill[c0!22] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \or
+          \fill[c1!30] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \or
+          \fill[c2!28] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \fi
+      }
+  \foreach \j in {0,...,4}
+    \foreach \i in {0,...,8} {
+      \pgfmathtruncatemacro{\ii}{\i + 1}
+      \pgfmathtruncatemacro{\jj}{\j + 1}
+      \draw[black!35, line width=0.3pt] (p\i-\j) -- (p\ii-\j) -- (p\i-\jj)
+        -- cycle;
+      \draw[black!35, line width=0.3pt] (p\ii-\j) -- (p\ii-\jj)
+        -- (p\i-\jj);
+    }
+  % the three regions R(e) = St(a) u St(b), outlined (a the left end)
+  \foreach \ex/\ey in {2/1.732, 3.5/0.866, 4/1.732}
+    \draw[line width=1.1pt, black!75, dashed] (\ex, \ey) +(0.5, 0.866)
+      -- +(-0.5, 0.866) -- +(-1, 0) -- +(-0.5, -0.866) -- +(0.5, -0.866)
+      -- +(1.5, -0.866) -- +(2, 0) -- +(1.5, 0.866) -- cycle;
+  \foreach \j in {0,...,5}
+    \foreach \i in {0,...,9} {
+      \pgfmathsetmacro{\x}{\i + 0.5*\j}
+      \pgfmathsetmacro{\y}{0.866*\j}
+      \pgfmathtruncatemacro{\o}{\x < 4.4 ? 0 : (\y < 2.2 ? 1 : 2)}
+      \ifnum\o=0 \node[circle, fill=c0, inner sep=1.2pt] at (\x, \y) {};\fi
+      \ifnum\o=1 \node[circle, fill=c1, inner sep=1.2pt] at (\x, \y) {};\fi
+      \ifnum\o=2 \node[circle, fill=c2, inner sep=1.2pt] at (\x, \y) {};\fi
+    }
+  \draw[line width=1.6pt, black] (2, 1.732) -- (3, 1.732);
+  \draw[line width=1.6pt, black] (3.5, 0.866) -- (4.5, 0.866);
+  \draw[line width=1.6pt, black] (4, 1.732) -- (5, 1.732);
+  \draw[->, line width=0.5pt] (-0.4, 2.6) node[anchor=east, font=\small]
+    {$k = 1$: inside} -- (2.4, 1.85);
+  \draw[->, line width=0.5pt] (4.0, -0.8) node[anchor=north, font=\small]
+    {$k = 2$: a band} -- (4.0, 0.75);
+  \draw[->, line width=0.5pt] (12.0, 1.0) node[anchor=west, font=\small]
+    {$k = 3$: a junction} -- (4.6, 1.65);
+  \draw[dotted, line width=1.0pt] (4.4, -0.3) -- (4.4, 4.7);
+  \draw[dotted, line width=1.0pt] (4.4, 2.2) -- (11.3, 2.2);
+  \node[font=\scriptsize, c0] at (0.6, 4.75) {process 0};
+  \node[font=\scriptsize, c1] at (10.0, -0.5) {process 1};
+  \node[font=\scriptsize, c2] at (10.6, 4.75) {process 2};
+\end{tikzpicture}
+\caption{A surface partitioned: each point coloured by its owner $\rho$
+  (by place; the dotted lines are the cuts), each triangle shaded by its
+  owner $\varrho(t) = \min \{\rho(v) : v \in t\}$, the min rule (so the
+  triangles across a cut go to the lower rank). Three edges (black) and
+  their regions $R(e) = \St(a) \cup \St(b)$ outlined (thick dashes): one whose points
+  are all process 0's ($k = 1$), one across the cut between 0 and 1 ($k =
+  2$), one where 0, 1 and 2 meet ($k = 3$).}
+\label{fig:touch}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.85]
+  % every triangle filled by its owner, the least of its points' (the
+  % min rule); a point's owner by place: x < 4.4: 0, else y < 2.2: 1, else 2
+  \foreach \j in {0,...,4}
+    \foreach \i in {0,...,8}
+      \foreach \t in {0, 1} {
+        \pgfmathsetmacro{\ax}{\i + 0.5*\j + \t}
+        \pgfmathsetmacro{\ay}{0.866*\j}
+        \pgfmathsetmacro{\bx}{\i + 0.5*(\j + 1) + \t}
+        \pgfmathsetmacro{\by}{0.866*(\j + 1)}
+        \pgfmathsetmacro{\cx}{\t == 0 ? \i + 1 + 0.5*\j : \i + 0.5*(\j + 1)}
+        \pgfmathsetmacro{\cy}{\t == 0 ? 0.866*\j : 0.866*(\j + 1)}
+        \pgfmathtruncatemacro{\oa}{\ax < 4.4 ? 0 : (\ay < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\ob}{\bx < 4.4 ? 0 : (\by < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\oc}{\cx < 4.4 ? 0 : (\cy < 2.2 ? 1 : 2)}
+        \pgfmathtruncatemacro{\ot}{min(\oa, \ob, \oc)}
+        \ifcase\ot
+          \fill[c0!22] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \or
+          \fill[c1!30] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \or
+          \fill[c2!28] (\ax, \ay) -- (\bx, \by) -- (\cx, \cy) -- cycle;
+        \fi
+      }
+  % k = 0: 76 edges (stars cut by the patch)
+  \draw[black!18, line width=0.3pt]
+    (0.000,0.000) -- (0.500,0.866)
+    (0.000,0.000) -- (1.000,0.000)
+    (0.500,0.866) -- (1.000,1.732)
+    (0.500,0.866) -- (1.500,0.866)
+    (1.000,1.732) -- (1.500,2.598)
+    (1.000,1.732) -- (2.000,1.732)
+    (1.500,2.598) -- (2.000,3.464)
+    (1.500,2.598) -- (2.500,2.598)
+    (2.000,3.464) -- (2.500,4.330)
+    (2.000,3.464) -- (3.000,3.464)
+    (2.500,4.330) -- (3.500,4.330)
+    (1.000,0.000) -- (0.500,0.866)
+    (1.000,0.000) -- (1.500,0.866)
+    (1.000,0.000) -- (2.000,0.000)
+    (1.500,0.866) -- (1.000,1.732)
+    (2.000,1.732) -- (1.500,2.598)
+    (2.500,2.598) -- (2.000,3.464)
+    (3.000,3.464) -- (2.500,4.330)
+    (3.000,3.464) -- (3.500,4.330)
+    (3.500,4.330) -- (4.500,4.330)
+    (2.000,0.000) -- (1.500,0.866)
+    (2.000,0.000) -- (2.500,0.866)
+    (2.000,0.000) -- (3.000,0.000)
+    (4.000,3.464) -- (3.500,4.330)
+    (4.000,3.464) -- (4.500,4.330)
+    (4.500,4.330) -- (5.500,4.330)
+    (3.000,0.000) -- (2.500,0.866)
+    (3.000,0.000) -- (3.500,0.866)
+    (3.000,0.000) -- (4.000,0.000)
+    (5.000,3.464) -- (4.500,4.330)
+    (5.000,3.464) -- (5.500,4.330)
+    (5.500,4.330) -- (6.500,4.330)
+    (4.000,0.000) -- (3.500,0.866)
+    (4.000,0.000) -- (4.500,0.866)
+    (4.000,0.000) -- (5.000,0.000)
+    (6.000,3.464) -- (5.500,4.330)
+    (6.000,3.464) -- (6.500,4.330)
+    (6.500,4.330) -- (7.500,4.330)
+    (5.000,0.000) -- (4.500,0.866)
+    (5.000,0.000) -- (5.500,0.866)
+    (5.000,0.000) -- (6.000,0.000)
+    (7.000,3.464) -- (6.500,4.330)
+    (7.000,3.464) -- (7.500,4.330)
+    (7.500,4.330) -- (8.500,4.330)
+    (6.000,0.000) -- (5.500,0.866)
+    (6.000,0.000) -- (6.500,0.866)
+    (6.000,0.000) -- (7.000,0.000)
+    (8.000,3.464) -- (7.500,4.330)
+    (8.000,3.464) -- (8.500,4.330)
+    (8.500,4.330) -- (9.500,4.330)
+    (7.000,0.000) -- (6.500,0.866)
+    (7.000,0.000) -- (7.500,0.866)
+    (7.000,0.000) -- (8.000,0.000)
+    (9.000,3.464) -- (8.500,4.330)
+    (9.000,3.464) -- (9.500,4.330)
+    (9.500,4.330) -- (10.500,4.330)
+    (8.000,0.000) -- (7.500,0.866)
+    (8.000,0.000) -- (8.500,0.866)
+    (8.000,0.000) -- (9.000,0.000)
+    (8.500,0.866) -- (9.500,0.866)
+    (9.000,1.732) -- (10.000,1.732)
+    (9.500,2.598) -- (10.500,2.598)
+    (10.000,3.464) -- (9.500,4.330)
+    (10.000,3.464) -- (10.500,4.330)
+    (10.000,3.464) -- (11.000,3.464)
+    (10.500,4.330) -- (11.500,4.330)
+    (9.000,0.000) -- (8.500,0.866)
+    (9.000,0.000) -- (9.500,0.866)
+    (9.500,0.866) -- (9.000,1.732)
+    (9.500,0.866) -- (10.000,1.732)
+    (10.000,1.732) -- (9.500,2.598)
+    (10.000,1.732) -- (10.500,2.598)
+    (10.500,2.598) -- (10.000,3.464)
+    (10.500,2.598) -- (11.000,3.464)
+    (11.000,3.464) -- (10.500,4.330)
+    (11.000,3.464) -- (11.500,4.330);
+  % k = 1: 15 edges
+  \draw[black!55, line width=0.5pt]
+    (1.500,0.866) -- (2.000,1.732)
+    (1.500,0.866) -- (2.500,0.866)
+    (2.000,1.732) -- (2.500,2.598)
+    (2.000,1.732) -- (3.000,1.732)
+    (2.500,2.598) -- (3.000,3.464)
+    (2.500,0.866) -- (2.000,1.732)
+    (2.500,0.866) -- (3.000,1.732)
+    (3.000,1.732) -- (2.500,2.598)
+    (6.000,3.464) -- (7.000,3.464)
+    (5.500,0.866) -- (6.500,0.866)
+    (7.000,3.464) -- (8.000,3.464)
+    (6.500,0.866) -- (7.500,0.866)
+    (8.000,3.464) -- (9.000,3.464)
+    (7.500,0.866) -- (8.500,0.866)
+    (9.000,3.464) -- (10.000,3.464);
+  % k = 2: 42 edges
+  \draw[c4, line width=1.5pt]
+    (2.500,2.598) -- (3.500,2.598)
+    (3.000,3.464) -- (4.000,3.464)
+    (2.500,0.866) -- (3.500,0.866)
+    (3.000,1.732) -- (3.500,2.598)
+    (3.500,2.598) -- (3.000,3.464)
+    (3.500,2.598) -- (4.000,3.464)
+    (4.000,3.464) -- (5.000,3.464)
+    (3.500,0.866) -- (3.000,1.732)
+    (3.500,0.866) -- (4.500,0.866)
+    (5.000,3.464) -- (6.000,3.464)
+    (4.500,0.866) -- (5.500,0.866)
+    (5.500,2.598) -- (6.000,3.464)
+    (5.500,2.598) -- (6.500,2.598)
+    (5.500,0.866) -- (6.000,1.732)
+    (6.000,1.732) -- (5.500,2.598)
+    (6.000,1.732) -- (6.500,2.598)
+    (6.000,1.732) -- (7.000,1.732)
+    (6.500,2.598) -- (6.000,3.464)
+    (6.500,2.598) -- (7.000,3.464)
+    (6.500,2.598) -- (7.500,2.598)
+    (6.500,0.866) -- (6.000,1.732)
+    (6.500,0.866) -- (7.000,1.732)
+    (7.000,1.732) -- (6.500,2.598)
+    (7.000,1.732) -- (7.500,2.598)
+    (7.000,1.732) -- (8.000,1.732)
+    (7.500,2.598) -- (7.000,3.464)
+    (7.500,2.598) -- (8.000,3.464)
+    (7.500,2.598) -- (8.500,2.598)
+    (7.500,0.866) -- (7.000,1.732)
+    (7.500,0.866) -- (8.000,1.732)
+    (8.000,1.732) -- (7.500,2.598)
+    (8.000,1.732) -- (8.500,2.598)
+    (8.000,1.732) -- (9.000,1.732)
+    (8.500,2.598) -- (8.000,3.464)
+    (8.500,2.598) -- (9.000,3.464)
+    (8.500,2.598) -- (9.500,2.598)
+    (8.500,0.866) -- (8.000,1.732)
+    (8.500,0.866) -- (9.000,1.732)
+    (9.000,1.732) -- (8.500,2.598)
+    (9.000,1.732) -- (9.500,2.598)
+    (9.500,2.598) -- (9.000,3.464)
+    (9.500,2.598) -- (10.000,3.464);
+  % k = 3: 16 edges
+  \draw[c3, line width=2.6pt]
+    (3.000,1.732) -- (4.000,1.732)
+    (3.500,2.598) -- (4.500,2.598)
+    (3.500,0.866) -- (4.000,1.732)
+    (4.000,1.732) -- (3.500,2.598)
+    (4.000,1.732) -- (4.500,2.598)
+    (4.000,1.732) -- (5.000,1.732)
+    (4.500,2.598) -- (4.000,3.464)
+    (4.500,2.598) -- (5.000,3.464)
+    (4.500,2.598) -- (5.500,2.598)
+    (4.500,0.866) -- (4.000,1.732)
+    (4.500,0.866) -- (5.000,1.732)
+    (5.000,1.732) -- (4.500,2.598)
+    (5.000,1.732) -- (5.500,2.598)
+    (5.000,1.732) -- (6.000,1.732)
+    (5.500,2.598) -- (5.000,3.464)
+    (5.500,0.866) -- (5.000,1.732);
+  % the points, by owner
+  \foreach \j in {0,...,5}
+    \foreach \i in {0,...,9} {
+      \pgfmathsetmacro{\x}{\i + 0.5*\j}
+      \pgfmathsetmacro{\y}{0.866*\j}
+      \pgfmathtruncatemacro{\o}{\x < 4.4 ? 0 : (\y < 2.2 ? 1 : 2)}
+      \ifnum\o=0 \node[circle, fill=c0, inner sep=1.2pt] at (\x, \y) {};\fi
+      \ifnum\o=1 \node[circle, fill=c1, inner sep=1.2pt] at (\x, \y) {};\fi
+      \ifnum\o=2 \node[circle, fill=c2, inner sep=1.2pt] at (\x, \y) {};\fi
+    }
+  \draw[dotted, line width=1.0pt] (4.4, -0.3) -- (4.4, 4.7);
+  \draw[dotted, line width=1.0pt] (4.4, 2.2) -- (11.3, 2.2);
+  \node[font=\scriptsize, c0] at (0.6, 4.75) {process 0};
+  \node[font=\scriptsize, c1] at (10.0, -0.5) {process 1};
+  \node[font=\scriptsize, c2] at (10.6, 4.75) {process 2};
+  % the legend
+  \begin{scope}[xshift=12.2cm, yshift=3.3cm]
+    \draw[black!55, line width=0.5pt] (0,0) -- (0.7,0);
+    \node[anchor=west, font=\small] at (0.8,0) {$k = 1$: inside (15)};
+    \draw[c4, line width=1.5pt] (0,-0.6) -- (0.7,-0.6);
+    \node[anchor=west, font=\small] at (0.8,-0.6) {$k = 2$: a band (42)};
+    \draw[c3, line width=2.6pt] (0,-1.2) -- (0.7,-1.2);
+    \node[anchor=west, font=\small] at (0.8,-1.2) {$k = 3$: a junction
+      (16)};
+    \draw[black!18, line width=0.3pt] (0,-1.8) -- (0.7,-1.8);
+    \node[anchor=west, font=\small, align=left] at (0.8,-1.95) {stars cut by
+      the patch\\ (not classed)};
+  \end{scope}
+\end{tikzpicture}
+\caption{Every edge of the patch of figure~\ref{fig:touch} classed by
+  $k(e) = |P(e)|$, the owners of the points of $\St(a) \cup \St(b)$ and of
+  the midpoint (computed edge by edge from the owners of the points, the
+  triangles shaded by the min rule as before). The inside edges, collapsed
+  in phase I with no message, are those whose two stars are wholly one
+  process's; the bands follow the cuts two stars wide, the junction edges
+  gather where the three processes meet. On a patch this small the bands
+  are most of it; on a process's patch of $N/P$ edges they are
+  $O(\sqrt{N/P})$ of them.}
+\label{fig:classes}
+\end{figure}
+
+\begin{lemma}[inside collapses are independent]
+  \label{lem:inside}
+  If $P(e) = \{r\}$ and $P(e') = \{s\}$ with $r \ne s$, then $C(e)$ and
+  $C(e')$ have no point in common, so no simplex and no cycle. Moreover a
+  collapse with $P(e) = \{r\}$ removes and adds only simplices all of
+  whose points are $r$'s; so it changes no $C(e')$, hence no $P(e')$, of
+  an edge inside another process.
+\end{lemma}
+\begin{proof}
+  A point has one owner; every point of $C(e)$ is $r$'s and every point
+  of $C(e')$ is $s$'s. The collapse removes $R(e) \subseteq C(e)$ and adds
+  triangles on $\mathbf{x}(e)$ and on points of $C(e)$, all $r$'s. A simplex of
+  $C(e')$ has only $s$'s points, so it is neither removed nor added, and
+  its faces and points keep their owners.
+\end{proof}
+
+So every process may collapse its inside edges by the serial algorithm
+(chapter~\ref{sec:serial}), to the end, with no message: the result does
+not depend on how the processes interleave. The cycles it splices (at
+points and edges, section~\ref{sec:conflicts}) are all in $C(e)$, all its
+own.
+
+\subsection{What a process must hold}
+
+The held set of \fn{hmesh.tex} reaches $\varepsilon$, half a cell, beyond
+the leaves: enough for a step, not for a collapse at the cut.
+
+\begin{lemma}[the halo]
+  \label{lem:halo}
+  Let every edge be shorter than $\ell$ ($\tfrac43 L < h_{\min}$ after the
+  splits, (E)), and $|\mathbf{x}(e) - \tfrac12 (\mathbf{x}_a + \mathbf{x}_b)| \le \tfrac12 \ell$. If
+  $\varrho(e) = r$, every point of $C(e)$, and $\mathbf{x}(e)$, lie within $2\ell$
+  of a leaf of $r$. So if $r$ holds every simplex whose box grown by
+  $2\ell$ meets one of its leaves, $\mathcal{A}^{2\ell}_r$, it holds
+  $C(e)$ whole, for every edge it owns.
+\end{lemma}
+\begin{proof}
+  By the min rule one end, say $a$, is $r$'s: $\mathbf{x}_a$ is in a leaf of $r$.
+  A point of $C(e)$ is $a$, $b$, or a point of a triangle at $a$ or at
+  $b$: at most one edge from $a$, or one edge from $b$ which is one edge
+  from $a$; so within $2\ell$ of $\mathbf{x}_a$. $\mathbf{x}(e)$ is within $\tfrac12 \ell +
+  \tfrac12 \ell$ of $\mathbf{x}_a$.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.1]
+  \fill[c0!10] (-2.2,-1.3) rectangle (0,1.5);
+  \fill[c1!10] (0,-1.3) rectangle (4.2,1.5);
+  \fill[c0!20] (0,-1.3) rectangle (2.4,1.5);
+  \draw[dashed] (0,-1.3) -- (0,1.5);
+  \node[font=\scriptsize, c0] at (-1.1,1.25) {leaves of $r$};
+  \node[font=\scriptsize, c1] at (3.4,1.25) {leaves of $s$};
+  \node[font=\scriptsize] at (1.2,1.25) {the halo, $2\ell$ beyond};
+  \coordinate (a) at (-0.35,0); \coordinate (b) at (0.75,0.15);
+  \coordinate (c) at (1.55,0.75); \coordinate (d) at (1.6,-0.45);
+  \coordinate (u) at (-0.2,0.9);
+  \fill[c1!35] (b) -- (c) -- (d) -- cycle;
+  \draw[edge] (a) -- (u) -- (b); \draw[edge] (b) -- (c) -- (d) -- (b);
+  \draw[thick edge] (a) -- node[below, font=\scriptsize] {$e$} (b);
+  \node[pt, label=left:$a$] at (a) {}; \node[pt, label=above:$b$] at (b) {};
+  \node[pt, label=right:$c$] at (c) {}; \node[pt, label=right:$d$] at (d) {};
+  \node[pt] at (u) {};
+  \draw[<->, line width=0.5pt] (0,-0.75) -- node[below, font=\scriptsize]
+    {$\le 2\ell$} (1.6,-0.75);
+\end{tikzpicture}
+\caption{The edge $e$ is $r$'s ($a$ in its leaf). A triangle at $b$
+  (shaded) may lie wholly in $s$'s leaves, up to $2\ell$ from $r$'s: the
+  half-cell margin of the step's held set does not reach it.}
+\label{fig:halo}
+\end{figure}
+
+\subsection{Bands: pairs, scheduled by an edge colouring}
+
+\begin{definition}[the process graph and its colouring]
+  \label{def:pgraph}
+  $G$ has the processes as vertices and an edge $\{r, s\}$ wherever some
+  edge $e$ has $P(e) = \{r, s\}$. A \emph{proper edge colouring} $\gamma :
+  E(G) \to \{1, \ldots, C\}$ gives pairs that share a process different
+  colours. The \emph{master} of a pair is its lower rank.
+\end{definition}
+
+$G$ is a subgraph of the peers' graph (two processes in one band own
+points within $2\ell$ of each other, so leaves that touch or nearly
+touch), so its largest degree $\Delta$ is at most the largest number of
+peers. Greedy colouring, the pairs taken in the order of $(\min, \max)$,
+uses at most $2\Delta - 1$ colours; Vizing's theorem guarantees a
+colouring with $\Delta + 1$, and the Misra-Gries algorithm finds one in
+$O(|E| \cdot |V|)$ \cite{misragries}. $G$ is small ($P$ vertices, about
+$\Delta P / 2$ edges): every process gathers it (one
+\fn{MPI\_Allgatherv} of its pairs) and colours it the same way.
+
+\begin{lemma}[pairs of one colour are independent]
+  \label{lem:pairs}
+  If $\gamma(\{r, s\}) = \gamma(\{t, u\})$, the pairs are disjoint, and any
+  $e$, $e'$ with $P(e) \subseteq \{r, s\}$, $P(e') \subseteq \{t, u\}$
+  have closed regions with no point in common.
+\end{lemma}
+\begin{proof}
+  A proper colouring gives disjoint pairs; every point has one owner.
+\end{proof}
+
+\begin{lemma}[every read is fresh]
+  \label{lem:fresh}
+  Let the master of $\pi = \{r, s\}$ collapse, in its colour, only edges
+  with $P(e) \subseteq \pi$ (computed again before each), on the band
+  $B(\pi)$: the simplices of their closed regions, its own and those
+  just received from its partner. Let every colour end with the master
+  returning its changes to the partner. Then every simplex the master
+  reads is current.
+\end{lemma}
+\begin{proof}
+  A simplex of $B(\pi)$ has only $r$'s and $s$'s points. Before this
+  colour it was last changed in phase I by its own process (lemma
+  \ref{lem:inside}), or in an earlier colour by the master of a pair that
+  contained $r$ or $s$ (any other pair's regions have none of their
+  points, lemma~\ref{lem:pairs}); that master returned it. So $r$ and $s$
+  hold its current state, and the partner sends that. A third process $t$
+  holds stale copies of some (as ghosts) until the end; but $t$ reads a
+  simplex with a point of $r$ only in a band containing $r$, whose master
+  is then sent $r$'s current state.
+\end{proof}
+
+A collapse adds no point ($x$ keeps $a$'s id and global id): the master
+needs no global ids from a counter, and returns only removals (as tuples
+of global ids), additions (the same), and the new position of $a$.
+
+\subsection{Junctions}
+
+\begin{lemma}[junctions are few]
+  \label{lem:junction}
+  $k(e) \ge 3$ only if $C(e)$, of diameter below $4\ell$, meets three
+  processes' leaves: so within $4\ell$ of the set $J$ of points where
+  three processes' leaves meet. In $\mathbb{R}^3$, $J$ is a union of
+  curves (the edges of the partition's cells), and a surface meets a
+  curve, generically, in isolated points. So the junction edges number
+  $O(|J \cap \Sigma|)$, each crossing bringing $O(1)$ edges of length
+  about $\ell$ within $4\ell$ of it: against $O(N/P)$ inside edges and
+  $O(\sqrt{N/P})$ band edges a process ($N$ edges in all).
+\end{lemma}
+
+Collapses there are \emph{put off}: the lower end of (E) is a target, so
+a short edge left is no fault. The points move and the partition changes
+(adaptation, repartition), so a deferred edge is rarely at a junction for
+long; the count left is a statistic to watch. (Splits, whose bound
+\emph{must} hold, would need a phase of their own: triples coloured so
+that a process is in one triple a colour, a strong colouring of the
+3-uniform hypergraph of junctions, each triple's band gathered at its
+lowest rank. It is $O(|J \cap \Sigma|)$ data.)
+
+\subsection{The algorithm}
+
+\begin{algorithm}[H]
+  \caption{\textsc{Collapse in phases}, on process $me$}
+  \label{alg:phases}
+  \begin{algorithmic}[1]
+    \Require every edge shorter than $\ell$ (the splits made); the held
+      sets of \fn{hmesh.tex}
+    \Statex \textbf{0} \emph{halo}
+    \State extend the held set to $\mathcal{A}^{2\ell}_{me}$
+      \Comment{one exchange with the peers (lemma~\ref{lem:halo})}
+    \Statex \textbf{I} \emph{inside}
+    \State the serial collapse loop on the edges $e$ with $\varrho(e) =
+      me$ and $P(e) = \{me\}$, $P(e)$ computed again at each pop
+      \Comment{no message (lemma~\ref{lem:inside})}
+    \State send the changes to the peers that hold them
+      \Comment{one exchange}
+    \Statex \textbf{II} \emph{bands}
+    \State $G$: my pairs $\{me, s\}$ (some band edge with $P(e) = \{me,
+      s\}$); \fn{MPI\_Allgatherv}; colour $G$ greedily
+    \For{$c = 1, \ldots, C$}
+      \If{$me$ is in a pair $\pi$ of colour $c$}
+        \If{$me = \min \pi$}
+          \State receive $B(\pi)$ from the partner; the serial loop on the
+            edges with $P(e) \subseteq \pi$; return the changes
+        \Else
+          \State send $B(\pi)$; receive the changes; apply them
+        \EndIf
+      \EndIf
+    \EndFor
+    \Statex \textbf{III} \emph{junctions}: put off (counted)
+    \Statex \textbf{IV} \emph{after}
+    \State the refresh S5, the sweep, \fn{compact\_owned}
+      \Comment{ghosts current, held sets back to $\mathcal{A}_{me}$}
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[the phases]
+  \label{prop:phases}
+  (a) Every collapse is made by one process holding its closed region
+  current, and no other process changes that region meanwhile: the mesh
+  stays a valid manifold, each collapse's tests (the link condition, the
+  turns, the lengths) holding when it is made. (b) The result depends on
+  the mesh, the positions, the global ids and the partition $K$ only:
+  not on timing, if each serial loop orders its edges by length, then by
+  their sorted global ids (not local ids, which differ between
+  processes). (c) It depends on $K$: an edge is collapsed in phase I, or
+  in a colour, or put off, according to the cut.
+\end{proposition}
+\begin{proof}
+  (a) Lemmas~\ref{lem:inside}, \ref{lem:halo}, \ref{lem:pairs} and
+  \ref{lem:fresh}. (b) Phase I: each process's loop is a function of its
+  own region, which no one else changes. Phase II: the colouring is
+  computed alike everywhere; within a colour, pairs are independent; each
+  master's loop is a function of its band. (c) Phases I and II make
+  different choices than one process would: a collapse made in phase I
+  may take away an edge that, on one process, would have come first.
+\end{proof}
+
+(c) is the price against the rounds of section~\ref{sec:mpi}, whose
+result is the same on any number of processes. A test can still compare
+1 and $P$ processes for validity, the counts, the volume (kept to
+rounding by \fn{hm\_collapse\_point}, which is local) and the length band,
+not bit for bit.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  \foreach \n/\x/\y in {0/0/0, 1/2/0.3, 2/1/1.5, 3/3.2/1.4, 4/0.2/2.8,
+                       5/2.3/2.9}
+    \coordinate (q\n) at (\x, \y);
+  % the greedy colouring, pairs in the order of (min, max)
+  \foreach \a/\b/\col/\lab in {0/1/c0/1, 0/2/c1/2, 1/2/c2/3, 1/3/c1/2,
+                               2/3/c0/1, 2/4/c3/4, 2/5/c4/5, 3/5/c2/3,
+                               4/5/c0/1}
+    \draw[line width=1.6pt, \col] (q\a) -- node[font=\scriptsize,
+      fill=white, inner sep=1pt] {\lab} (q\b);
+  \foreach \n in {0,...,5}
+    \node[circle, draw, fill=white, inner sep=1.5pt, font=\scriptsize] at
+      (q\n) {\n};
+  \begin{scope}[xshift=4.6cm, yshift=0.4cm]
+    \node[font=\small, align=left, anchor=west] at (0,2.2) {pairs in the
+      order $(\min, \max)$, each the least colour free at both ends};
+    \node[font=\small, align=left, anchor=west] at (0,1.5) {colour 1:
+      $\{0,1\}, \{2,3\}, \{4,5\}$;\quad 2: $\{0,2\}, \{1,3\}$};
+    \node[font=\small, align=left, anchor=west] at (0,0.9) {3: $\{1,2\},
+      \{3,5\}$;\quad 4: $\{2,4\}$;\quad 5: $\{2,5\}$};
+    \node[font=\small, align=left, anchor=west] at (0,0.2) {$\Delta = 5$
+      (process 2): 5 colours; greedy $\le 2\Delta - 1 = 9$, Vizing
+      $\Delta + 1 = 6$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The process graph of the bands, its pairs coloured: the pairs
+  of one colour share no process, so they work at once.}
+\label{fig:pgraph}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.9cm, y=0.55cm]
+  \foreach \r in {0,...,3} \node[font=\scriptsize, anchor=east] at (0,-\r)
+    {$r_\r$};
+  \foreach \r in {0,...,3} {
+    \fill[black!15] (0.1,-\r-0.35) rectangle (0.9,-\r+0.35);
+    \fill[c0!35] (1.0,-\r-0.35) rectangle (6.0,-\r+0.35);
+    \fill[black!15] (6.1,-\r-0.35) rectangle (6.7,-\r+0.35);
+    \fill[black!15] (11.1,-\r-0.35) rectangle (12.2,-\r+0.35);
+  }
+  % colours: pairs {0,1},{2,3} then {0,2},{1,3} then {1,2}
+  \foreach \r/\a/\b in {0/6.8/7.9, 1/6.8/7.9, 2/6.8/7.9, 3/6.8/7.9,
+                        0/8.0/9.1, 2/8.0/9.1, 1/8.0/9.1, 3/8.0/9.1,
+                        1/9.2/10.3, 2/9.2/10.3}
+    \fill[c1!45] (\a,-\r-0.35) rectangle (\b,-\r+0.35);
+  \node[font=\scriptsize] at (0.5,1) {0};
+  \node[font=\scriptsize] at (3.5,1) {I: inside, no message};
+  \node[font=\scriptsize] at (6.4,1) {sync};
+  \node[font=\scriptsize] at (8.55,1) {II: colours 1, 2, 3};
+  \node[font=\scriptsize] at (11.65,1) {IV};
+\end{tikzpicture}
+\caption{The phases in time: the halo (0), the inside collapses on every
+  process at once (I, most of the work), one exchange, the colours of
+  bands (II: a pair's two processes busy, the master working, the others
+  idle in that colour), the refresh (IV). No global barrier but the
+  gathering of $G$.}
+\label{fig:phases}
+\end{figure}
+
+\subsection{Costs}
+
+With a message's latency $\alpha$ and a word's time $\beta$, and $P$
+processes:
+\begin{center}
+\begin{tabular}{p{0.17\linewidth}p{0.37\linewidth}p{0.37\linewidth}}
+  \toprule
+  & rounds (section~\ref{sec:mpi}) & phases \\
+  \midrule
+  synchronisations & $R$ rounds, each 2 exchanges and an
+    \fn{Allreduce} ($\alpha \log P$) & halo, 1, $C \le 2\Delta - 1$
+    pairs, refresh; one \fn{Allgatherv} \\
+  latency & $R (2 + \log P)\,\alpha$ & $(3 + 2C)\,\alpha + \alpha \log
+    P$ \\
+  data & the candidates near the cut, each round & the bands, twice \\
+  work in parallel & all candidates, a round at a time & inside: all; bands:
+    the masters of a colour \\
+  result & the same on any $P$ & depends on the cut \\
+  \bottomrule
+\end{tabular}
+\end{center}
+With $R \approx 5$ to $10$ and $\log_2 P \approx 10$ ($P = 1024$) the
+rounds' latency is some 60 to 120\,$\alpha$; the phases', with $\Delta
+\approx 6$ to $13$ (3D partitions), some 25 to 55\,$\alpha$, and phase I,
+nearly all the work, has none. The bands are small: a process's patch of
+surface of $N/P$ edges has a border of some $\sqrt{N/P}$ edges, so the
+masters' serial work is a fraction $O(1/\sqrt{N/P})$ of the whole.
+
+\subsection{Another way: cuts that move}
+\label{sec:cutsmove}
+
+If two partitions $K$ and $K'$ have cuts at least $4\ell$ apart on the
+surface, every edge is inside a process in one of them
+(lemma~\ref{lem:halo}): remeshing then needs phase I only, alternately
+under $K$ and $K'$ (a step each), and is the same on any $P$ given $K$ and
+$K'$. The price is a migration between them each step (libb-amr's
+repartition moves blocks, which is not cheap), and a space-filling curve
+gives no control over where its cuts fall; so this is a possibility to
+measure, not the plan.
+\subsection{Deciders scheduled by a colouring of the peers}
+\label{sec:deciders}
+
+A second way to schedule the bands: not pairs of processes, but the
+deciders. With $V(e)$ the points of the closed region (section
+\ref{sec:batch}), a collapse is \emph{interior} when all of $V(e)$ is one
+process's (the inside edges of definition~\ref{def:touch}, the new point's
+owner aside) and in the \emph{band} otherwise.
+
+\begin{definition}[the decider of a band collapse]
+  \label{cb:def:band}
+  $\delta(e) = \min \{ \rho(u) : u \in V(e) \}$, the least owner in its
+  region.
+\end{definition}
+
+The radius of the minimum is one, not two: the decider needs to own a
+point of what is written, and every competitor is caught by the colouring
+below, not by the minimum.
+
+Interior collapses of different processes never race
+(lemma~\ref{lem:inside}).
+
+\begin{proposition}[racing band collapses have peer deciders]
+  \label{cb:prop:peer}
+  Under (A1) of \fn{hmesh.tex} (edges shorter than $h_{\min}$; it holds
+  for collapses, which run after the splits), if band collapses $e$,
+  $e'$ race, $\delta(e)$ and $\delta(e')$ are equal or peers.
+\end{proposition}
+\begin{proof}
+  They share a point $x$. $\delta(e)$ owns a point $p \in V(e)$, three
+  edges at most from $x$ (from $N[a]$ to $N[b]$ through $a$ and $b$);
+  likewise $\delta(e')$ a point $p' \in V(e')$. So $|x_p - x_{p'}|_2 < 6
+  h_{\min} \le 6 h(q) < w(q)/2$,
+  $q$ the leaf of $p$ ($m \ge 16$), and by the lemma ``band'' of
+  \fn{hmesh.tex} $p'$ is in a leaf touching $q$: its owner is $\delta(e)$
+  or a peer of it.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  % ranks A 0, D 1, C 2, B 3, F 4, E 5; greedy colours in rank order:
+  % A 1, D 2, C 1, B 3, F 2, E 4 (fill: colour 1 c0, 2 c2, 3 c1, 4 c3)
+  \foreach \x/\y/\c in {0/0/c0, 2.6/0/c1, 5.2/0/c0, 0/2.2/c2,
+    2.6/2.2/c3, 5.2/2.2/c2}
+    \fill[\c!18] (\x,\y) rectangle ++(2.6,2.2);
+  \foreach \x in {0,2.6,5.2,7.8} \draw[black!40] (\x,0) -- (\x,4.4);
+  \foreach \y in {0,2.2,4.4} \draw[black!40] (0,\y) -- (7.8,\y);
+  \foreach \x/\y/\n/\r/\k in {1.3/1.1/A/0/1, 3.9/1.1/B/3/3,
+    6.5/1.1/C/2/1, 1.3/3.3/D/1/2, 3.9/3.3/E/5/4, 6.5/3.3/F/4/2}
+    \node[circle, draw, fill=white, inner sep=1.2pt, font=\scriptsize,
+      align=center] (\n) at (\x,\y) {$\n$\\[-3pt]{\tiny r\r\,c\k}};
+  \foreach \u/\v in {A/B, B/C, D/E, E/F, A/D, B/E, C/F, A/E, B/D, B/F,
+    C/E}
+    \draw[black!55, line width=0.6pt] (\u) -- (\v);
+  % band collapses: blue on the cut A | B (decided by A, rank 0), orange
+  % on the cut B | C (decided by C, rank 2): both colour 1
+  \draw[thick edge] (2.35,0.55) -- (2.85,0.7);
+  \draw[thick edge] (2.4,1.75) -- (2.8,1.55);
+  \draw[thick edge2] (4.95,0.5) -- (5.45,0.7);
+  \node[font=\small, align=left, anchor=west] at (8.1,2.2) {six processes
+    ($r$ the rank, $c$ the colour, the fill),\\ the peer graph
+    (touching parts, corners\\ included), coloured greedily in rank
+    order:\\ 4 colours ($A$ and $C$, $D$ and $F$ are not peers).\\
+    Sub-phase 1: $A$ makes the blue band\\ collapses ($\delta = 0$),
+    $C$ the orange ones\\ ($\delta = \min(3, 2) = 2$), at the same
+    time};
+\end{tikzpicture}
+\caption{Band collapses scheduled by a colouring of the processes. Two
+  deciders of one colour are not peers, so by
+  proposition~\ref{cb:prop:peer} their collapses cannot race.}
+\label{cb:fig:procs}
+\end{figure}
+
+\begin{algorithm}[H]
+  \caption{\textsc{CollapseByPhases} on process $me$}
+  \label{cb:alg:mpi}
+  \begin{algorithmic}[1]
+    \State colour the peer graph once a partition (greedy, by rank:
+      $\chi_P \le$ the most peers $+ 1$) \Comment{peers only}
+    \Repeat
+      \State \textbf{phase 0}: \textsc{CollapseRounds} on the interior
+        candidates \Comment{no message (lemma~\ref{lem:inside})}
+      \State send the updates (message B) to the peers holding what
+        changed
+      \For{$c = 1, \ldots, \chi_P$}
+        \If{the colour of $me$ is $c$}
+          \State \textsc{CollapseRounds} on the band candidates with
+            $\delta(e) = me$
+        \EndIf
+        \State exchange the updates with the peers
+          \Comment{every process, every sub-phase}
+      \EndFor
+    \Until{$\textsc{Allreduce}_{\max}$(a candidate left) $= 0$, or a cap}
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{What it removes.} No announcement of candidates across the cut
+(message A of \fn{hmesh.tex}), no per-round handshake between processes:
+a decider knows its competitors cannot act at the same time. The price:
+$\chi_P$ sub-phases a pass, each a peer exchange, with most processes
+idle in each. A peer graph of a 3D partition has some 10 to 26 peers a
+process, so $\chi_P$ of that order; with surfaces only a few processes
+have band collapses at all.
+
+\textbf{The other way: tags across the cut}, the one built
+(section~\ref{pr:sec:collapses}): after pass 1 the tags of the points
+held by several processes are reduced by min with the peers, then pass 2.
+One peer exchange a round, no process colouring, every process busy; but
+a round trip a round, and rounds are $O(\log n)$. By proposition
+``region'' of \fn{hmesh.tex} every point involved is a peer's, so both
+ways stay within peers, and neither needs \fn{MPI\_Alltoall}.
+
+\textbf{What both need.} The decider must read $C(e)$ whole, both stars
+and their link, which the held set of \fn{hmesh.tex} does not promise:
+held deeper (lemma~\ref{lem:halo}), or fetched from the owners each round,
+as built.
+
+\begin{figure}[H]
+\centering
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  & process colouring & tags across the cut \\
+  \midrule
+  messages a round & updates only & tags (min) and updates \\
+  sub-phases a pass & $1 + \chi_P$ & 1 \\
+  processes busy & one colour at a time & all \\
+  needs & a colouring of the peer graph & a min-reduce of halo tags \\
+  \bottomrule
+\end{tabular}
+\caption*{The two ways across the cut.}
+\end{figure}

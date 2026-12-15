@@ -1,0 +1,87 @@
+% remesh.tex, 16-decisions (read by remesh.tex)
+
+\chapter{Tests planned, and decisions}
+\label{ch:decisions}
+
+The tests the design calls for, and the decisions, taken and open.
+
+\section{Tests of the design}
+\label{sec:tests}
+
+\begin{center}
+\begin{tabular}{p{0.38\linewidth}p{0.55\linewidth}}
+  \toprule
+  case & against \\
+  \midrule
+  each operation on small meshes: a pair of triangles, a fan, a
+    boundary, a junction of three & counts, $\chi$, \fn{hm\_check},
+    orientations, the volume change against proposition~\ref{prop:dV}
+    computed independently (tetrahedra) \\
+  the link condition & a tetrahedron's surface (every collapse refused),
+    a neck of one triangle (refused), an octahedron (allowed) \\
+  splits to the end & every edge within $\tfrac43 L$; no edge longer than
+    its parent's triangle's longest; the midpoint split's volume change 0
+    to rounding \\
+  a sphere stretched by a shear, remeshed after each step & lengths in
+    the band, valences, the minimum angle, the volume against the sum of
+    the $\Delta V$ \\
+  threads & 1, 2, 4, 8 threads: positions bit for bit, connectivity as
+    sets of global-id tuples \\
+  GPU & against the threaded version, the same \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The partitioned rounds have their own tests
+(section~\ref{pr:sec:tests}). Bugs to make on purpose, each to be caught: a split's new triangle in the wrong
+orientation; the link condition skipped; a flip onto an existing edge;
+two winners sharing a point under (P); a record dropped in the sorted
+splice; a scan offset off by one; the hash on local ids (threads agree,
+processes do not).
+% ======================================================================
+\section{Decisions, taken and open}
+\label{sec:decisions}
+
+\begin{enumerate}[label=D\arabic*.]
+  \item \label{dec:splitpos} The split's new point: the midpoint (no
+    volume change, the surface kept) or projected onto a smooth surface
+    (closer to the true interface, a volume change to correct).
+    \emph{Taken}: the midpoint unless a point is given.
+  \item \label{dec:collapseid} The collapse: a new point, or $x$ reusing
+    $a$'s id (fewer simplices rebuilt, $a$'s global id kept).
+    \emph{Taken}: $a$ keeps its id.
+  \item \label{dec:flip} The flip's criterion: valences (Botsch and
+    Kobbelt) or Delaunay angles. \emph{Taken}: valences.
+  \item \label{dec:volume} The volume: corrected or not; if so, locally
+    (each operation's $\Delta V$ given back by its own points along the
+    normal) or globally (a uniform shift of the whole interface).
+    \emph{Taken}: locally, as an option (\fn{hm\_remesh}'s \fn{volume}).
+  \item \label{dec:api} A variant of \fn{hm\_add} with the facets given,
+    for operations that know them (no search).
+  \item \label{dec:conflict} Threads: (P) in place first, then (R) with
+    the sorted splice; or (R) from the start.
+  \item \label{dec:prio} The priority: a hash alone, the length alone,
+    or a length class then the hash; the class's width.
+    \emph{Taken} for the partitioned rounds: half an octave, then a hash
+    of the positions (section~\ref{pr:sec:keys}).
+  \item \label{dec:smooth} Smoothing and projection every step, or only
+    when the shapes fall below a measure (\fn{hm\_quality}).
+  \item \label{dec:phases} Collapses on many processes: the rounds of
+    section~\ref{sec:mpi} (the same result on any number of processes,
+    $O(\log n)$ rounds of exchanges and an \fn{Allreduce}), the phases
+    of section~\ref{sec:phases} (a fixed number of exchanges between
+    neighbours, most collapses with no message, the result depending on
+    the cut), the deciders by a colouring of the peers
+    (section~\ref{sec:deciders}), or freezing the band and letting the
+    partition move (ParMmg). \emph{Taken} for now: the rounds, with tags
+    reduced with the peers.
+  \item \label{dec:batch} The batch rule on threads and a GPU: tags
+    (algorithm~\ref{cb:alg:tags}), recommended; a colouring made once only
+    with a check of every colour (section~\ref{cb:sec:stale}).
+  \item \label{dec:ghosts} The ghost depth: two rings about owned points,
+    so that a collapse's decider holds both stars, or the stars fetched
+    each round, as built (section~\ref{pr:sec:collapses}).
+  \item \label{dec:features} Boundaries, junctions and features: which
+    points are fixed, and how a boundary edge is split (along the box face,
+    as \fn{hm\_clip} tags it).
+\end{enumerate}

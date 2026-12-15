@@ -32,6 +32,9 @@
 ..   down
 ..   what is refused on a partitioned mesh until it is written: the
 ..   collapses, hm_remesh (), one process's split
+..   with -DHM_REMESH_CHECK (run.sh): after each round of collapses, every
+..   top held and not owned is found at its owner with the same positions
+..   (no stale copy, doc/remesh.tex "replay")
 .. Build with cwrap -DEULERIAN_LAGRANGIAN -D_MPI (tests/mpi-fork), run on
 .. 1, 2, 3 ... processes (MPI_FORK_NP), one process first.
 */

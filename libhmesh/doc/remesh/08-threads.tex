@@ -1,0 +1,163 @@
+% remesh.tex, 08-threads (read by remesh.tex)
+
+\chapter{Shared memory: threads}
+\label{ch:threads}
+
+How the phases of a round (chapter~\ref{sec:threads}) run on the
+threads of one process: the new ids allocated by one prefix sum, each
+winner built in its own range, the cycles spliced by one sorted pass,
+the other operations on threads, and the cost of a round. With a
+priority read from positions and global ids, eight threads give the mesh
+one thread gives, bit for bit (proposition~\ref{prop:det}). Not built:
+each process runs its rounds on one thread.
+
+\section{Allocation and building}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.46cm, y=0.62cm]
+  \foreach \i/\c in {0/4, 1/0, 2/4, 3/6, 4/0, 5/4} {
+    \draw (\i,0) rectangle ++(1,1); \node[font=\small] at (\i+0.5,0.5) {\c};
+  }
+  \node[left, font=\small] at (0,0.5) {new triangles a winner};
+  \foreach \i/\c in {0/0, 1/4, 2/4, 3/8, 4/14, 5/14} {
+    \draw (\i,-1.6) rectangle ++(1,1); \node[font=\small] at (\i+0.5,-1.1) {\c};
+  }
+  \node[left, font=\small] at (0,-1.1) {exclusive prefix sum};
+  \draw[fill=black!8] (8,-1.6) rectangle ++(18,1);
+  \foreach \s/\n/\col in {0/4/c0, 4/4/c1, 8/6/c2, 14/4/c3}
+    \fill[\col!35] (8+\s,-1.6) rectangle ++(\n,1);
+  \foreach \s/\l in {0/0, 4/1, 8/2, 14/3}
+    \node[font=\scriptsize] at (8+\s+0.6,-1.1) {w\l};
+  \node[above, font=\small] at (17,-0.6) {the new triangle ids,
+    $\mathrm{end}_2 + 0 \ldots \mathrm{end}_2 + 17$, reserved before};
+\end{tikzpicture}
+\caption{Each winner counts what it makes; a prefix sum gives it a private
+  range of new ids at the end of each level. No atomics, no free stack;
+  the capacity is reserved once before the threads start, so no array
+  moves while they write.}
+\label{fig:scan}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Counts.} A split of an edge with $k$ triangles makes 1
+    point, $k + 2$ edges and $2k$ triangles; a collapse 1 point (or 0 if
+    it keeps $a$), the rebuilt edges and triangles of its region; a flip 1
+    edge and 2 triangles (or reuses the two old ids in place).
+  \item \emph{Reserve, then scan.} The total of each level is known after
+    the scan: \fn{cap} is grown once, \fn{end} advanced once. Freed ids
+    are not reused during the round; the compaction after the remeshing
+    closes the holes (\fn{compact\_owned} does it every step already).
+  \item \emph{Build.} Each winner writes its new points (positions,
+    fields, global ids from a per-process counter plus its scan offset)
+    and the vertex tuples, facets and signs of its new simplices into its
+    own range. The facets are known locally (outer edges from the old
+    halves, new edges from its own range): no search. The sign of a half
+    is a function of the tuple and of the facet's stored vertex order,
+    as \fn{half\_sign} computes it.
+  \item \emph{Removals.} A byte array of marks, one writer each; then the
+    alive bits made from it by blocks of 64 ids, one thread a block (or
+    atomic \fn{fetch\_and} on the words).
+\end{itemize}
+
+\section{Splicing the cycles}
+\label{sec:splice}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.95cm, y=0.62cm]
+  \node[font=\small, anchor=east] at (-0.2,0.5) {records};
+  \foreach \i/\f/\o in {0/ac/-, 1/pb/+, 2/ac/+, 3/a/-, 4/ap/+, 5/a/+,
+    6/bc/-, 7/pb/+, 8/bc/+, 9/ap/+} {
+    \draw (\i,0) rectangle ++(1,1);
+    \node[font=\scriptsize] at (\i+0.5,0.5) {$\f^{\o}$};
+  }
+  \draw[arr] (5,-0.2) -- node[right, font=\scriptsize] {sort by facet}
+    (5,-1.2);
+  \node[font=\small, anchor=east] at (-0.2,-2.0) {grouped};
+  \foreach \i/\f/\o/\col in {0/a/-/c0, 1/a/+/c0, 2/ac/-/c1, 3/ac/+/c1,
+    4/ap/+/c2, 5/ap/+/c2, 6/bc/-/c4, 7/bc/+/c4, 8/pb/+/c3, 9/pb/+/c3} {
+    \draw[fill=\col!25] (\i,-2.5) rectangle ++(1,1);
+    \node[font=\scriptsize] at (\i+0.5,-2.0) {$\f^{\o}$};
+  }
+  \node[font=\small, align=left, anchor=west] at (10.4,-2.0) {one thread
+    a facet: its old\\ cycle less the halves out\\ ($-$), plus those in
+    ($+$)};
+\end{tikzpicture}
+\caption{Splicing under (R), an excerpt of the records of the split of
+  figure~\ref{fig:split}: every winner emits a record (facet, half, in or
+  out) for each half it adds or removes, at every level ($a$: an edge at
+  $a$, $e$ out, $ap$ in; $ac$: a triangle on $ac$, $abc$ out, $apc$ in;
+  the new edges $ap$, $pb$ get two triangles each). A sort by
+  facet (a radix sort on the facet id) groups them; each facet's cycle is
+  then rebuilt by one thread, and its \fn{use} set.}
+\label{fig:splice}
+\end{figure}
+
+Three ways, by the strength of the conflicts:
+\begin{enumerate}
+  \item \emph{(P) and splice in place.} Each winner unlinks its halves
+    and links the new ones, as \fn{hm\_add} and \fn{hm\_remove} do. Plain
+    stores, no sort; more rounds. The simplest first version on threads.
+  \item \emph{(R) and a sorted splice} (figure~\ref{fig:splice}). Records
+    of $8$ bytes (a 32-bit facet id, a 32-bit half with its sign bit for
+    in or out), a radix sort, then per facet: walk the old cycle from
+    \fn{use}, keep the halves not marked out, append those in, store the
+    \fn{twin}s and \fn{use}. Inside a manifold a cycle is two halves, so
+    any order is a valid cycle; at a junction the order is that of the
+    sort (deterministic). Fewer rounds; one sort of $O(\text{touched})$
+    records a round.
+  \item \emph{Rebuild every cycle} from the vertex tuples: all halves of a
+    level keyed by their facet, sorted, each run linked. $O(n)$ a round
+    and no reasoning about which cycles changed: the simplest on a GPU
+    with few rounds, wasteful on threads.
+\end{enumerate}
+
+\section{Collapses, flips and smoothing on threads}
+
+\begin{itemize}
+  \item \emph{Collapses} have large regions ($\St(a) \cup \St(b)$, some 10
+    triangles) and their checks read the whole region: conflicts are
+    many, and two collapses at one point always conflict. Rounds are
+    capped (the lower end is a target); a loser is tested again next
+    round on the mesh as it is. The batches: chapter~\ref{sec:batch}.
+  \item \emph{Flips} have two triangles; under (R) two flips conflict when
+    they share a triangle. A flip that keeps the two triangle ids and
+    rewrites them in place writes its two triangles, its new edge and the
+    cycles of four edges and four points.
+  \item \emph{Smoothing} is Jacobi: every new position from the old ones,
+    written to a second array, then swapped. No conflicts at all. A
+    Gauss-Seidel version (faster to converge) would need a colouring of
+    the points \cite{jones, freitagpar}.
+\end{itemize}
+
+\section{Rounds and their cost}
+
+A round costs a few passes over its \emph{active} set (the candidates and
+their neighbours, kept as a list made again from the winners' regions)
+rather than over the mesh: $O(n_a / P)$ for $P$ threads, plus one sort
+under (R). The first round of a step tests every edge ($O(n/P)$); after a
+step of advection a few percent of the edges are candidates. The number
+of rounds is $O(\log n / \log \log n)$ with high probability for the
+moves of smoothing and projection, whose graph is fixed
+(proposition~\ref{cb:prop:rounds}); for splits, collapses and flips no
+bound is proved, and the measured rounds grow as a small multiple of
+$\log_2 n$ (section~\ref{cb:sec:nrounds}).
+
+\begin{proposition}[threads and one thread agree]
+  \label{prop:det}
+  If $\pi$ depends only on positions and global ids, and every phase is
+  a function of the old mesh (phases 1, 2) or writes only to locations
+  one winner owns (3 to 5), then the mesh after each round is the same for
+  any number of threads.
+\end{proposition}
+\begin{proof}
+  Phases 1 and 2 compute the same flags and winners on any schedule; the
+  winners' regions are disjoint, so they commute; the prefix sum fixes
+  each winner's ids by its position in the list of winners (an order of
+  edge ids, the same on any schedule); the sorted splice orders the
+  records by (facet, half), not by thread.
+\end{proof}
+
+So the test is exact: one thread against eight, every position bit for
+bit and every set equal.

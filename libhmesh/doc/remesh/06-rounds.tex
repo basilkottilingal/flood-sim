@@ -1,0 +1,237 @@
+% remesh.tex, 06-rounds (read by remesh.tex)
+
+\chapter{Rounds of independent operations}
+\label{sec:threads}
+
+The conflict graph, its independent sets and colourings are set out in
+section~\ref{lit:sec:frame}. This chapter makes them concrete: what goes
+wrong without care, the rounds that replace locks (candidates, winners
+by priority, phases separated by barriers), and three strengths of
+conflict. Chapter~\ref{sec:batch} takes the collapses exactly: which
+batches are race-free, why a colouring made once goes stale,
+independent sets against colourings, and how many rounds. The chapters
+after it take each machine (shared memory, a GPU), and
+part~\ref{part:mpi} many processes.
+
+\section{What goes wrong without care}
+
+\begin{center}
+\begin{tabular}{p{0.3\linewidth}p{0.62\linewidth}}
+  \toprule
+  shared & the race \\
+  \midrule
+  the free-id stack, \fn{end}, \fn{n} & two threads take one id \\
+  the level arrays (\fn{xrealloc}) & one thread's growth moves the arrays
+    another is writing \\
+  the alive bitmap & two ids in one 64-bit word: an update lost \\
+  the twin cycles and \fn{use} & two operations splice one cycle \\
+  \fn{hm\_find} & it walks a star another thread is changing \\
+  the decisions & ``is it still longer than $\tfrac43 L$?'' depends on
+    which operation ran first \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Locks (on the points of a region, taken in id order, an operation retried
+when one is held) remove the races but not the last row: the mesh then
+depends on the schedule, and one thread cannot be compared with eight. So
+the design is the one \fn{hmesh.tex} gives MPI: \emph{rounds} of
+independent operations, decided by priorities, applied in phases
+separated by barriers, as in deterministic reservations \cite{blelloch}
+and thread-parallel mesh adaptation \cite{rokos}.
+
+\section{Rounds}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.55cm and 1.3cm,
+    ph/.style={box, text width=3.1cm, minimum height=1.05cm}]
+  \node[ph, fill=c0!12] (p1) {1. candidates\\ \scriptsize a map over the
+    edges; reads only};
+  \node[ph, fill=c0!12, right=of p1] (p2) {2. winners\\ \scriptsize local
+    maxima of $\pi$; reads only};
+  \node[ph, fill=c1!22, right=of p2] (p3) {3. allocate\\ \scriptsize
+    counts, one prefix sum};
+  \node[ph, fill=c1!22, below=0.9cm of p3] (p4) {4. build\\ \scriptsize
+    each winner in its own ids};
+  \node[ph, fill=c2!20, left=of p4] (p5) {5. splice\\ \scriptsize cycles,
+    removal marks, alive bits};
+  \node[ph, fill=c2!20, left=of p5] (p6) {6. finish\\ \scriptsize counters,
+    coface counts, active list};
+  \draw[arr] (p1) -- node[above, font=\scriptsize, c4] {barrier} (p2);
+  \draw[arr] (p2) -- node[above, font=\scriptsize, c4] {barrier} (p3);
+  \draw[arr] (p3) -- (p4);
+  \draw[arr] (p4) -- node[above, font=\scriptsize, c4] {barrier} (p5);
+  \draw[arr] (p5) -- node[above, font=\scriptsize, c4] {barrier} (p6);
+  \draw[arr, dashed] (p6.west) -- ++(-0.45,0) |- node[pos=0.25, left,
+    font=\scriptsize, align=right] {next round,\\ until no\\ candidate}
+    (p1.west);
+\end{tikzpicture}
+\caption{One round. Phases 1 and 2 only read the old mesh; 3 and 4 write
+  only to ranges each winner owns; 5 writes the shared structures, each
+  piece by one thread (section~\ref{sec:splice}).}
+\label{fig:round}
+\end{figure}
+
+\begin{definition}[priority]
+  \label{def:priority}
+  For splits, $\pi(e) = (\lfloor \log_2 (|e| / L) \cdot 8 \rfloor,\;
+  H(g_a, g_b))$ in lexicographic order: a length class first (eighths of
+  an octave), then a hash $H$ of the edge's sorted global ids. For
+  collapses, $\pi(e) = (\lfloor \log_2 (L / |e|) \cdot 8 \rfloor,\; H(g_a,
+  g_b))$: the shorter first, by class, the same hash between edges of one
+  class (a collapse's region, $\St(a) \cup \St(b)$, about ten triangles,
+  conflicts with many candidates, so the ties are many and the hash's
+  spreading matters the more). For flips the gain in $\sum (\val -
+  6)^2$, then $H$. (The serial loops use no hash: exact lengths, ties by
+  edge id.)
+\end{definition}
+
+\textbf{As built} (the partitioned rounds, section~\ref{pr:sec:keys}): the
+length class is half an octave, and the hash and the ties read the edge's
+positions, not its global ids. A new point's global id carries the rank
+whose counter made it, so an order by ids would change with the number of
+processes from the second round on; positions are exact copies
+everywhere. Read ``global ids'' below as ``positions'' for the code.
+Positions are a unique tie-break only while no two points coincide
+(proposition~\ref{pr:prop:strict}).
+
+\textbf{What the hash is for, and what it is not.} A round's winners are
+the local maxima of $\pi$ among the candidates that conflict: no two
+winners conflict, whatever the order, as long as it is strict. So the
+hash does not keep writes apart; the conflict rule does
+(section~\ref{sec:conflicts}). The hash serves three other ends:
+\begin{enumerate}
+  \item \emph{A strict order.} Edges of one length class would tie, and
+    two conflicting candidates that tie could each think they win: a
+    collision. Any unique tie-break prevents it, the pair of global ids
+    as well; the hash is one.
+  \item \emph{The same result everywhere.} $H$ is a function of the
+    global ids only, so every thread, process and device computes the
+    same $\pi$ and the same winners, whatever the schedule and the
+    partition (local ids and timing would not).
+  \item \emph{Few rounds.} Only local maxima win, so an order that is
+    monotone along the mesh starves a round: a strip of edges whose
+    lengths decrease along it lets only its first edge win, a round each,
+    $O(n)$ rounds; so does a tie-break by ids numbered along the strip.
+    With $H$ mixing well, the candidates of a class are ordered as if at
+    random: a candidate with $d_c$ conflicting ones is a local maximum
+    with probability about $1 / (d_c + 1)$, a fixed fraction wins each
+    round, and the rounds number $O(\log n)$ in expectation (Luby's
+    analysis \cite{luby}). This is why a hash and not the ids.
+\end{enumerate}
+The length class first keeps most of longest-first, the geometry of
+Rivara's bisection \cite{rivara}: only edges within an eighth of an octave
+are ordered by the hash.
+
+What the hash cannot do: two winners whose regions are disjoint may still
+splice one twin cycle at a shared point (figure~\ref{fig:conflicts}(c));
+that is the conflict rule's strength, (P), or (R) with the sorted splice,
+not the priority's. Nor does it make the rounds' result that of the
+serial loop, which orders by length, then edge id, with no hash.
+
+$H$: a mixing function of the sorted pair $(\min(g_a, g_b), \max(g_a,
+g_b))$, the same on every process, e.g. splitmix64 \cite{splitmix} of
+$g_{\min} \cdot 2^{32} \oplus g_{\max}$ (64-bit ids: splitmix64 of one,
+xored into the other, splitmix64 again).
+
+\textbf{Phase 1, candidates.} Each edge tests (E) and its operation's
+checks (for a collapse the link condition, turns, new lengths). Pure: it
+reads the old mesh, writes its own flag and $\pi$.
+
+\textbf{Phase 2, winners.} A candidate wins if no candidate it
+\emph{conflicts} with has a higher priority. For splits on a surface,
+two passes, each $O(1)$ an element and with no atomics: each triangle
+picks the best candidate among its three edges; an edge wins if every
+triangle of its star picked it. For collapses and flips, the same with the
+larger regions (each triangle picks the best operation whose region holds
+it). That is strength (R) below, enough to decide; collapses applied in
+place need more, no point in common, found by tags on points
+(section~\ref{cb:sec:tags}).
+
+\section{Conflicts: three strengths}
+\label{sec:conflicts}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  % (a) share a triangle
+  \coordinate (a) at (0,0); \coordinate (b) at (1.6,0);
+  \coordinate (c) at (0.8,1.3); \coordinate (d) at (0.8,-1.3);
+  \coordinate (e) at (2.3,1.2);
+  \fill[region] (a) -- (b) -- (d) -- cycle;
+  \fill[region2] (b) -- (c) -- (e) -- cycle;
+  \fill[c3!40] (a) -- (b) -- (c) -- cycle;
+  \draw[edge] (a) -- (b) -- (c) -- cycle; \draw[edge] (a) -- (d) -- (b);
+  \draw[edge] (b) -- (e) -- (c);
+  \draw[thick edge] (a) -- (b); \draw[line width=1.4pt, c1] (b) -- (c);
+  \foreach \p in {a, b, c, d, e} \node[pt] at (\p) {};
+  \node[font=\small, align=center] at (1.1,-1.9) {(a) one triangle\\ in
+    both regions};
+  % (b) share an edge
+  \begin{scope}[xshift=3.6cm]
+    \coordinate (a) at (0,0); \coordinate (c) at (1.1,0.9);
+    \coordinate (b) at (1.3,-0.5); \coordinate (d) at (0.0,1.5);
+    \coordinate (f) at (-0.9,0.4); \coordinate (g) at (2.1,0.6);
+    \fill[region] (a) -- (b) -- (c) -- cycle;
+    \fill[region2] (a) -- (c) -- (d) -- cycle;
+    \fill[region2] (a) -- (d) -- (f) -- cycle;
+    \fill[region] (b) -- (g) -- (c) -- cycle;
+    \draw[edge] (a) -- (b) -- (c) -- cycle; \draw[edge] (a) -- (d) -- (c);
+    \draw[edge] (a) -- (f) -- (d); \draw[edge] (b) -- (g) -- (c);
+    \draw[thick edge] (b) -- (c); \draw[line width=1.4pt, c1] (a) -- (d);
+    \draw[spliced] (a) -- (c);
+    \foreach \p/\n in {a/a, b/b, c/c, d/d} \node[pt, label={[font=\scriptsize]left:$\n$}] at (\p) {};
+    \node[pt] at (f) {}; \node[pt] at (g) {};
+    \node[font=\small, align=center] at (0.6,-1.9) {(b) disjoint regions,\\
+      one spliced edge $ac$};
+  \end{scope}
+  % (c) share a point
+  \begin{scope}[xshift=7.4cm]
+    \coordinate (o) at (0.8,0);
+    \coordinate (p1) at (0,0.9); \coordinate (p2) at (-0.3,-0.5);
+    \coordinate (p3) at (1.6,0.9); \coordinate (p4) at (1.9,-0.5);
+    \coordinate (p5) at (0.8,-1.2); \coordinate (p6) at (0.8,1.3);
+    \fill[region] (o) -- (p1) -- (p2) -- cycle;
+    \fill[region2] (o) -- (p3) -- (p4) -- cycle;
+    \draw[edge] (o) -- (p1) -- (p2) -- cycle; \draw[edge] (o) -- (p3) -- (p4) -- cycle;
+    \draw[edge] (p2) -- (p5) -- (p4); \draw[edge] (o) -- (p5);
+    \draw[edge] (p1) -- (p6) -- (p3); \draw[edge] (o) -- (p6);
+    \draw[thick edge] (p1) -- (p2); \draw[line width=1.4pt, c1] (p3) -- (p4);
+    \node[circle, draw=c3, line width=2pt, inner sep=3pt] at (o) {};
+    \foreach \p in {o, p1, p2, p3, p4, p5, p6} \node[pt] at (\p) {};
+    \node[font=\small, align=center] at (0.8,-1.9) {(c) disjoint edges,\\
+      one spliced point};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two winners, blue and orange. (a) They share a triangle: they do
+  not commute, a conflict in every sense. (b) Their regions are disjoint,
+  so they commute one after the other (\fn{hmesh.tex}, proposition
+  ``rounds''); but both splice the cycle of edge $ac$. (c) Splits of the
+  far edges of two triangles at one point: no triangle, no edge in
+  common, and both splice the point's cycle (each adds an edge at it, from
+  its new point).}
+\label{fig:conflicts}
+\end{figure}
+
+So ``independent'' has three strengths:
+\begin{enumerate}
+  \item[(R)] \emph{Regions disjoint} (no top simplex in common): the
+    operations commute; enough for deciding, and for applying them one
+    after another.
+  \item[(F)] \emph{No spliced edge in common}: concurrent application safe
+    for the edges' cycles, still not for the points'.
+  \item[(P)] \emph{Closures with no point in common}: every cycle any
+    winner splices, at any level, is spliced by that winner alone; the
+    \fn{use} of a point or edge too. Concurrent application in place is
+    safe.
+\end{enumerate}
+(P) is the condition for applying winners in place with plain stores. It
+is a distance-two independent set: a winner excludes its whole one-ring
+neighbourhood, so a round has fewer winners than under (R), and the
+rounds are more. The alternative keeps (R) for the decision and moves all
+splicing to one sorted pass (section~\ref{sec:splice}). Collapses applied
+in place need (P): their regions must share no point, a distance-2 rule
+between edges (chapter~\ref{sec:batch}); the regions of \fn{hmesh.tex} (a
+top simplex in common) are (R), enough to decide in order, not to apply in
+place.

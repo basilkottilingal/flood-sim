@@ -125,7 +125,7 @@ for d in 2 3; do
   done
   for np in 1 2 3 4; do
     runenv="MPI_FORK_NP=$np HM_REF=$dir/remeshref-${d}D"   # 1 process writes it
-    run "partitioned remesh, $np processes" $d tests/test_part_remesh.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
+    run "partitioned remesh, $np processes" $d tests/test_part_remesh.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN -DHM_REMESH_CHECK $san
   done
   runenv=
 done

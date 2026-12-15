@@ -1,0 +1,405 @@
+% remesh.tex, 03-math (read by remesh.tex)
+
+\chapter{The operations, mathematically}
+\label{sec:math}
+
+This chapter states each operation as a map on the points and the
+simplices, with what it does to the enclosed volume, and proves the
+corrections of section~\ref{sec:volume} exact. Throughout $m = D - 1$: a
+closed, coherently oriented surface $\Sigma$ in $\mathbb{R}^3$ (or a closed
+curve in $\mathbb{R}^2$, the same with areas). $X = (\mathbf{x}_v)$ are its points,
+$[u, w, z] = u \cdot (w \times z)$ the triple product.
+
+\section{The volume and its gradient}
+
+\begin{definition}[volume]
+  \label{def:vol}
+  $V(X) = \frac16 \sum_{t = (t_0, t_1, t_2)} [\mathbf{x}_{t_0}, \mathbf{x}_{t_1}, \mathbf{x}_{t_2}]$,
+  over the triangles in their orientation; for a curve, $A(X) = \frac12
+  \sum_{(i, j)} (x_i \, y_j - x_j \, y_i)$ over the edges $i \to j$.
+\end{definition}
+
+\begin{lemma}[affine in each point]
+  \label{lem:affine}
+  For a point $v$ whose star is closed, and any $\boldsymbol{\delta}$,
+  \[
+    V(X + \boldsymbol{\delta}\, e_v) = V(X) + \mathbf{g}_v \cdot \boldsymbol{\delta}, \qquad
+    \mathbf{g}_v = \frac16 \sum_{(v, a, b)} (\mathbf{x}_a - \mathbf{x}_v) \times (\mathbf{x}_b - \mathbf{x}_v)
+        = \frac13 \sum_{t \ni v} \mathbf{A}_t,
+  \]
+  the sum over the triangles at $v$, each written $(v, a, b)$ in its
+  orientation, $\mathbf{A}_t$ its area vector. Exactly, not to first
+  order. For a curve, $\mathbf{g}_v = \frac12 (y_n - y_p,\; x_p - x_n)$, $p \to v
+  \to n$.
+\end{lemma}
+\begin{proof}
+  $v$ appears once in each of its triangles, and $[\,\cdot, \cdot,
+  \cdot\,]$ is linear in each argument: rotated so that $v$ comes first,
+  $[\mathbf{x}_v + \boldsymbol{\delta}, \mathbf{x}_a, \mathbf{x}_b] = [\mathbf{x}_v, \mathbf{x}_a, \mathbf{x}_b] + \boldsymbol{\delta} \cdot (\mathbf{x}_a \times
+  \mathbf{x}_b)$, so $\mathbf{g}_v = \frac16 \sum \mathbf{x}_a \times \mathbf{x}_b$. Then $(\mathbf{x}_a - \mathbf{x}_v) \times
+  (\mathbf{x}_b - \mathbf{x}_v) = \mathbf{x}_a \times \mathbf{x}_b - \mathbf{x}_a \times \mathbf{x}_v - \mathbf{x}_v \times \mathbf{x}_b$, and
+  around a closed star each neighbour is once an $a$ and once a $b$, so
+  $\sum (\mathbf{x}_v \times \mathbf{x}_b + \mathbf{x}_a \times \mathbf{x}_v) = \mathbf{x}_v \times \sum (\mathbf{x}_b - \mathbf{x}_a) =
+  0$: the two forms agree, and the second, from $\mathbf{x}_v$, does not depend on
+  the origin. $(\mathbf{x}_a - \mathbf{x}_v) \times (\mathbf{x}_b - \mathbf{x}_v) = 2 \mathbf{A}_t$. The
+  curve: the two edges $p \to v$, $v \to n$ hold $\mathbf{x}_v$ once each.
+\end{proof}
+
+So $\mathbf{g}_v$ is the area-weighted normal at $v$, a third of its length the
+star's projected area: moving $v$ in the plane $\mathbf{g}_v^\perp$ keeps the
+volume exactly, along $\mathbf{g}_v$ it changes it at the rate $|\mathbf{g}_v|$.
+
+\begin{corollary}[giving back]
+  \label{cor:giveback}
+  Any change $\Delta$ of the volume is undone exactly by one point with a
+  closed star: $\mathbf{x}_v \leftarrow \mathbf{x}_v - \frac{\Delta}{|\mathbf{g}_v|^2}\, \mathbf{g}_v$, a move
+  of $|\Delta| / |\mathbf{g}_v|$ along its normal.
+\end{corollary}
+
+Two points moved at once do not add: if $u$ and $v$ share a triangle
+$(u, v, w)$, $V$ gains $\frac16 [\boldsymbol{\delta}_u, \boldsymbol{\delta}_v, \mathbf{x}_w]$-type terms
+(bilinear in $\boldsymbol{\delta}_u$, $\boldsymbol{\delta}_v$). So corrections are made one point
+at a time, each $\mathbf{g}$ computed as the mesh then is: each exact, their sum
+exact.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.25]
+  \coordinate (v) at (0,0);
+  \foreach \ang/\r [count=\i] in {0/1.2, 65/1.0, 130/1.25, 190/1.05,
+                                  250/1.2, 310/1.0}
+    \coordinate (u\i) at (\ang:\r);
+  \foreach \i/\j in {1/2, 2/3, 3/4, 4/5, 5/6, 6/1} {
+    \fill[c0!12] (v) -- (u\i) -- (u\j) -- cycle;
+    \draw[edge] (v) -- (u\i) -- (u\j);
+  }
+  \node[pt, label={[font=\small]below right:$v$}] at (v) {};
+  \draw[arr, c4, line width=1.1pt] (v) -- (0.15,1.6) node[above,
+    font=\small] {$\mathbf{g}_v = \frac13 \sum \mathbf{A}_t$};
+  \draw[arr, c3] (-0.127,0.62) -- +(0,0.55) node[left,
+    font=\scriptsize] {$\mathbf{A}_t$};
+  \draw[dashed, c4] (-1.6,-0.12) -- (1.6,0.12);
+  \node[font=\scriptsize, c4] at (2.0,0.12) {$\mathbf{g}_v^\perp$: $V$ kept};
+\end{tikzpicture}
+\caption{A point's volume gradient: a third of the sum of its triangles'
+  area vectors. Moved in the plane $\mathbf{g}_v^\perp$ (dashed), it keeps the
+  enclosed volume exactly.}
+\label{fig:grad}
+\end{figure}
+
+\section{Split}
+
+$\mathcal{S}_e$, $e = \{a, b\}$: a point $\mathbf{p} = \mathbf{m} + \mathbf{y}$, $\mathbf{m} = \frac12 (\mathbf{x}_a +
+\mathbf{x}_b)$; each $(a, b, c) \in \St(e)$ replaced by $(a, p, c)$, $(p, b, c)$.
+
+\begin{proposition}[the split]
+  \label{prop:split}
+  (a) For an edge of two triangles $(a, b, c)$, $(b, a, d)$:
+  \[
+    \Delta V = \tfrac16\, \mathbf{y} \cdot \big((\mathbf{x}_b - \mathbf{x}_a) \times (\mathbf{x}_c - \mathbf{x}_d)\big),
+  \]
+  zero at the midpoint and for any $\mathbf{y}$ along $e$. (At a junction, $k \ge
+  3$ triangles on $e$, there is no one enclosed volume: three phases
+  meet.) (b) $|\mathbf{p} - \mathbf{x}_c| \le \max (|\mathbf{x}_a - \mathbf{x}_c|, |\mathbf{x}_b -
+  \mathbf{x}_c|)$ at the midpoint. (c) $\Delta (n_0, n_1, n_2) = (1, 1 + k, k)$ for
+  $k$ triangles on $e$, so $\Delta \chi = 0$.
+\end{proposition}
+\begin{proof}
+  (a) By linearity in the second slot, $[\mathbf{x}_a, \mathbf{m} + \mathbf{y}, \mathbf{x}_c] + [\mathbf{m} + \mathbf{y}, \mathbf{x}_b,
+  \mathbf{x}_c] = [\mathbf{x}_a, \mathbf{x}_b, \mathbf{x}_c] + \mathbf{y} \cdot (\mathbf{x}_c \times \mathbf{x}_a) + \mathbf{y} \cdot (\mathbf{x}_b \times
+  \mathbf{x}_c)$, since $[\mathbf{x}_a, \mathbf{m}, \mathbf{x}_c] + [\mathbf{m}, \mathbf{x}_b, \mathbf{x}_c] = \frac12 [\mathbf{x}_a, \mathbf{x}_b, \mathbf{x}_c] +
+  \frac12 [\mathbf{x}_a, \mathbf{x}_b, \mathbf{x}_c]$. So a triangle adds $\mathbf{y} \cdot ((\mathbf{x}_b - \mathbf{x}_a)
+  \times \mathbf{x}_c)$; the second, $(b, a, d)$, adds $\mathbf{y} \cdot ((\mathbf{x}_a - \mathbf{x}_b)
+  \times \mathbf{x}_d)$, and the sum is the formula. (b) The median: $|\mathbf{p} - \mathbf{x}_c|^2
+  = \frac14 (2 |\mathbf{x}_a - \mathbf{x}_c|^2 + 2 |\mathbf{x}_b - \mathbf{x}_c|^2 - |\mathbf{x}_a - \mathbf{x}_b|^2) \le \max
+  (\ldots)^2$. (c) One point; $e$ becomes two edges and each triangle
+  brings one more; each triangle becomes two.
+\end{proof}
+
+So a split at the midpoint is neutral, and a split moved off it (a point
+on a smooth surface) gives back $\Delta V$ by corollary~\ref{cor:giveback}
+like any other change. By (b), splitting the longest edge first makes no
+longer edge (Rivara), so the splits end.
+
+\section{How far a step stretches an edge}
+\label{sec:stretch}
+
+The splits restore the bound $\ell \le \tfrac43 L$ after each step of
+advection. How long can an edge be by then, and does one split of it
+suffice? Write $L = \lambda h_{\min}$ ($\lambda = 0.7$), and let the step
+move each point by less than $c$ times the size $h$ of the cells it
+leaves and enters, $|\boldsymbol{\Delta}_v| < c\, h_v$: the CFL number
+$c \in [0, 1]$ (\fn{HM\_ADVECT\_CFL}, 0.5, on the whole displacement, so
+whatever the scheme, the midpoint rule included).
+
+\begin{proposition}[the stretch of a step]
+  \label{prop:stretch}
+  Let an edge $a b$ have length $\ell \le \tfrac43 L$ before the step and
+  $\ell'$ after.
+  \begin{enumerate}[label=(\alph*)]
+    \item In any velocity, $\ell' < \ell + c\,(h_a + h_b)$, and the bound
+      is approached: ends moved apart along the edge, $\boldsymbol{\Delta}_b
+      = -\boldsymbol{\Delta}_a$, each by nearly $c\,h$.
+    \item So in the finest cells ($h_a = h_b = h_{\min}$) an edge can come
+      out longer than $\tfrac83 L$ exactly when
+      \[
+        \tfrac43 L + 2 c\, h_{\min} > \tfrac83 L \iff c > c^\ast =
+        \tfrac{2}{3} \lambda \approx 0.467 :
+      \]
+      at the default $c = \tfrac12$, up to $\ell' \to \tfrac43 L + h_{\min}
+      \approx 1.93\, h_{\min} > \tfrac83 L \approx 1.87\, h_{\min}$; at $c
+      = 1$, up to $2.93\, h_{\min}$.
+    \item In a velocity that is smooth on the edge, with the step's
+      displacement $\Phi$ Lipschitz, $|\Phi(\mathbf{x}) - \Phi(\mathbf{y})
+      - (\mathbf{x} - \mathbf{y})| \le \kappa |\mathbf{x} - \mathbf{y}|$:
+      $\ell' \le (1 + \kappa)\,\ell$, so $\ell' > \tfrac83 L$ needs $\kappa
+      > 1$, a flow that more than doubles a length in one step. At first
+      order $\kappa \le \Delta t\, \|\nabla \mathbf{u}\|$; with the
+      midpoint rule $\kappa \le \Delta t \|\nabla \mathbf{u}\| (1 +
+      \tfrac12 \Delta t \|\nabla \mathbf{u}\|)$.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) $\mathbf{x}'_b - \mathbf{x}'_a = (\mathbf{x}_b - \mathbf{x}_a) +
+  (\boldsymbol{\Delta}_b - \boldsymbol{\Delta}_a)$, so $\ell' \le \ell +
+  |\boldsymbol{\Delta}_a| + |\boldsymbol{\Delta}_b|$, with equality when
+  the two moves are opposite and along the edge; the CFL bounds are
+  strict. (b) (a) with $\ell = \tfrac43 L$, $h = h_{\min}$, $L = \lambda
+  h_{\min}$. (c) $\ell' = |\Phi(\mathbf{x}_b) - \Phi(\mathbf{x}_a)| \le
+  (1 + \kappa)\,\ell$. The first-order displacement is $\Delta t\,
+  \mathbf{u}(\mathbf{x})$; the midpoint rule's, $\Delta t\,
+  \mathbf{u}(\mathbf{x} + \frac12 \Delta t\, \mathbf{u}(\mathbf{x}))$,
+  whose Lipschitz constant is that of $\mathbf{u}$ times that of $\mathbf{x}
+  \mapsto \mathbf{x} + \frac12 \Delta t\, \mathbf{u}$.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.5]
+  \coordinate (a) at (0,0); \coordinate (b) at (1.4,0);
+  \coordinate (a2) at (-0.75,0); \coordinate (b2) at (2.15,0);
+  \draw[line width=1.4pt, c0] (a) -- node[above, font=\scriptsize]
+    {$\ell \le \tfrac43 L$} (b);
+  \draw[arr, c4] (a) -- node[below, font=\scriptsize]
+    {$< c\, h_a$} (a2);
+  \draw[arr, c4] (b) -- node[below, font=\scriptsize]
+    {$< c\, h_b$} (b2);
+  \node[pt, label={[font=\small]above:$a$}] at (a) {};
+  \node[pt, label={[font=\small]above:$b$}] at (b) {};
+  \draw[line width=1.0pt, c4, dashed] (a2) -- (b2);
+  \node[newpt] at (a2) {}; \node[newpt] at (b2) {};
+  \draw[<->, line width=0.5pt] (-0.75,-0.55) -- node[below,
+    font=\scriptsize] {$\ell' < \ell + c\,(h_a + h_b)$} (2.15,-0.55);
+\end{tikzpicture}
+\caption{The worst step for an edge: its ends moved apart along it, each
+  by nearly the CFL limit. It needs the velocity to reverse along one
+  edge, so a strain of order one per step (proposition
+  \ref{prop:stretch}(c)).}
+\label{fig:stretch}
+\end{figure}
+
+So (b) is the worst case and (c) the usual one. A velocity resolved by
+the grid varies over a cell or more, $\Delta t \|\nabla \mathbf{u}\|$ of
+the order of $c$, so $\kappa < 1$ and edges come out below $\tfrac83 L$
+(about $1.4\, h_{\min}$ at $c = \tfrac12$): one split each, its halves
+within the bound. Only a flow under-resolved on one edge reaches (b).
+
+\textbf{Consequences.}
+\begin{itemize}
+  \item \emph{Rounds of splits.} An edge of length $\ell'$ is brought
+    within $\tfrac43 L$ after $r = \lceil \log_2 (3\ell' / 4L) \rceil$
+    halvings: one up to $\tfrac83 L$, two beyond (every $\ell' <
+    \tfrac{16}{3} L$, so every $c \le 1$ in the finest cells). The
+    longest-first loop re-queues the halves and the new edges $p c$
+    (chapter~\ref{sec:serial}), so it ends either way; one round is
+    guaranteed only for $c \le c^\ast$.
+  \item \emph{Coarser cells.} With $h_v = 2^k h_{\min}$, (a) allows
+    $\ell' \to \tfrac43 L + 2c\, 2^k h_{\min}$: about $k + 1$ rounds in
+    all ($\lceil \log_2 ((0.93 + 2^k) / 0.93) \rceil$ at $c = \tfrac12$).
+    The bound (E) is measured against $h_{\min}$, not the leaf.
+  \item \emph{The cell check.} After such a step the edges, and the
+    medians $p c$ a split makes (as long as the longer of its triangle's
+    other sides, proposition~\ref{prop:split}(b)), may be longer than
+    $h_{\min}$: with \fn{-DEULERIAN\_LAGRANGIAN}, a split that checks its
+    new edges against the cells is then refused, and the loop cannot
+    restore the bound (a triangle of sides $1.9$, $1.5$, $1.5\, h_{\min}$:
+    its median $1.16\, h_{\min}$, the split refused). The splits that
+    restore the bound must run with that check off; they end with every
+    edge within $\tfrac43 L < h_{\min}$, which fits again.
+\end{itemize}
+
+\section{Collapse}
+
+$\mathcal{C}_e$, $e = \{a, b\}$: $b$ removed, $a$ moved to $\mathbf{x}$, the
+triangles of $\St(b)$ not on $e$ remade on $a$, the two on $e$ removed.
+$\mathbf{m} = \frac12 (\mathbf{x}_a + \mathbf{x}_b)$ is the edge's
+midpoint (as in the split; not the centroid of the star), and $\mathbf{x}
+= \mathbf{m} + \mathbf{y}$. The plane of the points that keep the volume
+does not depend on $\mathbf{m}$; $\mathbf{m}$ only chooses which point
+of it is taken, the nearest: the one a collapse to the midpoint moves
+least.
+
+\begin{proposition}[the collapse that keeps the volume]
+  \label{prop:collapse}
+  $\Delta V(\mathbf{x})$ is affine in $\mathbf{x}$: with $\mathbf{x} = \mathbf{m} + \mathbf{y}$,
+  \[
+    \Delta V(\mathbf{m} + \mathbf{y}) = \Delta V(\mathbf{m}) + \mathbf{N} \cdot \mathbf{y}, \qquad \mathbf{N} = \frac16
+    \sum_{(\cdot, u, w)} (\mathbf{x}_u - \mathbf{m}) \times (\mathbf{x}_w - \mathbf{m})
+    = \frac13 \sum \mathbf{A}_{t'}(\mathbf{m}),
+  \]
+  over the new triangles $(x, u, w)$, $\mathbf{A}_{t'}(\mathbf{m})$ their area
+  vectors with $\mathbf{x} = \mathbf{m}$; and $\Delta V(\mathbf{m}) = \frac16 \big( \sum_{R'(e)} -
+  \sum_{R(e)} \big)$ of the triple products, taken from $\mathbf{m}$. If $\mathbf{N} \ne
+  0$, the point of the plane $\{\Delta V = 0\}$ nearest $\mathbf{m}$ is
+  \[
+    \mathbf{x}^\star = \mathbf{m} - \frac{\Delta V(\mathbf{m})}{|\mathbf{N}|^2}\, \mathbf{N},
+  \]
+  a move along the new fan's mean normal by $|\Delta V(\mathbf{m})| / |\mathbf{N}|$
+  (Lindstrom and Turk's volume constraint). $\Delta (n_0, n_1, n_2) = (-1,
+  -3, -2)$ inside a manifold, $\Delta \chi = 0$ when the link condition holds
+  \cite{dey}.
+\end{proposition}
+\begin{proof}
+  The region's boundary is the same before and after, so $\Delta V$ is
+  origin-free (proposition~\ref{prop:dV}); take the origin at $\mathbf{m}$. The
+  removed triangles do not involve $x$; each new one $(x, u, w)$ holds
+  $\mathbf{x}$ once, so $\Delta V$ is affine in $\mathbf{x}$ with gradient $\frac16 \sum
+  (\mathbf{x}_u - \mathbf{m}) \times (\mathbf{x}_w - \mathbf{m})$ (lemma~\ref{lem:affine} without the
+  closed-star step: here the fan's boundary moves with nothing). The
+  nearest point of a plane $\{N \cdot \mathbf{y} = c\}$ to $0$ is $c \mathbf{N} / |\mathbf{N}|^2$.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.6]
+  \coordinate (p) at (0,0); \coordinate (a) at (1,0.55);
+  \coordinate (b) at (2,0.6); \coordinate (n) at (3,0);
+  \coordinate (m) at (1.5,0.575); \coordinate (x) at (1.5,0.7667);
+  \coordinate (i1) at (1.0843,0.5542); \coordinate (i2) at (1.8416,0.5921);
+  \fill[c4!30] (p) -- (a) -- (i1) -- cycle;
+  \fill[c4!30] (i2) -- (b) -- (n) -- cycle;
+  \fill[c2!40] (i1) -- (x) -- (i2) -- cycle;
+  \draw[edge, black!70] (p) -- (a) -- (b) -- (n);
+  \draw[new edge] (p) -- (x) -- (n);
+  \draw[dashed, black!45] (p) -- (m) -- (n);
+  \foreach \q/\l/\pos in {p/p/below, a/a/below, b/b/below right, n/n/below}
+    \node[pt, label={[font=\small]\pos:$\l$}] at (\q) {};
+  \node[pt, black!45, label={[font=\scriptsize, black!60]below:$\mathbf{m}$}] at (m)
+    {};
+  \node[newpt, label={[font=\small, c4]above:$\mathbf{x}^\star$}] at (x) {};
+  \node[font=\scriptsize, align=left, anchor=west] at (3.2,0.45) {through
+    $\mathbf{m}$ (dashed): the area under\\ $p\,a\,b\,n$ lost;\quad through
+    $\mathbf{x}^\star$: the\\ two wedges lost under $a$ and $b$\\ (red) equal the
+    triangle gained\\ above them (green)};
+\end{tikzpicture}
+\caption{A collapse on a curve. Through the midpoint $\mathbf{m}$ the new curve
+  (dashed) cuts under $a$ and $b$: area is lost. $\Delta A$ is affine in
+  the point, so the point moved along $\mathbf{N}$ by $|\Delta A(\mathbf{m})| / |\mathbf{N}|$ to
+  $\mathbf{x}^\star$ makes the area lost (red) and gained (green) equal exactly.}
+\label{fig:cpoint}
+\end{figure}
+
+\section{Flip}
+
+$\mathcal{F}_e$: $(p, q, c)$, $(q, p, d)$ replaced by $(p, d, c)$,
+$(q, c, d)$.
+
+\begin{proposition}[the flip]
+  \label{prop:flip}
+  (a) $\Delta V = \frac16 [\mathbf{x}_q - \mathbf{x}_p, \mathbf{x}_c - \mathbf{x}_p, \mathbf{x}_d - \mathbf{x}_p]$, the signed
+  volume of the tetrahedron $p q c d$, and $|\Delta V| = \frac13
+  A_{pqc}\, h_d \sin \theta$, with $h_d$ the distance of $d$ from the
+  line $p q$ and $\theta$ the angle between the two triangles' normals:
+  zero for a planar quad, small for $\theta \le 20^\circ$. Given back by
+  $c$ (then $d$) along its gradient after the flip, exactly
+  (corollary~\ref{cor:giveback}).
+  (b) With $\epsilon_v = \mathrm{val}(v) - \mathrm{val}^*(v)$, the energy
+  $E = \sum_v \epsilon_v^2$ changes by
+  \[
+    \Delta E = -2 (\epsilon_p + \epsilon_q) + 2 (\epsilon_c + \epsilon_d)
+    + 4,
+  \]
+  so a flip is made if $\epsilon_p + \epsilon_q - \epsilon_c - \epsilon_d
+  > 2$; then $\Delta E \le -2$, and a sweep makes at most $E_0 / 2$
+  flips: it ends. (c) No count changes; $\Delta \chi = 0$.
+\end{proposition}
+\begin{proof}
+  (a) From $\mathbf{x}_p$ as origin, three of the four triple products have a zero
+  argument; the fourth, $[\mathbf{x}_q, \mathbf{x}_c, \mathbf{x}_d]$, is the new $(q, c, d)$. A
+  tetrahedron's volume is a third of its base, $A_{pqc}$, times its
+  height, $d$'s distance from the plane $p q c$, which is $h_d \sin
+  \theta$. (b)
+  $p$, $q$ lose an edge and $c$, $d$ gain one: $(\epsilon - 1)^2 -
+  \epsilon^2 = -2 \epsilon + 1$, $(\epsilon + 1)^2 - \epsilon^2 = 2
+  \epsilon + 1$; summed, the formula. It is even, so negative means at
+  most $-2$; $E \ge 0$.
+\end{proof}
+
+\section{Smoothing}
+
+$\mathcal{M}$: $\mathbf{x}_v \leftarrow \mathbf{x}_v + \lambda (I - \hat{\mathbf{n}} \hat{\mathbf{n}}^{\mathsf
+T})(\bar{\mathbf{x}}_v - \mathbf{x}_v)$, $\bar{\mathbf{x}}_v$ the area-weighted centroid of $v$'s
+triangles, $\hat{\mathbf{n}} = \mathbf{g}_v / |\mathbf{g}_v|$, $0 < \lambda \le 1$.
+
+\begin{proposition}[smoothing keeps the volume]
+  \label{prop:smooth}
+  (a) One move changes $V$ by $\mathbf{g}_v \cdot \lambda (I - \hat{\mathbf{n}} \hat
+  n^{\mathsf T})(\bar{\mathbf{x}}_v - \mathbf{x}_v) = 0$, exactly. (b) The moves of a pass,
+  made one after another with $\hat{\mathbf{n}}$ taken as the mesh then is, change
+  $V$ by nothing. (c) A move of length $s$ in the tangent plane of a
+  surface of curvature $\kappa$ leaves it by about $\frac12 \kappa s^2$;
+  with $s \le \lambda \ell$, a pass by $O(\kappa \ell^2)$: the drift that
+  projection removes.
+\end{proposition}
+\begin{proof}
+  (a) Lemma~\ref{lem:affine}, $\mathbf{g}_v \perp (I - \hat{\mathbf{n}} \hat
+  n^{\mathsf T})$. (b) Each move is (a) on the mesh as it is when made.
+  (c) The tangent plane stays within $\frac12 \kappa s^2$ of the surface
+  at distance $s$.
+\end{proof}
+
+The targets $\bar{\mathbf{x}}_v$ are computed from the old positions (Jacobi), so
+they do not depend on the order; each move is then made with $v$'s
+current $\mathbf{g}_v$, so the volume is exact whatever the order, and the
+positions depend on it only through the component taken out along the
+current $\mathbf{g}_v$.
+
+\section{Projection, and its volume shared}
+
+$\mathcal{P}$: $\mathbf{x}_v \leftarrow \mathbf{q}_v = \arg\min_{y \in \Sigma_{\mathrm{ref}}}
+|\mathbf{y} - \mathbf{x}_v|$, made one point at a time, each changing $V$ by $\Delta_v = \mathbf{g}_v
+\cdot (\mathbf{q}_v - \mathbf{x}_v)$ exactly.
+
+\begin{proposition}[the projection's volume]
+  \label{prop:proj}
+  (a) Given back by $v$ itself, $\mathbf{x}_v$ ends at $\mathbf{q}_v - \frac{g_v \cdot (\mathbf{q}_v
+  - \mathbf{x}_v)}{|\mathbf{g}_v|^2} \mathbf{g}_v$, the projection less its normal part: no normal
+  motion at all. (b) Shared: with $\bar N(v) = \{v\} \cup \{u \sim v : u
+  \text{ has a gradient}\}$ ($u \sim v$: $u$ and $v$ are joined by an
+  edge, neighbours), each $u$ gives back $G_u = \sum_{v : u \in
+  \bar N(v)} \Delta_v / |\bar N(v)|$; then $\sum_u G_u = \sum_v \Delta_v$
+  and $V$ is kept exactly. (c) $u$ ends at $|G_u| / |\mathbf{g}_u|$ from the
+  reference: the deficit averaged over a ring. If $\Delta_v = \bar\Delta +
+  \eta_v$, the noise $\eta$ is averaged down by the ring's size, the mean
+  $\bar\Delta$ (a uniform bias) remains as an offset.
+\end{proposition}
+\begin{proof}
+  (a) The two moves sum to $\mathbf{q}_v - \mathbf{x}_v$ less its component along $\mathbf{g}_v$.
+  (b) $\sum_u G_u = \sum_v \Delta_v \sum_{u \in \bar N(v)} 1 / |\bar
+  N(v)| = \sum_v \Delta_v$, each give-back exact (corollary
+  \ref{cor:giveback}, made one at a time). (c) Corollary
+  \ref{cor:giveback}: the move is $G_u / |\mathbf{g}_u|$ along $\hat{\mathbf{n}}_u$.
+\end{proof}
+
+Exact volume and points exactly on the reference cannot both hold: the
+reference's piecewise-linear surface through new points encloses another
+volume. (c) chooses: exact volume, points within a local average of the
+reference ($7.4 \cdot 10^{-3}$ on the tests' ellipsoid, against $1.1
+\cdot 10^{-2}$ with no correction and with each point giving back its own).
+
+\section{The volume fraction}
+
+$c$ is the exact volume fraction of the cells (Front2VOF), so $\sum_K
+c_K |K| = V$: every step above keeps the water's mass to rounding, and
+$c$ changes only in the cells the touched triangles meet, where it is
+made again exactly.

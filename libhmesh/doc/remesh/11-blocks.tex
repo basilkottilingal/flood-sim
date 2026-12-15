@@ -1,0 +1,539 @@
+% remesh.tex, 11-blocks (read by remesh.tex)
+
+\chapter{What each process holds, and the building blocks}
+\label{ch:blocks}
+
+What a process holds of the mesh, and the pieces every partitioned
+call is made of: the peers and their exchanges, the owners (the min
+rule), the entries and their insertion, the refresh, the keys that order
+the candidates (and what a tie does), the overlaps found, the others'
+changes applied, and sums made in a canonical order.
+
+\section{What each process holds}
+\label{pr:sec:data}
+
+\textbf{The mesh.} Process $r$ holds $\mathcal{M}_r$, the closure of
+$\mathcal{A}_r$: the simplices it owns, and those whose bounding box grown
+by half the largest cell at their points meets one of its leaves
+(\fn{hmesh.tex}, definition ``held sets''). Positions are exact copies on
+every holder.
+
+\textbf{\fn{struct HmPart}} (\fn{hmesh-mpi-impl.h}):
+\begin{center}
+\begin{tabular}{@{}l l p{0.55\linewidth}@{}}
+  \toprule
+  member & type & what \\
+  \midrule
+  \fn{M} & \fn{Hmesh *} & the mesh \\
+  \fn{rank}, \fn{npe} & int & \\
+  \fn{gid} & a field of level 0 & each point's global id, \fn{uint64\_t}:
+    $(r_0 \ll 44) \mid c$, $r_0$ the rank that made it, $c$ its counter
+    there; after \fn{hm\_restart} the file index \\
+  \fn{owner[k]} & a field of level $k$ & \fn{int32\_t}: a point's owner by
+    its key, a simplex's the least of its points' (the min rule) \\
+  \fn{nf[k]}, $k < m$ & a field of level $k$ & \fn{uint32\_t}: the cofaces
+    in the whole mesh ($n_f$); for a point, its valence \\
+  \fn{nowned[k]} & & ids below are owned (after the order of S6) \\
+  \fn{counter} & \fn{uint64\_t} & the next new point's $c$ \\
+  \fn{K} & \fn{uint64\_t *} & the partition's first keys at the last
+    refresh \\
+  \fn{hkey}, \fn{hval}, \fn{hcap} & & global id $\to$ local id: open
+    addressing, a power of 2 at least twice the points \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Invariants between calls} (every partitioned call ends with a
+refresh, which restores them):
+\begin{enumerate}[label=(I\arabic*)]
+  \item every process holds at least $\overline{\mathcal{A}_r}$, every
+    held copy the same positions, fields and $n_f$ as the owner's;
+  \item owners by the min rule from the current positions and the
+    partition's keys;
+  \item $n_f$ exact (the owner counts its simplex's cofaces in its own
+    star, which it holds whole: \fn{hmesh.tex}, proposition ``stars'');
+  \item the owned simplices first in each level, along the curve (S6);
+    the id map up to date.
+\end{enumerate}
+
+\textbf{Within the rounds} (I1) holds for the owners only: an update goes
+to the owners of a region's points, not to every holder, so a process that
+holds a simplex as a ghost and owns none of its points may keep an old copy
+(a \emph{stale ghost}) until the refresh at the end of the call. It never
+decides on one: a decider owns a point of what it decides, and is sent
+every change at that point (section~\ref{pr:sec:why}). The collapses
+leave no stale ghost: a collapse is told to every process that may hold a
+part of its region, as a record replayed there
+(section~\ref{pr:sec:replay}, proposition~\ref{pr:prop:current}).
+
+% ======================================================================
+\section{Building blocks}
+\label{pr:sec:blocks}
+
+\subsection{Peers and exchanges}
+\label{pr:sec:exchange}
+
+\textbf{Peers} (\fn{hm\_part\_peers}, from libb-amr's plan,
+\fn{tree\_mpi\_plan ()->peers}): the ranks of $N(p)$ for this process's
+nodes, sorted; symmetric. By \fn{hmesh.tex}'s propositions ``locality'' and
+``remeshing talks to peers only'' every message of a round is between
+peers. A message meant for a rank that is not a peer is a bug: the rounds
+set their fault flag and return $-1$ on every process.
+
+\textbf{An exchange} (\fn{hm\_part\_exchange (np, peers, send, recv,
+tag)}): with every peer, both ways, empty messages included:
+\begin{enumerate}
+  \item the sizes: \fn{Irecv} and \fn{Isend} of 8 bytes on \fn{tag},
+    \fn{Waitall};
+  \item the bytes: \fn{Irecv} and \fn{Isend} on \fn{tag + 1} where the size
+    is not 0, \fn{Waitall}.
+\end{enumerate}
+So an exchange is two blocking waits. Buffers are \fn{HmBuf} (bytes, a
+length, a capacity, a read position), filled by \fn{hm\_part\_put},
+read by \fn{hm\_part\_get}.
+
+\textbf{A sum} (\fn{hm\_part\_reduce\_sum}): \fn{MPI\_Allreduce} of a
+\fn{long}; one blocking wait over all processes.
+
+\subsection{Owners}
+\label{pr:sec:owners}
+
+\fn{hm\_part\_set\_owners} (\fn{set\_owners} in \fn{hmesh-mpi.c}; S3):
+every held simplex's owner, stored in an \fn{int32} field a level
+(\fn{P->owner[k]}), computed here from the positions alone, no message.
+$K_0 \le K_1 \le \cdots \le K_{npe}$ are the partition's first keys
+(\fn{key\_first}, libb-amr's table, the same on every process): process
+$r$ owns the Morton keys in $[K_r, K_{r+1})$.
+
+\begin{algorithm}[H]
+  \caption{\fn{set\_owners (P)} on any process}
+  \begin{algorithmic}[1]
+    \Statex \emph{1. a point: the owner of the place it is at}
+    \ForAll{held points $v$, at $x$}
+      \State $i_d \gets \lfloor (x_d - o_d)\, 2^L / h_0 \rfloor$, clamped to
+        $[0, 2^L - 1]$ \Comment{$L$ the deepest level, $o$, $h_0$ the
+        domain}
+      \State $\kappa \gets$ the Morton key of the node $(L, i)$
+        \Comment{\fn{point\_key}}
+      \State $\varrho(v) \gets$ the $r$ with $K_r \le \kappa < K_{r+1}$
+        \Comment{\fn{key\_owner}: a binary search}
+    \EndFor
+    \Statex \emph{2. a simplex: the least of its points' owners (the min
+      rule)}
+    \For{$k = 1, \ldots, m$}
+      \ForAll{held $k$-simplices $s = (v_0, \ldots, v_k)$}
+        \State $\varrho(s) \gets \min_i \varrho(v_i)$
+      \EndFor
+    \EndFor
+  \end{algorithmic}
+\end{algorithm}
+\noindent Without a partitioned tree (\fn{tree\_get\_partition} null) every
+point is this process's.
+
+\textbf{Why so.}
+\begin{itemize}
+  \item \emph{No message, the same everywhere}: the positions are exact
+    copies on every process that holds a point, and the key table is the
+    same everywhere, so every process computes the same owners for what it
+    holds, ghosts included. A point of a fetched star or far beyond any
+    leaf here still has an owner: the key intervals cover the domain.
+  \item \emph{By the place, not by a leaf}: the key of the deepest-level
+    node, not a search of the tree's leaves, so it needs no leaf here
+    (what a process holds may reach past its own leaves and layer). The
+    key lies in exactly one interval, whatever the leaf there.
+  \item \emph{The min rule}: unique, and the owner of a simplex owns one of
+    its points, so it holds that point's star whole (proposition ``stars''
+    in \fn{hmesh.tex}): every coface of what it owns. The owners' copies
+    are therefore the true ones (section~\ref{pr:sec:refresh}), and an owned
+    simplex's region lies within two ghost cells of its owner's leaves.
+  \item \emph{Ghosts too}: the rounds read the owners of held ghosts (the
+    receivers of a change, the candidates $\varrho(e) = me$, the stale
+    copies dropped at a fetched point), and the refresh compares them with
+    each peer.
+\end{itemize}
+
+\textbf{When.} Whenever positions or connections change: in
+\fn{hm\_part\_distribute}, the step (\fn{hm\_part\_advect}, S3), the
+refresh (after the insertions, before the drop), and every round: once in
+the splits, moves and flips, twice in the collapses (after the fetched
+stars, after the changes), and at the start of each call.
+
+\textbf{What it costs.} A point: $L$ levels of bit interleaving and $\log_2
+npe$ comparisons; a simplex: $k + 1$ reads. So $O(n_0 (L + \log npe) +
+\sum_k (k + 1)\, n_k)$ over the \emph{held} mesh, every call, though a round
+changes few positions: on the profile (section~\ref{pr:sec:weak}) 93 calls,
+1.43 s on one process; 120 calls, 2.27 s on 8.
+
+\textbf{Savings the code shows} (not made): in a round only the moved
+points (a collapse's $a$, the moves) and the new ones (a split's) change
+owner, and only the simplices at them: their owners alone could be made
+again, from a list the round keeps; the point keys could be kept in a
+field and made again only for those points.
+
+\subsection{Entries and their insertion}
+\label{pr:sec:entries}
+
+An \emph{entry} is a simplex as bytes (\fn{put\_entry}): its level $k$
+(\fn{int}), its points' global ids in its stored order ($k + 1$ times 8
+bytes), a point's position ($D$ doubles), $n_f$ below the top (4 bytes),
+then every user field of its level (the partition's own fields left out).
+\fn{hm\_part\_put\_closure (P, b, k, s)} puts $s$ and every face of it.
+\fn{hm\_part\_insert (P, nb, recv)} reads all the buffers a level at a time,
+points first: a point not held is added with its global id (and into the
+id map); a simplex is found by \fn{hm\_find} or made by \fn{hm\_add} in the
+sender's order (so its orientation is the sender's), the edges' fit to the
+cells not checked; positions, $n_f$ and fields are overwritten by the
+entry's.
+
+\subsection{The refresh}
+\label{pr:sec:refresh}
+
+\fn{hm\_part\_refresh} (\fn{refresh} in \fn{hmesh-mpi.c}; S5, S6), the end
+of every partitioned call: each process is made to hold exactly its set
+\begin{align*}
+  A_r = {} & \{\, s : \varrho(s) = r \,\} \\
+  {} \cup {} & \{\, s : \text{the box of } s \text{ grown by } \tfrac12
+    \max h \text{ at its points meets a leaf of } r \,\},
+\end{align*}
+closed under faces,
+with current copies, its own simplices first. Between rounds a process
+may keep stale ghosts (section~\ref{pr:sec:data}); the refresh is what makes
+them harmless: the owners send the truth, and what is not sent goes.
+
+\begin{algorithm}[H]
+  \caption{\fn{refresh (P)} on process $me$, peers $p_0, \ldots, p_{n_p -
+    1}$ ($n_p \le 64$)}
+  \begin{algorithmic}[1]
+    \Statex \emph{1. who must hold each simplex: a bit a peer}
+    \For{$k = m, \ldots, 0$}
+      \ForAll{held $k$-simplices $s$} \Comment{owned or ghost}
+        \State $B \gets$ the box of $s$, grown by $\frac12$ the largest cell
+          at its points (\fn{grown\_box})
+        \For{$i = 0, \ldots, n_p - 1$}
+          \If{$\varrho(s) = p_i$ \textbf{or} $B$ meets a leaf of $p_i$
+            (\fn{box\_meets\_rank}: a tree walk)}
+            \State $\mathit{mask}_k[s] \gets \mathit{mask}_k[s] \mid 2^i$
+          \EndIf
+        \EndFor
+      \EndFor
+    \EndFor
+    \Statex \emph{2. closed under faces: who holds a simplex holds its faces}
+    \For{$k = m, \ldots, 1$}
+      \ForAll{held $k$-simplices $s$, each facet $f$ of $s$}
+        \State $\mathit{mask}_{k-1}[f] \gets \mathit{mask}_{k-1}[f] \mid
+          \mathit{mask}_k[s]$
+      \EndFor
+    \EndFor
+    \Statex \emph{3. each owner sends what it owns, current, to who must
+      hold it}
+    \For{$k = 0, \ldots, m$}
+      \ForAll{$k$-simplices $s$ with $\varrho(s) = me$}
+        \If{$k < m$} $n_f[s] \gets$ the cofaces of $s$ held here
+          \Comment{the owner holds its star}
+        \EndIf
+        \ForAll{peers $i$ with bit $i$ of $\mathit{mask}_k[s]$}
+          \State append $s$'s entry to $\mathit{send}_i$: level, its points'
+            global ids in its orientation (a point: its position), $n_f$,
+            fields
+        \EndFor
+      \EndFor
+    \EndFor
+    \State exchange with the peers (tag 300) \Comment{sizes, then bytes:
+      two waits}
+    \Statex \emph{4. the receivers add what they lack, faces first}
+    \For{$k = 0, \ldots, m$; every entry received}
+      \If{a point} known global id: its position overwritten; else
+        \fn{hm\_vertex\_add}, its id into the hash
+      \Else{} \fn{hm\_find} by its points, else \fn{hm\_add} (the edge
+        length not checked)
+      \EndIf
+      \State $n_f$ and fields set; $s$ marked \emph{seen}
+    \EndFor
+    \Statex \emph{5. owners again, then what is neither owned nor sent
+      goes}
+    \State \fn{set\_owners (P)} \Comment{S3: points by position, the rest
+      by the min rule}
+    \For{$k = m, \ldots, 0$} \Comment{tops first: a face loses its cofaces
+      first}
+      \ForAll{held $k$-simplices $s$ with $\varrho(s) \ne me$, not seen}
+        \State \fn{hm\_remove (M, k, s)}
+      \EndFor
+    \EndFor
+    \Statex \emph{6. order}
+    \State \fn{compact\_owned (P)}: owned simplices first, along the curve;
+      the id map rebuilt
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{Why each step.}
+\begin{itemize}
+  \item \emph{The owner's bit} (step 1): an owner holds its simplex even
+    where the box test would miss it.
+  \item \emph{The grown box} (step 1): the ghost criterion; a peer must
+    hold every simplex near its leaves for its cell-local work (the volume
+    fractions $c$ on its leaves and layer).
+  \item \emph{The closure} (step 2): a held triangle needs its edges and
+    points.
+  \item \emph{Only owners send} (step 3): the owner of a point holds its
+    whole star, and every change at a point is sent to its owner, so its
+    copies are the true ones, $n_f$ included; a ghost's may be stale or
+    partial. Ghost tops still matter in step 2, as cofaces of faces owned
+    here: the owner of a face holds every coface of it (it owns a point of
+    the face, the min rule), so their bits reach the face.
+  \item \emph{Overwritten} (step 4): positions and fields replaced, so an
+    existing ghost copy becomes current.
+  \item \emph{Not sent, dropped} (step 5): this removes the stale ghosts,
+    among them triangles whose points' owners never told this process of a
+    change. Tops first, as \fn{hm\_remove} refuses a face with cofaces.
+\end{itemize}
+
+\textbf{What it costs.}
+\begin{itemize}
+  \item \emph{The box tests}: one a held simplex, a peer and a level, each
+    a recursive walk from the root (\fn{meets}) that descends while a
+    node's key range is split between owners and the node meets the box:
+    $O(n_{\text{held}}\, n_p\, L\, 2^D)$ at worst. On 8 processes, 57.7 M
+    of the 85.8 M walks of the profile (section~\ref{pr:sec:weak}): the
+    refresh 0.74 s on one process, 7.86 s on 8.
+  \item \emph{One exchange} (two waits); entries of 28 to 40 bytes and the
+    fields a simplex, to every peer that must hold it.
+\end{itemize}
+
+\textbf{Savings the code shows} (not made):
+\begin{itemize}
+  \item a simplex well inside the owned region meets no peer: a cheap test
+    of its distance to the cut, or the boxes of the peers' leaves near it
+    kept, would skip most walks;
+  \item masks are made for every held simplex, though only owners send:
+    the owned simplices and the stars of the owned points suffice (the
+    ghosts' bits matter only through faces owned here);
+  \item the walk starts again at the root for each peer: one walk giving
+    the set of ranks met would replace $n_p$ walks.
+\end{itemize}
+
+\subsection{Keys: the order of candidates}
+\label{pr:sec:keys}
+
+\textbf{An edge's key} (\fn{EdgeKey}, 56 bytes): 64 bits, a level in the
+top 12 (the length class $\lfloor 2 \log_2 (l / l_{\mathrm{ref}})
+\rfloor$, clamped, turned so that the first is the smallest: the longest
+for splits), then 52 bits of a hash (\fn{mix64}, a SplitMix finaliser,
+over the bits of the six coordinates of the edge's points, the lower point
+first); then the six coordinates themselves, compared in turn
+(\fn{key\_cmp}). For the flips the level is cleared: the hash alone.
+
+\textbf{A point's key} (\fn{PointKey}, 32 bytes): the hash of its three
+coordinates, then the coordinates.
+
+\textbf{Why positions, not global ids.} A new point's global id carries the
+rank whose counter made it; an order by ids would change with the number of
+processes from the second round on. Positions are exact copies everywhere.
+
+\textbf{Ties.} The race-free batches (propositions~\ref{cb:prop:luby} and
+\ref{cb:prop:tags}) need a strict order: two distinct candidates never
+with equal keys. Positions give one only while points do not coincide.
+
+\begin{proposition}[when the key is strict]
+  \label{pr:prop:strict}
+  Two distinct edges $e = (a, b)$ and $f = (c, d)$ have equal keys
+  (\fn{key\_cmp} gives 0) only if two distinct points of the mesh have the
+  same position. Two edges with a point in common, $(a, b)$ and $(b, c)$,
+  have equal keys only if $x_a = x_c$ (or $x_a = x_b = x_c$). The same
+  holds for points (\fn{PointKey}): two distinct points have equal keys
+  only if they have the same position.
+\end{proposition}
+\begin{proof}
+  \fn{key\_cmp} gives 0 only if the 64-bit words are equal and the six
+  coordinates are equal in turn. The coordinates are the two positions,
+  the lower first, so $\{x_a, x_b\} = \{x_c, x_d\}$ as pairs with
+  repeats. An edge is stored once on its two points (level 1 holds each
+  face once), so $\{a, b\} \ne \{c, d\}$. Were the points' positions all
+  distinct, a position would name its point, and $\{a, b\} = \{c, d\}$:
+  a contradiction. With $b$ in common, $\{x_a, x_b\} = \{x_b, x_c\}$
+  gives $x_a = x_c$, or $x_a = x_b$ and $x_b = x_c$. A point's key is the
+  hash of its coordinates, then the coordinates: the same argument.
+\end{proof}
+
+\begin{proposition}[what a tie does]
+  \label{pr:prop:tie}
+  Let $e \ne f$ be candidates of one round that conflict, with equal
+  keys, each below every other candidate it conflicts with.
+  \begin{enumerate}
+    \item \emph{Splits and moves} (a candidate wins if it is below each
+      conflicting one, \fn{<}): both lose. A split candidate keeps its
+      length, so it stays a candidate, and \fn{part\_split\_long}'s rounds
+      do not end.
+    \item \emph{Flips and collapses} (a candidate wins if it equals the
+      tag at each point of its region, \fn{==}): both win.
+      \begin{itemize}
+        \item On two processes, each makes its change on a region the
+          other changes. The fault flag (section~\ref{pr:sec:overlap})
+          sees it only if both remove one top simplex, which depends on
+          which end each collapse removes (the edge's local orientation).
+        \item On one process (one decider), the second
+          \fn{collapse\_core} tests again on the mesh after the first: the
+          local mesh stays valid, and on one process the result is two
+          collapses one after the other. But its removals may name
+          simplices the first made, and \fn{apply\_changes} applies every
+          removal before every entry, so the receivers keep those: their
+          copies differ from the decider's, and the result from the one on
+          one process. Nothing flags it.
+      \end{itemize}
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  The tags take the minimum with a strict \fn{<} (a tag is replaced only
+  by a smaller key), so at a point shared by the two regions the tag is
+  the common key, and at the others the candidate's own (each is below
+  its other competitors): the equality test passes for both. Splits
+  compare the pair directly with \fn{<}: neither is below the other.
+  A refused split is the only one dropped by the call, and a loser is not
+  refused. On one process, the removals of the second collapse are
+  recorded on the mesh after the first; at a receiver they reach a
+  simplex the first made before the entries that make it, so it is not
+  found then, and the entries put it in after.
+\end{proof}
+
+With distinct points neither case arises: a collapse candidate of least
+key wins every round, the winners' regions are disjoint, and the rounds
+end (section~\ref{pr:sec:collapses}). For adjacent edges, $(a, b)$ on one
+process and $(b, c)$ on another, both tag $b$; the tag there is the
+smaller key, and only its edge wins, provided $x_a \ne x_c$.
+
+\textbf{Can points coincide?} Nothing excludes it: \fn{hm\_check} does not
+test it, and no operation refuses a position held by another point. The
+sources, all rare:
+\begin{itemize}
+  \item \fn{hm\_from\_function}: a root at a lattice node is one point
+    (\fn{point\_on} keys it by the node), and the roots inside lattice
+    edges lie on open segments, which meet only at nodes: distinct in exact
+    arithmetic. A root very near a node can round onto the node's position,
+    and two lattice edges from that node can then give two points there.
+  \item a collapse's midpoint, a smoothing step, a projection, an advection
+    step: a computed position equal, to the last bit, to another point's.
+\end{itemize}
+So the batches are race-free, and the rounds end, \emph{if no two points
+coincide}: a condition the code assumes and does not check.
+
+\textbf{Remedies} (not built; a choice to make):
+\begin{enumerate}
+  \item \emph{The edge's global ids last}: the sorted pair $(g_a, g_b)$
+    after the coordinates in \fn{key\_cmp} (and $g$ for points). An edge
+    has one pair on every process, so the key is strict outright. The ids
+    decide only in a tie, so the winners stay the same for any number of
+    processes except when points coincide.
+  \item \emph{Ties refused}: the tag carries the candidate's global ids; a
+    point reached by two candidates of one key marks both, and both are
+    refused for the call. The result keeps not depending on the
+    partition; the two edges are left as they are.
+  \item \emph{Coincident points forbidden}: a test in \fn{hm\_check}, and
+    the operations refuse a position held by a point of the region. It
+    costs a search per change, and advection would need it too.
+\end{enumerate}
+
+\subsection{Overlaps found}
+\label{pr:sec:overlap}
+
+Each round a process keeps the top simplices it removed, as sorted tuples
+of global ids (\fn{Tuples}, \fn{tuples\_push}), sorted. An update from
+another process removing one of them means two winners overlapped (a
+competitor never announced): the fault flag, $-1$ on every process. Two
+overlapping winners otherwise make a valid complex with a junction, which
+no invariant check sees.
+
+\subsection{Applying the others' changes}
+\label{pr:sec:apply}
+
+\fn{apply\_changes (P, np, peers, rem, ent, mine)}: two exchanges (the
+removals on tags 710/711, the entries on 720/721), then:
+\begin{enumerate}
+  \item each removal, a level and global ids: the overlap test against
+    \fn{mine}; if the simplex is held and is an edge, the triangles still
+    on it here are stale ghosts (section~\ref{pr:sec:data}): removed first;
+    if it is a point (a collapse's $b$), the triangles and edges still at
+    it here, stale ghosts too, removed first; then the simplex (refused if a
+    coface is left: a fault);
+  \item the entries inserted (section~\ref{pr:sec:entries}).
+\end{enumerate}
+
+\subsection{Canonical sums and closest-point ties}
+\label{pr:sec:canon}
+
+\paragraph{The problem.} Floating-point addition is not associative:
+$(a + b) + c$ and $a + (b + c)$ may differ in the last bit. Three sums run
+over the triangles of a point's star $T(v)$ (\fn{triangles\_at}):
+\begin{itemize}
+  \item the smoothing target (\fn{smooth\_target}): the area-weighted
+    centroid $g = \sum_t a_t c_t / \sum_t a_t$ and the normal
+    $n = \sum_t n_t$, $n_t = (q_1 - q_0) \times (q_2 - q_0)$;
+  \item the volume gradient (\fn{hm\_volume\_gradient}, used to keep the
+    volume): $\nabla V = \frac16 \sum_t (a - x) \times (b - x)$, $a$, $b$
+    the other two points of $t$ in its order.
+\end{itemize}
+\fn{triangles\_at} gives $T(v)$ in the order of the twin cycles, from
+\fn{hm\_use}: that order follows the local ids, the stack of freed ids
+and which half \fn{use} points to, so each process's history. The same
+star, held by two processes, comes out in two orders; the sums differ in
+the last bits; the moved point does; and the rule of results (the same
+mesh bit for bit on any number of processes) fails.
+
+\paragraph{The rule.} Before summing, the star is sorted by a key from
+positions alone (\fn{canonical (M, 2, \&T)}, \fn{hmesh-remesh.c}):
+
+\begin{algorithm}[H]
+  \caption{\fn{canonical (M, k, T)}: the $k$-simplices in $T$ in an order
+    from positions}
+  \begin{algorithmic}[1]
+    \Statex \emph{the key of a simplex $s$ (\fn{canon\_points})}
+    \State $Q(s) \gets$ its $k + 1$ points $(x, y, z)$, sorted
+      lexicographically (an insertion sort: $k + 1 \le 4$)
+    \Statex \emph{two simplices compared (\fn{canon\_cmp})}
+    \State compare $Q(s)$ and $Q(s')$ component by component: $Q_0$'s $x$,
+      $y$, $z$, then $Q_1$'s, \ldots; the first that differs decides
+    \Statex \emph{the sort}
+    \State \fn{qsort} $T$ with that comparison
+  \end{algorithmic}
+\end{algorithm}
+
+\paragraph{Why it is enough.}
+\begin{itemize}
+  \item \emph{The same everywhere.} The key reads positions only, and a
+    held point's position is the same bits on every process that holds
+    it (positions are what the rounds send). Ids, ranks and histories do
+    not enter.
+  \item \emph{A total order.} Two distinct triangles of a mesh never have
+    the same three points, so no two keys are equal, and \fn{qsort}'s
+    instability does not matter.
+  \item \emph{Inside a triangle} the order of its points also changes
+    bits ($n_t$, $q_0 + q_1 + q_2$). The sort does not fix it: it relies
+    on a triangle's vertex order being the same on every process, which
+    holds because an entry carries its vertices' global ids in their order
+    and is added in that order (\fn{hm\_add (M, k, v)},
+    section~\ref{pr:sec:entries}). The bit-for-bit
+    tests check both together.
+  \item \emph{On a curve} each sum has two terms, $a + b = b + a$ exactly,
+    so no sort is needed: the 2D test passed without it, the 3D test did
+    not (the deliberate bug ``smoothing sums not canonical'',
+    section~\ref{pr:sec:tests}: in 3D no check fails on one process, four
+    on three).
+\end{itemize}
+
+\paragraph{Cost and limits.} A star has about six triangles; the
+comparison reads the positions again each time, $O(n \log n)$ reads of
+three points, small beside the sums. The one-process code sorts too (so
+one process and many agree: one API, one result). \fn{qsort} passes no
+context, so the mesh and $k$ go through two static variables
+(\fn{canon\_M}, \fn{canon\_k}): not thread-safe. Threads or a GPU
+kernel would sort the keys in a small fixed array of their own instead
+(a sorting network on six to twelve keys), with no globals.
+
+The same principle elsewhere: winners by keys from positions
+(section~\ref{pr:sec:keys}), never global ids; closest-point ties by
+position, below.
+
+\fn{hm\_ref\_closest}: of two elements as near, the one whose closest point
+is the smaller by position; no element as near as the best is passed over.
+(The bins of each process's reference differ, so the order elements are
+seen in does.) On the test's meshes two triangles of a shared edge give the
+same bits anyway, so the rule decides nothing there and no test can tell it
+from its absence: a guard.

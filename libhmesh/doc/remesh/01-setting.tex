@@ -1,0 +1,561 @@
+% remesh.tex, 01-setting (read by remesh.tex)
+
+\chapter{The mesh, and what remeshing must do}
+\label{sec:setting}
+
+\section{The mesh, as libhmesh stores it}
+
+A surface ($m = 2$) in $\mathbb{R}^3$ is three levels: points (level 0),
+edges (1), triangles (2), each simplex stored once. A $k$-simplex $s$ has
+$k + 1$ \emph{halves}, $h = (k+1)s + i$, the facet opposite its vertex
+$i$; a half records its vertex, the id of its facet with a sign (the
+boundary operator), and \emph{twin}, the next half on the same facet.
+The halves on one facet form a cycle: two halves (an involution) inside
+the manifold, one on a boundary, three or more at a junction. A facet
+keeps one half on it, \fn{use}. Ids come from a stack of freed ids and an
+alive bitmap; they are stable until \fn{hm\_compact}.
+
+The point that matters for everything below: the cycles exist at
+\emph{every} level. The halves of the triangles on an edge form the edge's
+cycle; the halves of the edges at a point form the point's cycle (figure
+\ref{fig:cycles}). Adding or removing a simplex splices one cycle for each
+of its facets, and splicing a singly linked cycle writes the \fn{twin} of
+the half before it, which belongs to another simplex.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.35]
+  \coordinate (a) at (0,0); \coordinate (b) at (2,0);
+  \coordinate (c) at (1,1.45); \coordinate (d) at (1,-1.45);
+  \fill[region] (a) -- (b) -- (c) -- cycle;
+  \fill[region2] (a) -- (d) -- (b) -- cycle;
+  \draw[edge] (a) -- (b) -- (c) -- cycle; \draw[edge] (a) -- (d) -- (b);
+  \foreach \p/\n/\pos in {a/a/left, b/b/right, c/c/above, d/d/below}
+    \node[pt, label=\pos:$\n$] at (\p) {};
+  \node at (1,0.5) {$t$}; \node at (1,-0.5) {$t'$};
+  \draw[arr, c3, bend left=50] (1.15,0.14) to node[right, font=\scriptsize]
+    {twin} (1.15,-0.14);
+  \draw[arr, c3, bend left=50] (0.85,-0.14) to (0.85,0.14);
+  \node[font=\small, align=center] at (1,-2.35) {(a) the cycle of edge
+    $ab$:\\ the halves of $t$ and $t'$};
+  \begin{scope}[xshift=4.6cm]
+    \coordinate (o) at (0,0);
+    \foreach \ang/\n in {10/1, 75/2, 140/3, 205/4, 270/5, 330/6}
+      \draw[edge] (o) -- (\ang:1.35) node[pt] {};
+    \node[pt, label=below left:$a$] at (o) {};
+    \draw[arr, c3] (25:0.55) arc[start angle=25, end angle=60, radius=0.55];
+    \draw[arr, c3] (90:0.55) arc[start angle=90, end angle=125, radius=0.55];
+    \draw[arr, c3] (155:0.55) arc[start angle=155, end angle=190, radius=0.55];
+    \draw[arr, c3] (220:0.55) arc[start angle=220, end angle=255, radius=0.55];
+    \draw[arr, c3] (285:0.55) arc[start angle=285, end angle=315, radius=0.55];
+    \draw[arr, c3] (345:0.55) arc[start angle=345, end angle=355, radius=0.55];
+    \node[font=\small, align=center] at (0,-2.35) {(b) the cycle of point
+      $a$:\\ the halves of the six edges at $a$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Twin cycles at two levels. Adding an edge at $a$, or removing
+  one, splices the cycle of $a$; adding a triangle on $ab$ splices the
+  cycle of $ab$. Both write a half that belongs to a neighbour.}
+\label{fig:cycles}
+\end{figure}
+
+\section{Why the mesh must be repaired, and to what}
+
+\begin{description}[leftmargin=3.2em, labelwidth=2.8em, style=sameline]
+  \item[(A1)] The Eulerian-Lagrangian coupling needs every edge shorter than
+    the finest cell, $|x_a - x_b| < h_{\min}$ (\fn{hmesh.tex}, the held sets
+    and the volume fractions rely on it).
+  \item[(E)] So the target length is $L = 0.7\,h_{\min}$: edges above
+    $\tfrac43 L \approx 0.93\,h_{\min}$ are split, a \emph{bound} kept
+    after every remeshing; edges below $\tfrac23 L \approx 0.47\,h_{\min}$
+    are collapsed where allowed, a \emph{target} only. That is the wide
+    band, the default; the tight one, Botsch and Kobbelt's \cite{botsch},
+    collapses below $\tfrac45 L \approx 0.56\,h_{\min}$
+    (\fn{HM\_REMESH\_LMIN}, below). The collapse refuses to make an edge
+    above $\tfrac43 L$.
+  \item[(Q)] Shapes: valences near 6 (4 on a boundary) and no slivers, by
+    flips and tangential smoothing \cite{botsch, hoppe}.
+  \item[(V)] The volume fraction $c$ is computed from the mesh (Front2VOF,
+    exact). An operation that moves the surface changes the volume it
+    encloses, and so the mass of water. Each operation's change is known
+    exactly (section~\ref{sec:volume}).
+\end{description}
+
+\begin{algorithm}[H]
+  \caption{\textsc{Remesh}$(L)$, the loop \cite{botsch}}
+  \label{alg:loop}
+  \begin{algorithmic}[1]
+    \For{a few iterations (1 to 3 a step: the mesh moves little in one)}
+      \State \textsc{Split} every edge longer than $\tfrac43 L$
+        \Comment{to the end: a bound}
+      \State \textsc{Collapse} edges shorter than $\tfrac23 L$ (or
+        $\tfrac45 L$) where allowed
+        \Comment{capped: a target}
+      \State \textsc{Flip} edges that bring valences nearer 6
+      \State \textsc{Smooth}: points moved tangentially to their
+        neighbours' centroid
+      \State \textsc{Project} the points back onto the surface before the
+        loop
+    \EndFor
+    \State $c$ made again in the cells the changed triangles meet
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{Why $\tfrac43$ and $\tfrac45$.} The upper bound has a reason: a
+split pays when its two halves are nearer $L$ than the edge. For $l > L$,
+\[
+  \Bigl| \frac{l}{2} - L \Bigr| < |l - L|
+  \iff 2L - l < 2l - 2L
+  \iff l > \tfrac43 L .
+\]
+So $\tfrac43 L$ is where a split stops making the lengths worse and starts
+making them better. The lower bound has no such reason. Botsch and Kobbelt
+\cite{botsch} and their book \cite{pmp} give no derivation, only that the
+two thresholds matter for the loop to converge to nearly uniform lengths.
+The same test for a collapse gives another number: on a chain of edges of
+length $L$, collapsing an edge of length $l$ to its midpoint leaves two
+edges of length $L + l/2$, nearer $L$ than $l$ only if $l < \tfrac23 L$.
+$\tfrac45$ is tighter than that, for more uniform lengths, and centres the
+band on $L$ by ratio: $\sqrt{\tfrac45 \cdot \tfrac43}\,L \approx 1.03\,L$.
+Read it as a tuned target.
+
+The band is narrower than a factor of two ($\tfrac43 / \tfrac45 =
+\tfrac53$), so a split makes collapse candidates, and $l_{\max}$ does not
+stop them. Split $ab$, $l \in (\tfrac43 L, \tfrac85 L)$, at $p$. Its
+halves, $l/2 \in (0.67\,L, 0.8\,L)$, are below $\tfrac45 L$. Collapsing
+$pa$ to its midpoint leaves an edge to $b$ of $\tfrac34 l \in (L,
+1.2\,L)$, below $\tfrac43 L$: allowed. The spokes are short too: with
+$c$ at $L$ from $a$ and $b$, $|pc| = \sqrt{L^2 - l^2/4} \approx
+0.75\,L$ for $l$ just above $\tfrac43 L$. The loop does not cycle: a split
+then a collapse of a half leaves $\tfrac34 l$, inside the band. But it
+costs collapses, which are most of the time (section~\ref{pr:sec:strong}),
+moves a point that was fine (by $l/4$), and changes the volume, the
+water's mass (V).
+
+A band of ratio two avoids the halves: with $[l_{\min}, 2 l_{\min}]$, a
+split edge's halves are above $l_{\min}$. $[\tfrac{1}{\sqrt2} L, \sqrt2
+L]$, also in use, is one, centred on $L$ by ratio. With our bound fixed,
+$[0.47, 0.93]\,h_{\min}$ is $[\tfrac23 L, \tfrac43 L]$ for $L =
+0.7\,h_{\min}$: both ends from the ``nearer $L$'' test above. Spokes can
+still be short, but only when the split edge is above about $1.49\,L$
+($\sqrt{L^2 - l^2/4} < \tfrac23 L$): no band avoids them always, as they
+depend on the triangles' shapes.
+
+For libhmesh only the upper bound is binding: (A1) asks for every edge
+below $h_{\min}$, and $\tfrac43 L \approx 0.93\,h_{\min}$ keeps that with
+a margin. The lower bound is a choice, made where the library is built
+(\fn{HM\_REMESH\_LMIN} in \fn{hmesh-remesh.h}):
+\begin{itemize}[nosep]
+  \item \emph{wide}, $[\tfrac23 L, \tfrac43 L]$, the default: no split's
+    halves collapsed, fewer collapses, which are 63 to 79\,\% of the
+    remeshing time (section~\ref{pr:sec:strong}), at the cost of less
+    uniform lengths (down to $0.47\,h_{\min}$, not $0.56$). For a mesh
+    remeshed every step: multiphase flow, front tracking.
+  \item \emph{tight}, $[\tfrac45 L, \tfrac43 L]$
+    (\fn{-DHM\_REMESH\_LMIN=0.8}): more uniform, more operations a mesh.
+    For scaling tests; the benchmark passes these lengths itself.
+\end{itemize}
+On \fn{test\_remesh}'s ellipsoid (3D, $L = 0.15$, three iterations) the
+wide band made 373 collapses, the tight 555 (and 1056 splits, not 1113),
+kept 1085 points, not 960, ended nearer the surface before ($7.0 \cdot
+10^{-3}$, not $1.1 \cdot 10^{-2}$), with the same smallest angle (25.3
+and 24.9 degrees).
+
+\textbf{The collapses of split-made edges, measured.} The benchmark's mesh
+(1.30 million triangles, one process), refined from $L$ to $L' = 0.6\,L$:
+\fn{hm\_split\_long} ($\tfrac43 L'$) then \fn{hm\_collapse\_short}
+($\tfrac43 L'$ as $l_{\max}$). A copy of the code, not the library,
+recorded every split's two halves and its spokes by their points' global
+ids (a half split again gives halves), and looked up each collapse's edge:
+\emph{untouched} if it still had the length it was made with.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r@{}}
+  \toprule
+  & tight, $\tfrac45 L'$ & wide, $\tfrac23 L'$ \\
+  \midrule
+  splits & 296\,676 & 296\,676 \\
+  collapses & 330\,586 & 261\,636 \\
+  \quad of a split's half (untouched) & 47\,797 (29\,570) & 7\,480 (0) \\
+  \quad of a spoke (untouched) & 186\,340 (171\,279) & 180\,602 (172\,048) \\
+  \quad with an end a split made & 249\,570 & 195\,046 \\
+  collapse time (s, a loaded machine) & 34.5 & 16.8 \\
+  edges after & 1\,841\,298 & 2\,048\,148 \\
+  length$/L'$: mean, sd & 0.986, 0.193 & 0.940, 0.193 \\
+  length$/L'$: shortest & 0.17 & 0.30 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{In the tight band, 71\,\% of the collapses take an edge the
+    splits made}: 14\,\% halves, 56\,\% spokes. The wide band removes the
+    halves as made (none untouched; the 7\,480 had changed since) and
+    halves the collapse time, for 11\,\% more edges with the same spread.
+  \item \emph{The spokes are most of it, in either band}, and nearly all
+    are collapsed as made: they were born below the lower end. This run
+    refines by $1/0.6$, so the split edges are long against their
+    triangles' other sides (up to $\tfrac43 L = 2.2\,L'$), and a long
+    edge's spokes are short (above $1.49\,L$ for sides $L$). No band
+    avoids that.
+\end{itemize}
+
+\textbf{The steady case, measured.} The run above is a \emph{refinement}:
+the target drops at once from $L$ to $0.6\,L$, and the mesh catches up in
+one call, a transient. A multiphase simulation is the other case, the
+\emph{steady} one: the interface was remeshed at the end of the last step,
+so it starts in the band at the same $L$; one step moves it a little, and
+only the edges a step stretched past $\tfrac43 L$ or compressed below the
+lower end are touched. So, on the benchmark's smaller mesh (\fn{STRONG=1},
+0.33 million triangles, one process): three iterations of the loop to $L'
+= 0.6\,L$ first, then 200 steps, each an advection (the benchmark's field,
+a rotation with strain and shear of rates 0.1 to 0.3, $\Delta t =
+0.4\,h$) and one iteration of algorithm~\ref{alg:loop}: split, collapse,
+one sweep of flips, a smoothing pass, the projection onto the advected
+surface. The same counters, kept over the 200 steps (\emph{this step}: the
+edge was made by a split of the same step).
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r@{}}
+  \toprule
+  200 steps & tight, $\tfrac45 L'$ & wide, $\tfrac23 L'$ \\
+  \midrule
+  splits & 25\,492 & 18\,346 \\
+  collapses & 37\,247 & 21\,744 \\
+  \quad of a split's half (untouched) & 3\,379 (1\,802) & 97 (0) \\
+  \quad of a spoke (untouched) & 19\,289 (15\,278) & 17\,193 (16\,704) \\
+  \quad \quad of this step's spokes & 15\,338 & 16\,711 \\
+  flips & 40\,053 & 23\,507 \\
+  collapses in steps 20--199 & 18\,546 & 13\,038 \\
+  \quad of halves, of spokes & 8.9\,\%, 64\,\% & 0.4\,\%, 91\,\% \\
+  the last step: splits, collapses & 188, 209 & 97, 93 \\
+  edges at the end & 400\,203 & 474\,534 \\
+  length$/L'$: mean, sd & 1.039, 0.103 & 0.958, 0.121 \\
+  length$/L'$: shortest, longest & 0.55, 1.86 & 0.57, 1.65 \\
+  edges left below the lower end & 1\,356 & 32 \\
+  time of the 200 steps (s, both at once) & 308 & 351 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}[nosep]
+  \item \emph{The halves: as predicted.} The wide band collapses almost
+    none (97 in 200 steps, none as made); the tight one 3\,379, more than
+    half of them as made.
+  \item \emph{The spokes: not as predicted.} We expected a split in the
+    steady case to make spokes near $0.75\,L$, above the wide band's lower
+    end. In fact nearly every split's spoke is collapsed, in the same
+    step and as made: 17\,193 of the wide band's 18\,346 splits. The flow
+    stretches the triangles: the edge split is the long side of a thin
+    triangle, and its spoke is the triangle's short height, below either
+    lower end. A split followed by the collapse of its spoke is, in
+    effect, the stretched triangle made again. No band changes that; an
+    order that makes such a triangle well without the two operations (a
+    flip first, or a split placed off the midpoint) might.
+  \item \emph{The work and the mesh.} The wide band makes 28\,\% fewer
+    splits, 42\,\% fewer collapses and 41\,\% fewer flips, but keeps
+    19\,\% more edges (its lengths sit lower in its band, mean $0.96\,L'$
+    against $1.04\,L'$), and its 200 steps took 14\,\% longer. In the
+    steady case a step's cost follows the mesh's size (the advection, the
+    refresh, every scan over the edges), not its few hundred operations:
+    0.02 to 0.05\,\% of the edges a step.
+  \item \emph{The longest edges} (1.65 and 1.86 $L'$) are above $\tfrac43
+    L'$: the smoothing and the projection that end an iteration stretch a
+    few, and the loop here, unlike \fn{hm\_remesh}, does not split once
+    more at the end. Both stay below $h_{\min}$ (at most $0.73\,h_{\min}$).
+\end{itemize}
+
+\textbf{The quality, step by step.} The same steady case, with the mesh's
+quality measured after every step (figure~\ref{fig:quality}; the
+benchmark's \fn{STEADY=200}, \fn{LMIN\_F}, \fn{NOREMESH=1} for the
+advection alone, and \fn{bench\_part\_remesh.py quality} for the tables
+\fn{remesh-quality-*.dat}). For each triangle, its smallest and largest
+angles and its radius ratio $2r/R$ (1 for an equilateral triangle, 0 for
+a degenerate one); for each edge, its length over $L'$; for each point,
+its valence (all are inside: the surface is closed); and the volume
+enclosed, $\sum_t \det (a, b, c)/6$, which the flow keeps (its
+divergence is 0).
+
+\begin{figure}[H]
+\centering
+\pgfplotsset{qual/.style={width=0.47\linewidth, height=0.3\linewidth,
+    grid=major, grid style={gray!20}, xmin=0, xmax=201,
+    tick label style={font=\scriptsize}, label style={font=\small},
+    title style={font=\small, yshift=-1ex}, unbounded coords=jump,
+    every axis plot/.append style={line width=0.8pt, mark=none}},
+  tight/.style={c0}, wide/.style={c3}, advonly/.style={black!45, dashed}}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 4, horizontal sep=1.6cm,
+    vertical sep=1.5cm, xlabels at=edge bottom}, qual, xlabel={step}]
+  \nextgroupplot[title={smallest angle (degrees)}, legend to name=qualleg,
+      legend columns=3, legend style={font=\small, draw=none}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=minang] {remesh-quality-tight.dat};
+    \addlegendentry{tight $[\tfrac45 L', \tfrac43 L']$}
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=minang] {remesh-quality-wide.dat};
+    \addlegendentry{wide $[\tfrac23 L', \tfrac43 L']$}
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=minang] {remesh-quality-none.dat};
+    \addlegendentry{advection alone}
+  \nextgroupplot[title={triangles with an angle below $30^\circ$ (\%)},
+      ymode=log]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-quality-none.dat};
+  \nextgroupplot[title={radius ratio $2r/R$: mean}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=qmean] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=qmean] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=qmean] {remesh-quality-none.dat};
+  \nextgroupplot[title={radius ratio $2r/R$: smallest}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=qmin] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=qmin] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=qmin] {remesh-quality-none.dat};
+  \nextgroupplot[title={edge length$/L'$: standard deviation}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=lsd] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=lsd] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=lsd] {remesh-quality-none.dat};
+  \nextgroupplot[title={edge length$/L'$: shortest, mean, longest}]
+    \pgfplotsinvokeforeach{lmin, lmean, lmax}{
+      \addplot[tight] table[x expr=\thisrow{step}+1, y=#1] {remesh-quality-tight.dat};
+      \addplot[wide] table[x expr=\thisrow{step}+1, y=#1] {remesh-quality-wide.dat};
+      \addplot[advonly] table[x expr=\thisrow{step}+1, y=#1] {remesh-quality-none.dat};
+    }
+  \nextgroupplot[title={points of valence 6 (\%)}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{val6}] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{val6}] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{val6}] {remesh-quality-none.dat};
+  \nextgroupplot[title={volume change from step 0}]
+    \addplot[tight] table[x expr=\thisrow{step}+1, y=dvol] {remesh-quality-tight.dat};
+    \addplot[wide] table[x expr=\thisrow{step}+1, y=dvol] {remesh-quality-wide.dat};
+    \addplot[advonly] table[x expr=\thisrow{step}+1, y=dvol] {remesh-quality-none.dat};
+\end{groupplot}
+\end{tikzpicture}
+
+\pgfplotslegendfromname{qualleg}
+\caption{The quality of the mesh through 200 steps of the steady case
+  (0.33 million triangles, one process): each step an advection, then
+  (tight and wide) one remeshing iteration. Step 0 is the mesh after the
+  three iterations that make it; the advection alone starts from the
+  tight band's.}
+\label{fig:quality}
+\end{figure}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & step 0 & \multicolumn{3}{c@{}}{step 200} \\
+  \cmidrule(l){3-5}
+  & & tight & wide & advection alone \\
+  \midrule
+  triangles & 290\,312 & 266\,802 & 316\,356 & 290\,312 \\
+  smallest angle & $10.7^\circ$ & $23.5^\circ$ & $20.9^\circ$ &
+    $8.8^\circ$ \\
+  largest angle & $139.2^\circ$ & $129.7^\circ$ & $128.7^\circ$ &
+    $147.8^\circ$ \\
+  mean of the smallest angles & $50.6^\circ$ & $51.6^\circ$ &
+    $49.7^\circ$ & $47.2^\circ$ \\
+  angle below $30^\circ$ & 0.41\,\% & 0.024\,\% & 0.022\,\% & 1.2\,\% \\
+  $2r/R$: mean, smallest & 0.953, 0.18 & 0.969, 0.34 & 0.954, 0.35 &
+    0.923, 0.12 \\
+  length$/L'$: mean, sd & 0.99, 0.121 & 1.04, 0.103 & 0.96, 0.121 &
+    1.01, 0.160 \\
+  points of valence 6 & 75.8\,\% & 84.7\,\% & 81.3\,\% & 75.8\,\% \\
+  volume change & -- & $-8.2 \cdot 10^{-5}$ & $-4.5 \cdot 10^{-5}$ &
+    $+9.2 \cdot 10^{-6}$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+Step 0 here is the tight band's mesh after its three iterations (the
+wide band's has 323\,152 triangles, smallest angle $12.6^\circ$).
+
+\begin{itemize}[nosep]
+  \item \emph{Remeshing keeps the shapes; advection alone does not.}
+    Without it every measure worsens steadily: the smallest angle falls
+    from $10.7^\circ$ to $8.8^\circ$, the triangles with an angle below
+    $30^\circ$ triple (0.41 to 1.2\,\%), the lengths spread (sd 0.12 to
+    0.16), as the strain stretches the triangles. With either band the
+    first ten steps raise the smallest angle above $20^\circ$ and cut
+    the poor triangles twentyfold.
+  \item \emph{The two bands give nearly the same shapes.} The smallest and
+    largest angles and the poor triangles are within each other's noise.
+    The tight band is a little better on average: $2r/R$ 0.969 against
+    0.954, valence 6 at 85 against 81\,\%, lengths a little less spread.
+    That is the price of the wide band's fewer operations (above): fewer
+    flips (23\,507 against 40\,053) even out fewer valences.
+  \item \emph{The wide band loses less volume}, about half the tight
+    one's ($4.5$ against $8.2 \cdot 10^{-5}$ of it after 200 steps).
+    These calls do not keep the volume (\fn{hm\_remesh}'s \fn{volume}
+    does), so every operation moves the surface a little, and the wide
+    band makes fewer. The advection alone changes the volume by
+    $9 \cdot 10^{-6}$ in the first step and then hardly at all.
+  \item \emph{Not a steady state yet.} With either band the shapes are
+    best near step 50, then worsen slowly ($2r/R$ 0.983 to 0.969 tight,
+    0.976 to 0.954 wide) while the strain keeps growing. One sweep of
+    flips and one smoothing pass a step do not quite keep up with this
+    flow; more of them, or remeshing until no candidate is left, would.
+\end{itemize}
+
+\textbf{Smoothing near the changes, or now and then.} In the steady case
+the moves set a step's rounds (18 a pass, section~\ref{cb:sec:nrounds})
+and take 40\,\% of its time (1.12 of 2.83\,s below), though the
+operations change only about 200 points a step (the mean; 116 the
+median), of 160 thousand. Two ways to do
+less, and their sum:
+\begin{itemize}[nosep]
+  \item \emph{near the changes} (\fn{ring}$r$): smooth and project only
+    the points the step's splits, collapses and flips made, moved or
+    gave another valence, grown by $r$ rings (the \fn{keep} argument of
+    \fn{hm\_smooth} and \fn{hm\_project}), every step;
+  \item \emph{now and then} (\fn{every}$N$): every point, every $N$
+    steps, none between;
+  \item \emph{both} (\fn{ring}$r$\fn{full10}): the rings every step,
+    every point every tenth step.
+\end{itemize}
+The same steady case as above: 200 steps, 0.33 million triangles, the
+wide band, one process, but flips with 25 sweeps (so \fn{full} is not
+quite the wide line of figure~\ref{fig:quality}). The variants are a copy
+of the benchmark, not the library: it finds the changed points by
+comparing positions and valences before and after the operations (the
+partitioned calls renumber the points). The nine ran at once, one core
+each, so their times compare; each passes \fn{hm\_check}, and a second
+run gave the same quality bit for bit (tables
+\fn{remesh-smooth-*.dat}).
+
+\begin{figure}[H]
+\centering
+\pgfplotsset{sm/.style={width=0.47\linewidth, height=0.3\linewidth,
+    grid=major, grid style={gray!20}, xmin=0, xmax=201,
+    tick label style={font=\scriptsize}, label style={font=\small},
+    title style={font=\small, yshift=-1ex}, unbounded coords=jump,
+    every axis plot/.append style={line width=0.7pt, mark=none}},
+  sfull/.style={black}, sr1/.style={c1}, sr2/.style={c2},
+  sr2f/.style={c3, line width=1pt}, se5/.style={c0, densely dashed,
+    line width=0.5pt}, snone/.style={black!40, dashed}}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 3, horizontal sep=1.6cm,
+    vertical sep=1.5cm, xlabels at=edge bottom}, sm, xlabel={step}]
+  \nextgroupplot[title={smallest angle (degrees)}, legend to name=smleg,
+      legend columns=3, legend style={font=\small, draw=none}]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-full.dat};
+    \addlegendentry{every point, every step}
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-ring1.dat};
+    \addlegendentry{one ring}
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-ring2.dat};
+    \addlegendentry{two rings}
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-ring2full10.dat};
+    \addlegendentry{two rings, all every 10}
+    \addplot[se5] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-every5.dat};
+    \addlegendentry{all every 5}
+    \addplot[snone] table[x expr=\thisrow{step}+1, y=minang] {remesh-smooth-none.dat};
+    \addlegendentry{no smoothing}
+  \nextgroupplot[title={triangles with an angle below $30^\circ$ (\%)},
+      ymode=log]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-ring2full10.dat};
+    \addplot[se5] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-every5.dat};
+    \addplot[snone] table[x expr=\thisrow{step}+1, y expr=100*\thisrow{small30}] {remesh-smooth-none.dat};
+  \nextgroupplot[title={radius ratio $2r/R$: mean}]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-ring2full10.dat};
+    \addplot[se5] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-every5.dat};
+    \addplot[snone] table[x expr=\thisrow{step}+1, y=qmean] {remesh-smooth-none.dat};
+  \nextgroupplot[title={edge length$/L'$: standard deviation}]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-ring2full10.dat};
+    \addplot[se5] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-every5.dat};
+    \addplot[snone] table[x expr=\thisrow{step}+1, y=lsd] {remesh-smooth-none.dat};
+  \nextgroupplot[title={points moved a step}, ymode=log]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=moved] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=moved] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=moved] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=moved] {remesh-smooth-ring2full10.dat};
+  \nextgroupplot[title={volume change from step 0}]
+    \addplot[sfull] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-full.dat};
+    \addplot[sr1] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-ring1.dat};
+    \addplot[sr2] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-ring2.dat};
+    \addplot[sr2f] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-ring2full10.dat};
+    \addplot[se5] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-every5.dat};
+    \addplot[snone] table[x expr=\thisrow{step}+1, y=dvol] {remesh-smooth-none.dat};
+\end{groupplot}
+\end{tikzpicture}
+
+\pgfplotslegendfromname{smleg}
+\caption{Which points to smooth and project, through 200 steps of the
+  steady case (0.33 million triangles, the wide band, one process):
+  every point every step, the points the step's operations changed and
+  one or two rings around them, two rings with every point every tenth
+  step, every point every fifth step, or none.}
+\label{fig:smoothnear}
+\end{figure}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{smallest angle} & below & $2r/R$ & steps &
+    points & moves & operations & a step \\
+  & step 200 & worst & $30^\circ$ & mean & $< 5^\circ$ & moved & (s) &
+    (thousands) & (s) \\
+  \midrule
+  every point     & 21.4 & 14.5 & 0.014\,\% & 0.954 & 0   & 158\,694 & 1.12 & 60  & 2.83 \\
+  ring 0          & 3.6  & 0.2  & 0.85\,\%  & 0.929 & 35  & 1\,132   & 0.15 & 408 & 1.71 \\
+  ring 1          & 17.9 & 12.3 & 0.23\,\%  & 0.938 & 0   & 3\,242   & 0.16 & 220 & 1.66 \\
+  ring 2          & 21.3 & 12.8 & 0.11\,\%  & 0.941 & 0   & 5\,769   & 0.17 & 153 & 1.68 \\
+  ring 1, all /10 & 23.4 & 14.2 & 0.031\,\% & 0.952 & 0   & 17\,467  & 0.24 & 115 & 1.71 \\
+  ring 2, all /10 & 23.8 & 14.5 & 0.020\,\% & 0.952 & 0   & 18\,779  & 0.24 & 80  & 1.70 \\
+  all /5          & 17.4 & 0.0  & 0.054\,\% & 0.953 & 122 & 159\,340 & 0.20 & 98  & 1.71 \\
+  all /10         & 12.5 & 0.0  & 0.082\,\% & 0.952 & 177 & 159\,634 & 0.10 & 135 & 1.66 \\
+  none            & 0.0  & 0.0  & 8.2\,\%   & 0.873 & 200 & 0        & 0    & 409 & 2.36 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The worst is the smallest angle over the 200 steps; ``points moved'' the
+mean over the steps that smooth; ``moves'' the time of smoothing and
+projection a step, over all steps; ``operations'' the splits, collapses
+and flips of the 200 steps; ``a step'' the whole step (advection,
+operations, moves, and the quality measured, the same for all).
+
+\begin{itemize}[nosep]
+  \item \emph{Smoothing repairs the step's own operations.} A step's
+    splits, collapses and flips leave nearly flat triangles (the first
+    step without smoothing: smallest angle $1.2^\circ$); that step's
+    smoothing removes them. Smoothing now and then leaves them in
+    between: an angle below $5^\circ$ in 122 of the 200 steps every
+    fifth step, 177 every tenth (below $1^\circ$ in 36 and 136), though
+    the mean $2r/R$ at step 200 looks like the full one's. A flat
+    triangle breaks the normals, the projection and the volume's
+    gradient: not an option.
+  \item \emph{Near the changes alone, the tail widens and the mesh
+    churns.} With a ring or two the angles stay away from 0 (worst
+    $12.3^\circ$, $12.8^\circ$; with none, $0.2^\circ$), but 8 to 16
+    times more triangles have an angle below $30^\circ$ and the lengths
+    spread (sd 0.13 against 0.12). The points left unrelaxed make
+    candidates for the next steps: 2.5 to 3.7 times the operations (153
+    and 220 thousand against 60). The moves cost a seventh, but the
+    step falls only to 1.68\,s, the time of every other variant.
+  \item \emph{Both keep the quality, at 60\,\% of the time.} Two rings
+    every step and every point every tenth step: smallest angle
+    $23.8^\circ$ (full: $21.4^\circ$), 0.020\,\% below $30^\circ$
+    (0.014), $2r/R$ 0.952 (0.954), never below $14.5^\circ$; 8.5 times
+    fewer points moved, 1.3 times the operations, a step 1.70\,s
+    against 2.83. One ring with the same full pass is close (0.031\,\%
+    below $30^\circ$, 115 thousand operations).
+  \item \emph{The rounds.} The moves near the changes are sparse but
+    clustered (the rings are the clusters): 10.6 to 12.7 rounds a pass
+    against 18, not the few of the sparse edge operations, the
+    ``against it'' of section~\ref{cb:sec:nrounds}.
+  \item \emph{The volume.} Fewer moves change it less: $-4.5 \cdot
+    10^{-5}$ with every point, $-1.9 \cdot 10^{-5}$ with both, $-0.2$
+    to $-0.6 \cdot 10^{-5}$ with the rings alone.
+  \item \emph{Not measured}: other flows and sizes, many processes (where
+    each round is an exchange, and the operations' rounds cost more than
+    the moves'), and a library way to pass the changed points (here
+    found by comparison; the operations could mark them).
+\end{itemize}

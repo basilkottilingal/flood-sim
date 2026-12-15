@@ -1,0 +1,903 @@
+% remesh.tex, 07-batches (read by remesh.tex)
+
+\chapter{Batches without races: colourings and independent sets}
+\label{sec:batch}
+
+Many collapses at once, on threads, on a GPU or on many processes, must
+not touch each other: two collapses that write the same cycle at the same
+time corrupt it. This chapter asks which collapses may share a batch,
+shows that the answer is an edge colouring of the mesh's graph (a
+distance-3 one), why a colouring made once goes stale and rounds are
+needed instead, and how a minimum over a ball has to be taken so that it
+is exact. Section~\ref{sec:across} carries the batches across the cut
+between processes; chapter~\ref{cb:sec:lit} surveys the literature.
+
+% ======================================================================
+\section{What a collapse reads and writes}
+\label{cb:sec:rw}
+
+The mesh is stored as chapter~\ref{sec:setting} describes: twin cycles
+of halves at every level, each simplex below the top keeping one half on
+it, its \fn{use}. Write $G = (\mathcal{V},
+\mathcal{E})$ for the graph of points and edges, $d(u, v)$ for the
+distance in $G$ (the fewest edges between $u$ and $v$), $N[v]$ for the
+closed one-ring ($v$ and the points next to it) and $\St(v)$ for the star
+of $v$.
+
+The collapse of $e = \{a, b\}$ (\fn{hm\_collapse}) removes $\St(a) \cup
+\St(b)$, puts $a$ at the new point $x^*$, and adds the triangles from
+$x^*$ to the link. To decide it, it reads the two stars (the link
+condition, no triangle turned, no edge longer than $\tfrac43 L$, the
+volume's point \fn{hm\_collapse\_point}); to make it, it writes:
+\begin{itemize}
+  \item the triangles and edges of the stars (removed, added);
+  \item the cycle of every edge on the rim (a link edge $vw$ loses the
+    triangle $avw$ or $bvw$ and gains $x^*vw$);
+  \item the cycle of every point $v$ of the link: the edges at $v$ lose
+    $av$, $bv$ and gain $x^*v$; and $v$'s \fn{use} if it was one of them;
+  \item the position of $a$.
+\end{itemize}
+
+\begin{definition}[the region of a collapse]
+  \label{cb:def:V}
+  $V(e) = N[a] \cup N[b]$, the points of the closed region $C(e)$ (the
+  closure of $\St(a) \cup \St(b)$). The collapse reads and writes only
+  simplices of $C(e)$, and only simplices whose points are all in $V(e)$.
+\end{definition}
+
+On the regular triangulation (every point of valence 6) $|V(e)| = 10$.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \begin{scope}
+    \clip (-3.2,-1.9) rectangle (4.2,1.9);
+    \hexat{0}{0}{region}
+    \hexat{1}{0}{region}
+  \end{scope}
+  \lattice{-3.2}{4.2}{-1.9}{1.9}
+  \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+  \ringat{0}{0}{vpt}
+  \ringat{1}{0}{vpt}
+  \node[font=\small, below left] at \Pt{0}{0} {$a$};
+  \node[font=\small, below right] at \Pt{1}{0} {$b$};
+  \path \Pt{-1}{1} coordinate (v);
+  \node[shared] at (v) {};
+  \node[font=\small, above left] at (v) {$v$};
+  \draw[arr, c3] (-3.4,1.5) node[anchor=east, font=\scriptsize,
+    align=right] {the cycle of the\\ edges at $v$:\\ written} --
+    ($(v)+(-0.2,0.12)$);
+  \node[font=\small, align=left, anchor=west] at (4.5,0.4) {$e = ab$
+    (blue), $\St(a) \cup \St(b)$ shaded;\\ $V(e) = N[a] \cup N[b]$
+    circled: 10 points;\\ every circled point has its cycle (and
+    maybe\\ its \fn{use}) rewritten by the collapse};
+\end{tikzpicture}
+\caption{What the collapse of $e = ab$ touches. Not only the triangles
+  of the two stars: the cycle of the edges at each link point $v$ changes
+  too, as the edges $av$, $bv$ become $x^*v$.}
+\label{cb:fig:region}
+\end{figure}
+
+% ======================================================================
+\section{When two collapses race}
+\label{cb:sec:race}
+
+Two collapses \emph{race} when one writes what the other reads or
+writes. By definition~\ref{cb:def:V}, they race exactly when their regions
+share a point; sharing a triangle (strength (R),
+section~\ref{sec:conflicts}) or an edge (F) is a special case. Applied in place, with plain stores and no
+sort of the splices, a batch needs (P): no point in common.
+
+\begin{definition}[distance between edges, balls]
+  \label{cb:def:dist}
+  For edges $e = \{a, b\}$, $e' = \{a', b'\}$: $d(e, e') = \min \{ d(u,
+  u') : u \in e, u' \in e' \}$, and $B_r(e) = \{ u : d(u, a) \le r \text{
+  or } d(u, b) \le r \}$, the ball of radius $r$ about $e$.
+\end{definition}
+
+\begin{lemma}[the radius is two]
+  \label{cb:lem:two}
+  $V(e) \cap V(e') \ne \emptyset \iff d(e, e') \le 2 \iff$ an endpoint of
+  $e'$ is in $B_2(e)$.
+\end{lemma}
+\begin{proof}
+  A point $x$ of both regions is in $N[u]$ and $N[u']$ for some $u \in
+  e$, $u' \in e'$: $d(u, x) \le 1$ and $d(x, u') \le 1$, so $d(e, e') \le
+  2$. Conversely, take $u \in e$, $u' \in e'$ with $d(u, u') \le 2$ and a
+  shortest path between them: if its length is 0 or 1, $u$ or $u'$ is in
+  both regions; if 2, its middle point is. The last equivalence is the
+  definition of $B_2$.
+\end{proof}
+
+So an edge \emph{looks} two rings out for its competitors, but
+\emph{writes} only one ring out. Locking the whole $B_2(e)$ would be too
+much: two locked 2-balls are disjoint only if $d(e, e') \ge 5$, so the
+batches would be far smaller than they need to be.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.62]
+  % (a) d = 1
+  \begin{scope}
+    \begin{scope}
+      \clip (-3.4,-1.9) rectangle (3.4,1.9);
+      \hexat{0}{0}{region} \hexat{1}{0}{region}
+      \hexat{-2}{0}{region2} \hexat{-1}{0}{region2}
+      \fill[c3!45] \Pt{-1}{0} -- \Pt{0}{0} -- \Pt{-1}{1} -- cycle;
+      \fill[c3!45] \Pt{-1}{0} -- \Pt{0}{0} -- \Pt{0}{-1} -- cycle;
+    \end{scope}
+    \lattice{-3.4}{3.4}{-1.9}{1.9}
+    \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+    \draw[thick edge2] \Pt{-2}{0} -- \Pt{-1}{0};
+    \node[font=\small] at (0,-2.4) {(a) $d = 1$: race};
+  \end{scope}
+  % (b) d = 2
+  \begin{scope}[xshift=8cm]
+    \begin{scope}
+      \clip (-3.9,-1.9) rectangle (3.4,1.9);
+      \hexat{0}{0}{region} \hexat{1}{0}{region}
+      \hexat{-3}{0}{region2} \hexat{-2}{0}{region2}
+    \end{scope}
+    \lattice{-3.9}{3.4}{-1.9}{1.9}
+    \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+    \draw[thick edge2] \Pt{-3}{0} -- \Pt{-2}{0};
+    \node[shared] at \Pt{-1}{0} {};
+    \node[font=\small] at (-0.3,-2.4) {(b) $d = 2$: race at the
+      circled point};
+  \end{scope}
+  % (c) d = 3
+  \begin{scope}[xshift=16.6cm]
+    \begin{scope}
+      \clip (-4.4,-1.9) rectangle (3.4,1.9);
+      \hexat{0}{0}{region} \hexat{1}{0}{region}
+      \hexat{-4}{0}{region2} \hexat{-3}{0}{region2}
+    \end{scope}
+    \lattice{-4.4}{3.4}{-1.9}{1.9}
+    \draw[thick edge] \Pt{0}{0} -- \Pt{1}{0};
+    \draw[thick edge2] \Pt{-4}{0} -- \Pt{-3}{0};
+    \node[font=\small] at (-0.5,-2.4) {(c) $d = 3$: independent};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two collapses, blue and orange, their stars shaded. (a) The
+  stars share the two triangles on the edge between them (pink). (b) The
+  stars only touch, at one point: no triangle in common (independent
+  under (R)), but both regions $V$ hold the circled point, whose cycle
+  both rewrite: a race. (c)
+  One more ring between them: no point in common, so they may run
+  together.}
+\label{cb:fig:distances}
+\end{figure}
+
+\begin{definition}[the conflict graph]
+  \label{cb:def:H}
+  $H$ has the candidate edges (those whose collapse is wanted and
+  allowed) for nodes, two joined when $d(e, e') \le 2$. A \emph{batch} is
+  a set of candidates made at the same time.
+\end{definition}
+
+\begin{proposition}[race-free batches]
+  \label{cb:prop:batch}
+  A batch is free of races if and only if it is an independent set of
+  $H$. Its collapses then commute: the mesh after the batch does not
+  depend on their order, nor on whether they ran one after another or
+  together.
+\end{proposition}
+\begin{proof}
+  By lemma~\ref{cb:lem:two}, independent in $H$ means pairwise disjoint
+  regions $V$; each collapse reads and writes only simplices with all
+  their points in its own $V$ (definition~\ref{cb:def:V}), so no location is
+  touched by two of them, and each sees the mesh as if it ran alone.
+  Conversely, two members at $d \le 2$ share a point whose cycle both
+  write.
+\end{proof}
+
+% ======================================================================
+\section{It is an edge colouring}
+\label{cb:sec:edgecol}
+
+A partition of the candidates into batches is a colouring of $H$, and the
+nodes of $H$ are edges of the mesh: we colour \emph{edges} of $G$, two
+edges getting different colours when they are close. How close is what
+names the colouring. In the line graph $L(G)$ (a node per edge of $G$, two
+joined when they share a point) the distance is one more than ours:
+$d_{L}(e, e') = d(e, e') + 1$ for $e \ne e'$. So:
+
+\begin{center}
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  colouring of the edges of $G$ & same colour only if & a vertex colouring
+    of \\
+  \midrule
+  proper (Vizing) & no common point, $d_L \ge 2$ & $L(G)$ \\
+  strong (an induced matching a colour) & $d_L \ge 3$ & $L(G)^2$ \\
+  \textbf{ours (collapses in place)} & $d \ge 3$, $d_L \ge 4$ & $L(G)^3$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+It is a \emph{distance edge colouring}, of the family Kaiser and Kang
+\cite{kaiserkang} study as the distance-$t$ chromatic index (how $t$ is
+counted differs by one between authors; the condition here is $d_L \ge
+4$, $d \ge 3$), restricted to the candidates: a vertex colouring of the
+subgraph of $L(G)^3$ they induce. It is one step stronger than a strong edge colouring
+\cite{fouquet, erdos, molloyreed}: there, two edges of one colour may
+have their ends two apart; here they may not, because the point between
+them is in both one-rings.
+
+\textbf{How many colours.} On the regular triangulation, with every edge a
+candidate (computed exactly on a patch of the lattice):
+\begin{itemize}
+  \item $|B_2(e)| = 24$ points, and 88 other edges within $d \le 2$: the
+    degree of $H$, so a greedy colouring needs at most 89 colours;
+  \item every two edges touching $N[v]$ are within $d \le 2$ (their ends
+    in $N[v]$ are two apart at most): a clique of 30 edges
+    (figure~\ref{cb:fig:clique}), so at least 30 colours;
+  \item a greedy colouring of a patch used 38.
+\end{itemize}
+On a curve (valence 2) an edge conflicts with the three next on each
+side, and four colours repeated along it are enough. Only candidates are
+coloured, though: with a fraction $f$ of the edges short, the degree of
+$H$ is about $88 f$, some 4 to 9 for $f$ = 5 to 10 \%.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \lattice{-3.2}{3.2}{-2.6}{2.6}
+  \foreach \di/\dj in {0/0, 1/0, 0/1, -1/1, -1/0, 0/-1, 1/-1}
+    \foreach \ei/\ej in {1/0, 0/1, -1/1, -1/0, 0/-1, 1/-1}
+      \draw[line width=1.5pt, c2] \Pt{\di}{\dj} -- \Pt{\di+\ei}{\dj+\ej};
+  \ringat{0}{0}{vpt}
+  \node[font=\small, below left] at \Pt{0}{0} {$v$};
+  \node[font=\small, align=left, anchor=west] at (3.5,0.3) {the 30 edges
+    touching $N[v]$ (green):\\ any two have ends in $N[v]$, at most
+    two apart,\\ so they conflict pairwise: a clique of $H$};
+\end{tikzpicture}
+\caption{A clique of 30 in the conflict graph of the regular
+  triangulation: no batch holds two of these edges, so a colouring of all
+  the edges needs 30 colours at least.}
+\label{cb:fig:clique}
+\end{figure}
+
+% ======================================================================
+\section{The minimum over a ball, taken exactly}
+\label{cb:sec:min}
+
+The idea we started from: give every point a rank and let $e$ join the
+batch when the smallest rank in $B_2(e)$ is that of one of its ends. The
+radius is right (lemma~\ref{cb:lem:two}), but a minimum over \emph{points}
+does not separate edges.
+
+\begin{proposition}[points are not enough]
+  \label{cb:prop:counter}
+  The rule ``$e$ joins if an end of $e$ has the smallest rank in
+  $B_2(e)$'' can put two racing collapses in one batch.
+\end{proposition}
+\begin{proof}
+  The path $b' - a' - x - a - b$ of figure~\ref{cb:fig:counter}, with $e =
+  ab$ and $e' = a'b'$: $d(a, a') = 2$, so they race at $x$. $b'$ is three
+  from $a$, outside $B_2(e)$; $b$ is outside $B_2(e')$. With rank$(b') =
+  0$, rank$(a) = 1$ and the other ranks larger, $a$ has the smallest rank
+  in $B_2(e)$ and $b'$ the smallest in $B_2(e')$: both join.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.6cm]
+  \foreach \x/\n/\r in {0/b'/0, 1/a'/5, 2/x/4, 3/a/1, 4/b/3}
+    \node[pt, label={[font=\small]below:$\n$}, label={[font=\scriptsize,
+      c4]above:$\r$}] (p\x) at (\x,0) {};
+  \draw[edge] (p0) -- (p1) -- (p2) -- (p3) -- (p4);
+  \draw[thick edge] (p3) -- (p4);
+  \draw[thick edge2] (p0) -- (p1);
+  \node[shared] at (p2) {};
+  \draw[decorate, decoration={brace, amplitude=5pt, mirror}, c0]
+    (1,-0.55) -- node[below=4pt, font=\scriptsize] {$B_2(e)$: $a'$, $x$,
+    $a$, $b$} (4,-0.55);
+  \draw[decorate, decoration={brace, amplitude=5pt}, c1]
+    (0,0.55) -- node[above=4pt, font=\scriptsize] {$B_2(e')$: $b'$, $a'$,
+    $x$, $a$} (3,0.55);
+\end{tikzpicture}
+\caption{The counterexample: ranks in orange. The least rank of
+  $B_2(e)$ is $a$'s (1), that of $B_2(e')$ is $b'$'s (0): each edge sees
+  itself as the local minimum, and both rewrite the cycle at $x$.}
+\label{cb:fig:counter}
+\end{figure}
+
+Two exact forms:
+
+\begin{proposition}[the minimum over candidates]
+  \label{cb:prop:luby}
+  Give every candidate a priority $\pi(e)$, a strict order (ties broken
+  by the positions: strict while no two points coincide,
+  proposition~\ref{pr:prop:strict}). If $e$ joins exactly when $\pi(e) <
+  \pi(e')$ for every candidate $e'$ with an end in $B_2(e)$, the batch is
+  race-free, and the candidate of least $\pi$ always joins.
+\end{proposition}
+\begin{proof}
+  The relation ``an end of $e'$ in $B_2(e)$'' is $d(e, e') \le 2$,
+  symmetric. Two members at $d \le 2$ would each have the smaller $\pi$.
+  The least has nothing below it.
+\end{proof}
+
+This is Luby's rule \cite{luby} on $H$: a batch is a set of local minima,
+an independent set of $H$, not a maximal one, but the global minimum is
+always in it, so the rounds end.
+
+Proposition~\ref{cb:prop:luby-general} (section~\ref{lit:sec:luby})
+states the rule on any graph and proves its $O (\log n)$ rounds.
+Three things in our rounds differ from the rule as
+stated:
+\begin{itemize}[nosep]
+  \item \emph{A hash, not a draw.} The priority is a hash of the edge's
+    positions, the same on every process and in every run, so the
+    expectation of (c) holds only as far as the hash behaves as random.
+    No round draws again: an edge that loses keeps its key, and wins
+    once its smaller neighbours are gone: the rounds of Jones and
+    Plassmann, not of Luby (section~\ref{cb:sec:nrounds}).
+  \item \emph{One independent set a round, then a new graph.} A batch is
+    made, and $H$ is no longer the same graph: the collapses change the
+    points, the edges and so the candidates. We do not remove the
+    losers' edges and go on, as (b) does. Each round still makes the
+    least candidate's collapse, by (a).
+  \item \emph{The length first.} The key is the length class, then the
+    hash. Inside a class the order is as random as the hash. Across
+    classes it is not, and a chain of candidates with falling lengths
+    can need a round for each. The measured rounds stay in the tens
+    (section~\ref{pr:sec:strong}).
+\end{itemize}
+
+\begin{proposition}[the minimum over points, at radius four]
+  \label{cb:prop:radius4}
+  With ranks on points, let $m$ be \emph{selected} when its rank is the
+  least of $B_4(m) = \{u : d(u, m) \le 4\}$ among the points that end a
+  candidate, and let each selected point collapse one candidate at it.
+  The batch is race-free.
+\end{proposition}
+\begin{proof}
+  Two selected points are more than 4 apart (each would be below the
+  other). Their edges $e \ni m$, $e' \ni m'$ have $d(e, e') \ge d(m, m')
+  - 2 \ge 3$.
+\end{proof}
+
+The second is a distance-4 independent set of points: it leaves out more
+than the first, so its batches are smaller. The first is the one to use;
+the second shows how far a minimum over points has to look.
+
+% ======================================================================
+\section{Why a colouring made once goes stale}
+\label{cb:sec:stale}
+
+A colouring of $H$ made before any collapse cannot be run colour after
+colour: collapses change the distances.
+
+\begin{lemma}[contraction]
+  \label{cb:lem:contract}
+  Collapsing an edge shortens no distance by more than one along a path
+  through it, but it does shorten some: two edges at $d = 3$ may be at $d
+  = 2$ after another collapse between them.
+\end{lemma}
+\begin{proof}
+  A collapse contracts $e$: a shortest path through both its ends loses
+  that edge. The path $a - x - y - a'$ of figure~\ref{cb:fig:stale} becomes
+  $a - z - a'$ when $xy$ is collapsed to $z$.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.3cm]
+  \begin{scope}
+    \foreach \x/\n in {0/b, 1/a, 2/x, 3/y, 4/a', 5/b'}
+      \node[pt, label={[font=\small]below:$\n$}] (p\x) at (\x,0) {};
+    \draw[edge] (p0) -- (p1) -- (p2) -- (p3) -- (p4) -- (p5);
+    \draw[thick edge] (p0) -- (p1);
+    \draw[thick edge2] (p4) -- (p5);
+    \draw[line width=1.8pt, c2] (p2) -- (p3);
+    \node[font=\scriptsize, align=center] at (2.5,0.65) {colour 1
+      (green), then colour 2 (blue, orange):\\ $d(ab, a'b') = 3$, one
+      batch};
+  \end{scope}
+  \draw[arr] (5.4,0) -- (6.1,0);
+  \begin{scope}[xshift=8.6cm]
+    \foreach \k/\x/\n in {0/0/b, 1/1/a, 2/2.5/z, 3/4/a', 4/5/b'}
+      \node[pt, label={[font=\small]below:$\n$}] (q\k) at (\x,0) {};
+    \draw[edge] (q0) -- (q1) -- (q2) -- (q3) -- (q4);
+    \draw[thick edge] (q0) -- (q1);
+    \draw[thick edge2] (q3) -- (q4);
+    \node[shared] at (q2) {};
+    \node[font=\scriptsize, align=center] at (2.5,0.65) {after $xy \to
+      z$: $d = 2$,\\ they race at $z$};
+  \end{scope}
+\end{tikzpicture}
+\caption{A colouring goes stale. Blue and orange had one colour, three
+  apart; the green collapse of the colour before brings them to two
+  apart, and they would race.}
+\label{cb:fig:stale}
+\end{figure}
+
+So either the batches are found on the mesh as it is, one at a time
+(rounds, the next section), or a colouring is made once and each colour
+checked before it runs, its members that now conflict moved to a later
+batch: the speculative colourings of Gebremedhin and Manne
+\cite{gebremedhinmanne} and Rokos et al.\ \cite{rokoscol} do that check.
+Both come to the same: a round \emph{is} one colour, found on the current
+graph. A colouring made once is fine for operations that do not move the
+graph's distances, as smoothing (the points move, the graph does not).
+
+% ======================================================================
+\section{Independent sets and colourings, for remeshing}
+\label{cb:sec:miscolmesh}
+
+Section~\ref{cb:sec:miscol} compares the two on any graph
+(proposition~\ref{cb:prop:miscol}).
+
+For remeshing. If $H$ stayed fixed, any schedule of batches would be a
+colouring of $H$: a pass needs $\chi (H) \ge \omega (H)$ batches,
+30 at least on the regular triangulation with every edge a candidate
+(figure~\ref{cb:fig:clique}). But a collapse changes $H$, so a colouring
+of the start is not a schedule (section~\ref{cb:sec:stale}): we make
+one independent set a round on the current graph, and
+keep colourings for the moves. \fn{part\_moves} already makes one on the
+fly (the round a point moves in is its colour, section
+\ref{cb:sec:nrounds}); made once, (b) would give later passes a sweep of
+a fixed number of steps.
+
+% ======================================================================
+\section{How many rounds}
+\label{cb:sec:nrounds}
+
+Every call with rounds (splits, collapses, flips, and the moves of
+smoothing and projection) has one rule: a candidate wins a round when its
+key is the least of the candidates it conflicts with. The losers keep
+their keys and are tried again in the next round, on the mesh as it then
+is. A winner's neighbours are not removed: this is not Luby's MIS
+(proposition~\ref{cb:prop:luby-general}), where they leave the graph. It
+is the greedy rule in key order, made in parallel: the order of
+Jones and Plassmann's colouring \cite{jones}, with the round as the
+colour.
+
+Proposition~\ref{cb:prop:rounds} (section~\ref{lit:sec:jp}) counts
+the rounds of this rule on a fixed graph: the most nodes on a path of
+rising keys, $O (\log n / \log \log n)$ with high probability for
+random keys and a bounded degree. Where our calls stand:
+\begin{itemize}[nosep]
+  \item \emph{Smoothing and projection} (\fn{part\_moves}, section
+    \ref{pr:sec:moves}): the proposition holds as stated. The point
+    graph does not change during a pass (points move, edges stay), and
+    every candidate point moves once. Neighbours may not move together
+    because a move's volume correction reads the current neighbours. The
+    key is a hash of the position, so (b) holds as far as the hash
+    behaves as random. The valence bounds $\Delta$, about 6 to 10.
+  \item \emph{Splits, collapses and flips}: not proved. The graph changes
+    every round (a split makes edges, some still long; a collapse moves
+    a point and makes short edges; a flip changes valences), new
+    candidates come and old ones stop being candidates. Splits and
+    collapses also put the length class first: (c) bounds a fixed graph,
+    with $K$ the classes in use (half an octave each, so a few).
+\end{itemize}
+
+\textbf{Measured} (one process, a copy of the library that counts the
+rounds; \fn{bench\_part\_remesh.c}'s refinement to $L' = 0.6\,L$ at
+growing \fn{TRI}, depth 1 for the two smallest and 2 for the others; the
+rounds are the same on any number of processes; the counts include the
+last, empty round):
+
+\begin{center}
+\begin{tabular}{@{}r r r r r r r r@{}}
+  \toprule
+  triangles & split cand. & split & split (setup) & collapse & flip &
+    smooth & project \\
+  \midrule
+  39368   & 12355   & 7  & 12 & 24 & 18 & 16 & 17 \\
+  75370   & 24805   & 9  & 13 & 29 & -- & 17 & 17 \\
+  157250  & 49884   & 8  & 14 & 26 & 18 & 17 & 17 \\
+  305056  & 97116   & 8  & 15 & 36 & -- & 19 & 17 \\
+  607276  & 200409  & 9  & 14 & 35 & 15 & 18 & 18 \\
+  1224312 & 382249  & 8  & 15 & 43 & -- & 20 & 19 \\
+  2444934 & 808848  & 10 & 15 & 35 & 17 & 19 & 19 \\
+  4890764 & 1576061 & 10 & 17 & 38 & -- & 21 & 19 \\
+  \midrule
+  \multicolumn{2}{@{}l}{rounds over $\log_2 n$} & 0.46 & 0.78 & 1.6--1.7 &
+    0.8--1.2 & 1.0 & 1.1--0.9 \\
+  \multicolumn{2}{@{}l}{added a doubling of $n$} & 0.3 & 0.6 & 2.1 & ---
+    & 0.6 & 0.4 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The triangles are those after the collapses; ``split (setup)'' is the
+setup's split of the even mesh to $L$. The flips were run with
+\fn{hm\_flip\_valence (M, 25)}, not the bench's one sweep, whose cap of
+four rounds every size reaches.
+\begin{itemize}[nosep]
+  \item Over 124 times the triangles, the rounds of every call grow by a
+    few: a constant fraction of $\log_2 n$, as for a logarithm. The range
+    cannot tell $\log n$ from $\log n / \log \log n$; the flips do not
+    grow at all here.
+  \item The collapses take the most rounds and vary most: a collapse's
+    region is large (two stars), so the conflict graph has a high degree
+    and the first rounds take about 11\,\% of the candidates each
+    (2.81, 2.50, 2.24, \ldots\ million at 4.9 million triangles); the
+    last few rounds are a tail of one to three candidates, edges that
+    earlier collapses made short.
+  \item A smoothing round takes about 15\,\% of the points at first, a
+    flip round 25 to 35\,\% of the candidates.
+\end{itemize}
+
+\textbf{Many pieces.} A mesh of several disconnected manifolds (drops,
+bubbles) takes no fewer rounds than one connected mesh of as many
+candidates, unless its pieces are very small. Pieces never conflict, so
+they share the rounds: the rounds are the most of any piece's, $\max_i
+r_i$, not their sum. But every rising path lies in one piece, and the
+count of paths in (b) sums over the pieces to the same $n \Delta^{k -
+1}$: with $c$ pieces of $n / c$ candidates,
+\[
+  P \bigl( \max_i r_i \ge k \bigr) \le \sum_i \frac{(n / c) \,
+  \Delta^{k - 1}}{k!} = \frac{n \, \Delta^{k - 1}}{k!},
+\]
+the bound of one mesh of $n$. The longest rising path is a local
+extreme, and more pieces are more chances for it. Fewer rounds come
+only (i) from pieces smaller than the bound, as a piece of $m$
+candidates ends within $m$ rounds (drops of a few dozen triangles), or
+(ii) from one piece holding most of the mesh, whose rounds are then
+those of its own size, a logarithm less (the table: 124 times fewer
+triangles, 2 to 5 rounds fewer, 14 for collapses). Not measured. On many
+processes a process holding only small pieces is done early and waits
+out the global rounds (they end when the sum of candidates is zero): a
+cost of balance, not of rounds.
+
+\textbf{Sparse candidates.} A surface remeshed every step of a flow has
+few candidates: a step moves the points by a fraction of a cell, and
+only the edges stretched or squeezed past the band qualify, a fraction
+$f$ of them, well under one percent. This is an argument, not a
+proposition: how dense the conflict graph is among the candidates
+depends on the flow and cannot be known in advance.
+\begin{itemize}[nosep]
+  \item Proposition~\ref{cb:prop:rounds} counts paths of candidates
+    only, so its $\Delta$ is a candidate's degree among the candidates.
+    Were the candidates spread at random, it would be about $\Delta_c =
+    f D$, $D$ the degree of the whole conflict graph (88 for collapses on
+    the regular triangulation, section~\ref{cb:sec:edgecol}): below one
+    for $f$ under about one percent. The candidates' conflict graph then
+    falls apart into small clusters.
+  \item A given candidate then waits $k$ rounds or more with probability
+    at most $\Delta_c^{k - 1} / k!$: almost every candidate is done in
+    one or two rounds.
+  \item The call ends with its last candidate, though: the least $k$ with
+    $n_c \, \Delta_c^{k - 1} / k! < 1$, $n_c$ the candidates, about $\log
+    n_c / \log (k / (e \Delta_c))$. It still grows with $n_c$, but
+    slowly, and the more slowly the sparser. A handful of rounds in
+    practice, not $O (1)$ in theory.
+  \item Against it: candidates are not random. A flow stretches or
+    squeezes a whole region, so they come in clusters, inside which the
+    degree is that of the whole graph and the rounds those of the
+    cluster's size. Splits and collapses also make candidates for later
+    rounds (an edge to the opposite corner still long, an edge made
+    short).
+\end{itemize}
+
+Measured: the steady case of \fn{bench\_part\_remesh.c} (\fn{STEADY=10}:
+remeshed to $L' = 0.6\,L$, then ten steps of an advection and one
+remeshing iteration, the wide band \fn{LMIN\_F=0.6667}, flips with 25
+sweeps so that their cap is not reached), one process, the copy that
+counts the rounds; the median of the ten steps and the range, the last,
+empty round included; every run passes \fn{hm\_check}:
+
+\begin{center}
+\begin{tabular}{@{}r c c c c c c@{}}
+  \toprule
+  triangles & candidates, \% of the edges & split & collapse & flip &
+    smooth & project \\
+  & split / collapse / flip & & & & & \\
+  \midrule
+  41038   & 0.10 / 0.20 / 0.17 & 2 (2--3) & 4 (2--7) & 4 (2--6) & 16
+    (15--18) & 17 (15--18) \\
+  164936  & 0.08 / 0.18 / 0.16 & 2 (2--3) & 5.5 (3--7) & 4.5 (3--8) & 17.5
+    (17--19) & 17.5 (17--19) \\
+  670940  & 0.07 / 0.16 / 0.13 & 3 (2--3) & 5 (3--10) & 6 (4--10) & 18.5
+    (17--20) & 19 (17--20) \\
+  2685486 & 0.07 / 0.16 / 0.13 & 3 (2--4) & 5.5 (4--10) & 6 (5--10) & 19
+    (18--21) & 20 (19--21) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}[nosep]
+  \item With 0.07 to 0.2\,\% of the edges as candidates, splits take one
+    or two rounds of work, collapses and flips three to five; the most
+    (ten) come in the first steps after the preparation. Against the
+    refinement (24 to 43 rounds of collapses) that is close to $O (1)$:
+    over 65 times the triangles, one or two rounds more.
+  \item Smoothing and projection are not sparse: every point moves in
+    every pass (the candidates are the points, a third of the edges' count), so
+    their rounds are those of the refinement, 16 to 21, and they now set
+    the rounds of a step. Smoothing only the points near the step's
+    changes makes them sparse, but clustered: 11 to 13 rounds
+    (figure~\ref{fig:smoothnear}). A colouring of the points kept from
+    step to step makes every pass 7 or 8 rounds at any size
+    (section~\ref{cb:sec:movecol}).
+\end{itemize}
+
+% ======================================================================
+\section{The moves in a constant number of rounds}
+\label{cb:sec:movecol}
+
+Smoothing and projection move points, and a pass needs rounds only
+because a move reads its neighbours. What the round rule needs is an
+independent set of the point graph; what makes the number of rounds
+constant is a colouring of it, kept from step to step.
+
+\textbf{What a move reads.} Smoothing (\fn{smooth\_adjust}) takes the
+volume's gradient at $v$, a sum over $v$'s triangles, and tests whether
+any of them turns: it reads the positions of $v$'s neighbours.
+Projection has no adjustment, but \fn{hm\_vertex\_move} tests (A1),
+that every edge at $v$ still fits its cells, from the neighbours'
+positions. Both read the one-ring of $v$ and write $v$ alone.
+
+\begin{lemma}[the moves' conflicts]
+  \label{cb:lem:moveconf}
+  Let $G$ be the point graph (the mesh's points and edges). Moves of a
+  set $I$ of points with no edge between them, made at once, give the
+  mesh, the volume and the tests' answers that they give one after the
+  other, in any order. Two neighbours do not, in general.
+\end{lemma}
+\begin{proof}
+  A triangle's three points are pairwise joined, so no triangle holds two
+  points of $I$: their stars are disjoint. A move of $v$ reads the
+  positions of $v$'s one-ring, which holds no other point of $I$, so
+  every test and gradient is the same whichever of the others moved
+  before. The volume $\sum_t \det (a, b, c) / 6$ changes in the triangles
+  of the moved points only, each triangle in at most one of them, so the
+  changes add. Two neighbours share two triangles: the second move's
+  gradient and turn test depend on the first.
+\end{proof}
+
+So the conflict graph of the moves is $G$ itself, on the candidate
+points: a round is an independent set of $G$ (distance one), and a pass
+is a partition of the candidates into such sets, a colouring of $G$.
+Today's rounds (\fn{part\_moves}) find that colouring anew in every pass,
+by keys: the round of a point is its colour, and their number is the
+longest rising path of keys (proposition~\ref{cb:prop:rounds}), 16 to 22
+a pass, growing slowly with the mesh (table below).
+
+\begin{proposition}[a pass in as many rounds as colours]
+  \label{cb:prop:movecol}
+  \leavevmode
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item Given a proper colouring of $G$ with $k$ colours, a pass that
+      moves the candidates of colour 1, then of colour 2, and so on,
+      takes $k$ rounds, for any number of points. Only the colours that
+      candidates hold cost a round.
+    \item The colouring that gives each point the least colour no
+      neighbour has, in any order, has at most $\Delta + 1$ colours,
+      $\Delta$ the largest valence.
+    \item If the surface is closed of genus 0 (a sphere, or several
+      disjoint ones), $G$ is planar, every subgraph of it has a point of
+      valence at most 5, and the colouring in smallest-last order
+      \cite{matulabeck} has at most 6 colours, whatever the valences.
+    \item The colouring holds for every pass of a step: smoothing and
+      projection move points but make and remove no edge.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) By lemma~\ref{cb:lem:moveconf}, one colour is one round. (b) A
+  point has at most $\Delta$ coloured neighbours, so one of the colours
+  $0, \dots, \Delta$ is free. (c) A triangulation of the sphere with
+  $n$ points has $3n - 6$ edges (Euler), so its mean valence is below 6
+  and some point has valence 5 or less; a subgraph of a planar graph is
+  planar, so the same holds in it. Removing a point of least valence
+  again and again, and colouring in the reverse order, each point meets
+  at most 5 coloured neighbours. (d) The colouring is of $G$, which the
+  moves do not change.
+\end{proof}
+
+\textbf{Keeping the colouring.} The step's splits, collapses and flips
+change $G$, but only a little and only where they act. The colours ride
+along with the points (a point field, which the partitioned calls move
+with the points), and after the operations the colouring is repaired:
+\begin{enumerate}[nosep]
+  \item each point compares its colour with its neighbours' (one
+    exchange of colours on the ghosts); on an edge whose two ends hold
+    one colour, the end with the larger key drops it; a new point has
+    none;
+  \item the points without a colour take, in rounds of Jones and
+    Plassmann \cite{jones}, the least colour no neighbour has: a point
+    takes it when its key is below that of every uncoloured neighbour.
+\end{enumerate}
+After step 1 no edge has one colour at both ends among the coloured
+points, and step 2 colours each remaining point against all its
+neighbours, so the colouring is proper again, with at most $\Delta + 1$
+colours by (b). The points dropped are few and scattered, so step 2 is
+the sparse case of section~\ref{cb:sec:nrounds}: a few rounds. The keys
+are hashes of positions and the rule picks by them alone, so the
+colouring is the same on any number of processes.
+
+A step's moves then take one exchange, the repair's few rounds, and
+$k$ rounds a pass, $k \le \Delta + 1$: a number that does not depend on
+the size of the mesh.
+
+\textbf{Measured} (the steady case of \fn{bench\_part\_remesh.c}, the
+wide band, flips with 25 sweeps, one process; a copy of the benchmark
+that colours the point graph after each step's operations, repairs it as
+above, checks it on every edge, and makes a fresh colouring every
+twentieth step for comparison; 40 steps, and 200 at 0.33 million
+triangles; the counts are rounds with work, not the last, empty one):
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r c c c c c c@{}}
+  \toprule
+  & & & \multicolumn{3}{c}{a fresh colouring} &
+    \multicolumn{2}{c}{repaired, a step} & today \\
+  \cmidrule(lr){4-6} \cmidrule(lr){7-8} \cmidrule(l){9-9}
+  triangles & points & $\Delta$ & JP rounds & JP colours & smallest-last
+    & recoloured & rounds & a pass \\
+  \midrule
+  40\,816     & 20\,410     & 7--8 & 14--16 & 7 & 5   & 24  & 2 (3) & 17 (18) \\
+  164\,516    & 82\,260     & 8    & 16--17 & 7 & 5   & 47  & 2 (4) & 17.5 (19) \\
+  316\,962    & 158\,483    & 8    & 17--19 & 7 & 5--6 & 48  & 2 (3) & 18 (21) \\
+  668\,628    & 334\,316    & 8    & 17--19 & 7 & 5   & 194 & 2 (4) & 18.5 (20.5) \\
+  2\,677\,072 & 1\,338\,538 & 8--9 & 17--20 & 7 & 5   & 768 & 2 (4) & 19.5 (22) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+$\Delta$ is the largest valence; ``recoloured'' the points dropped by the
+repair, the median of the steps (the first step, just after the
+preparation, drops more: 550 to 29\,406); ``rounds'' the repair's, the
+median and (the most); ``today'' the rounds of a pass of \fn{part\_moves}
+by keys, the median of smoothing and projection and (the most). The
+repaired colouring had 7 or 8 colours at every step, was proper at
+every step (every edge checked) and did not drift over 200 steps.
+
+\begin{itemize}[nosep]
+  \item \emph{The rounds are constant.} With the colouring kept, a pass
+    of smoothing or of projection takes as many rounds as colours: 7 or
+    8 at every size, from 41 thousand to 2.7 million triangles, against
+    17 to 19.5 by keys, which keep growing with the mesh. A step's moves
+    (a smoothing and a projection) take about $2 + 2 \times 8 = 18$
+    rounds against 34 to 39, and the 18 do not grow.
+  \item \emph{The repair is sparse.} About one point in 850 to 3300 is
+    recoloured a step (24 to 768 at these sizes), in 2 rounds, never more
+    than 4: the sparse candidates of section~\ref{cb:sec:nrounds}, with
+    no clusters to make them long.
+  \item \emph{Fewer colours are possible.} Smallest-last finds 5 colours
+    (6 once), as (c) allows, against 7 for Jones and Plassmann; it is a
+    sequential order, though, and the repair's least free colour drifts
+    toward $\Delta + 1$ anyway. Seven or eight is what the parallel
+    rules give.
+  \item \emph{A fresh colouring costs as much as a pass by keys} (14 to
+    20 rounds, the same longest rising path): it is made once, at the
+    start, and the repair keeps it.
+  \item \emph{Not built.} The library's moves still find their rounds by
+    keys. Moving colour by colour changes the order of the moves, so the
+    mesh would differ from today's (but be the same on any number of
+    processes). The repair's exchange of colours could ride with the
+    ghosts' refresh after the operations.
+\end{itemize}
+
+\textbf{Does the order of the moves matter?} Moving colour by colour
+instead of by keys changes the order of the moves. What has been
+studied:
+\begin{itemize}[nosep]
+  \item \emph{The order changes how fast more than where.} Shontz and
+    Knupp \cite{shontzknupp} compare orders of the points (random, the
+    worst patch first, others) for local smoothing by optimisation,
+    which works like Gauss--Seidel, by the time to reach a given
+    quality: an order helped most when the mesh started far from its
+    best, and none was best throughout.
+  \item \emph{A sweep's result depends on its order.} That is why
+    Freitag, Jones and Plassmann \cite{freitagpar} smooth independent
+    sets at once, colour by colour: a parallel sweep is another order,
+    the same on any number of processors. The measurements they report
+    are of its scaling; we found none of its final quality against a
+    sequential sweep.
+  \item \emph{Jacobi against random orders.} Yang, Rushmeier and
+    Ivrissimtzis \cite{yangorder} compare Laplacian smoothing done
+    synchronously (Jacobi: the graph Laplacian applied to every point at
+    once) with two orders drawn at random.
+  \item \emph{The order for the cache.} Aupy, Park and Raghavan
+    \cite{aupy} order the points for locality (breadth first is best
+    there), and measure the time of a pass.
+  \item \emph{Smoothing can break a mesh.} A sweep moving each point to
+    its neighbours' centroid may not even leave a valid triangulation
+    (Amenta, Bern and Eppstein \cite{amentabern}), which our turn
+    test guards against.
+\end{itemize}
+Here the order matters little, by construction. The smoothing targets
+are computed from the positions at the start of the pass (Jacobi, after
+proposition~\ref{prop:smooth}), and the projection's are closest points
+on a fixed reference: neither depends on the order. The order enters
+in two places only:
+\begin{enumerate}[nosep]
+  \item the volume correction projects each move onto the plane of $v$'s
+    \emph{current} volume gradient, which a neighbour's earlier move
+    tilts a little: it changes the small component that is taken out,
+    not the tangential move;
+  \item a test may refuse a move (a turn, (A1), the box) depending on
+    whether a neighbour moved first, which should be rare (not
+    counted).
+\end{enumerate}
+Inside one colour, or one round, the order does not matter at all
+(lemma~\ref{cb:lem:moveconf}). So the colour order would give a mesh a
+little different from today's, the same on any number of processes, and
+of the same quality as far as the argument goes. Not measured: a copy
+of the library with the colour put before the hash in the point's key
+would compare the two orders in the steady case (quality, volume, and
+how far the meshes drift apart).
+
+% ======================================================================
+\section{Rounds by tags on points}
+\label{cb:sec:tags}
+
+Proposition~\ref{cb:prop:luby} without building $H$: the minimum over the
+competitors is taken through the points, as each competitor's region is
+a set of points (lemma~\ref{cb:lem:two}).
+
+\begin{algorithm}[H]
+  \caption{\textsc{CollapseRounds}, on threads or a GPU}
+  \label{cb:alg:tags}
+  \begin{algorithmic}[1]
+    \Repeat
+      \State $C \gets$ the candidates (short, allowed), each with
+        $\pi(e)$
+      \State $\mathrm{tag}[v] \gets \infty$ for $v \in \bigcup_{e \in C}
+        V(e)$
+      \ForAll{$e \in C$ \textbf{in parallel}} \Comment{pass 1}
+        \ForAll{$v \in V(e)$} \State $\mathrm{tag}[v] \gets \min(\mathrm
+          {tag}[v], \pi(e))$ \Comment{an atomic min} \EndFor
+      \EndFor
+      \State $W \gets \{ e \in C : \mathrm{tag}[v] = \pi(e) \text{ for
+        every } v \in V(e) \}$ \Comment{pass 2, in parallel}
+      \State collapse every $e \in W$, in parallel, in place
+    \Until{$C = \emptyset$, or a cap on the rounds}
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[tags]
+  \label{cb:prop:tags}
+  $W$ is the batch of proposition~\ref{cb:prop:luby}: race-free, holding
+  the least candidate; it does not depend on the order of the atomic
+  operations, nor on the number of threads.
+\end{proposition}
+\begin{proof}
+  If $e$ and $e'$ in $W$ shared a point $v$, $\mathrm{tag}[v] = \pi(e) =
+  \pi(e')$, so $e = e'$. If $d(e, e') \le 2$, they share a point
+  (lemma~\ref{cb:lem:two}) and the larger of the two sees the smaller's
+  priority there: it is not in $W$. The final tags are minima, whatever
+  the order of the updates.
+\end{proof}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.05cm]
+  \foreach \x in {0,...,10}
+    \node[pt] (p\x) at (\x,0) {};
+  \draw[edge] (p0) -- (p10);
+  \draw[thick edge] (p1) -- (p2);
+  \draw[line width=1.8pt, black!45] (p4) -- (p5);
+  \draw[thick edge2] (p7) -- (p8);
+  \node[font=\small, c0] at (1.5,0.5) {$\pi = 3$};
+  \node[font=\small, black!60] at (4.5,0.5) {$\pi = 7$};
+  \node[font=\small, c1] at (7.5,0.5) {$\pi = 5$};
+  \foreach \x/\t in {0/3, 1/3, 2/3, 3/3, 4/7, 5/7, 6/5, 7/5, 8/5, 9/5}
+    \node[font=\scriptsize, below=3pt] at (p\x) {\t};
+  \node[shared] at (p3) {}; \node[shared] at (p6) {};
+  \node[font=\scriptsize, anchor=west] at (10.3,-0.35) {tags};
+  \node[font=\small, align=center, text width=10cm] at (5,-1.35) {blue
+    wins (all its tags 3), orange wins (all 5); grey loses: at the circled
+    points it sees 3 and 5};
+\end{tikzpicture}
+\caption{Tags on a curve, where $V(e)$ is the edge's ends and their two
+  neighbours. Grey shares a point with each of the others, which do not
+  share any: one round makes blue and orange; grey waits for the next.}
+\label{cb:fig:tags}
+\end{figure}
+
+\textbf{Cost.} A round is two passes over $\sum_{e \in C} |V(e)|$, about
+10 points a candidate, an atomic min each in the first; no adjacency
+list, no colour array, nothing sorted. On a GPU the atomic min on 64 bits
+(a priority and the id below it) is native.
+
+\textbf{The priority} is definition~\ref{def:priority}'s, a length class
+then a hash: a hash alone gives $O(\log n)$ rounds in expectation (Luby's
+analysis \cite{luby, abi}); the length alone, the serial order, can starve
+the rounds along a chain of increasing lengths (chapter~\ref{sec:threads},
+``What the hash is for''). The winners do not depend on the threads or
+the processes (proposition~\ref{prop:det}).
