@@ -1,0 +1,561 @@
+% remesh.tex, 13b-refresh (read by remesh.tex)
+
+\chapter{The refresh}
+\label{ch:refresh}
+
+The refresh (\fn{hm\_part\_refresh}, \fn{refresh} in \fn{hmesh-mpi.c})
+ends every partitioned call that does not keep the held sets, and, with
+the calls that do, ends a sequence of them
+(section~\ref{pr:sec:deferred}). On 2 to 8 processes it is half the flip
+call or more, and most of it is one step, the box masks, which does not
+fall with $npe$ (section~\ref{pr:sec:flipprof},
+figure~\ref{pr:fig:refreshstack}). This chapter states what the refresh
+must produce (section~\ref{rf:sec:state}), proves that the refresh as
+built produces it and from what (section~\ref{rf:sec:built}), and
+derives the reductions it allows: masks from the tops alone
+(section~\ref{rf:sec:tops}), one descent of the tree for every peer
+(section~\ref{rf:sec:descent}), and, when the rounds keep the held sets,
+a refresh by changes (section~\ref{rf:sec:changes}). Its cost, measured
+and modelled, is in section~\ref{rf:sec:cost}; what is built and what is
+not, in section~\ref{rf:sec:status}.
+
+% ======================================================================
+\section{Notation}
+\label{rf:sec:notation}
+
+\begin{itemize}
+  \item $\mathcal{M}$, the global mesh: a pure simplicial complex of
+    dimension $m$ (a surface, $m = 2$, or a curve, $m = 1$, in $D = m +
+    1$ dimensions), its $k$-simplices $\mathcal{M}^k$ and its tops
+    $\mathcal{T} = \mathcal{M}^m$. \emph{Pure}: every simplex is a face
+    of a top. For $f \in \mathcal{M}$, $\St(f) = \{ s \in \mathcal{M} : s
+    \supseteq f \}$, and $\overline{S}$ is the closure of a set $S$ of
+    simplices under faces.
+  \item Processes $r = 0, \ldots, npe - 1$; the partition's first keys
+    $K_0 \le \cdots \le K_{npe}$; $\mathcal{L}_r$ the leaves of $r$, those
+    whose Morton keys lie in $[K_r, K_{r+1})$, $\Omega(q)$ the cube of
+    leaf $q$, and $\Omega_r = \bigcup_{q \in \mathcal{L}_r} \Omega(q)$.
+    The peers of $r$, $Q_r$, are libb-amr's (the processes owning a leaf
+    near one of $r$'s; $n_p = |Q_r| \le 64$).
+  \item $x_v$ the position of point $v$, $h(v)$ the width of the cell
+    holding it (\fn{hm\_tree\_cell\_size}).
+  \item The owner $\varrho$: of a point, the process whose key interval
+    holds the key of the deepest node at $x_v$; of a simplex, the least of
+    its points' owners (the min rule; section~\ref{pr:sec:owners}).
+    $\mathcal{O}_r = \{ s : \varrho(s) = r \}$.
+  \item The \emph{grown box} of $s = (v_0, \ldots, v_k)$, as built
+    (\fn{grown\_box}):
+    \[
+      B(s) = \Bigl[\, \min_i x_{v_i} - \tfrac12 \eta(s),\ \max_i x_{v_i} +
+      \tfrac12 \eta(s) \,\Bigr], \qquad \eta(s) = \max_i h(v_i),
+    \]
+    componentwise.
+  \item The \emph{reach} of $s$, the processes whose leaves its grown box
+    meets, and its \emph{mask} on $r$, the peers among them or owning it:
+    \[
+      \beta(s) = \{ q : B(s) \cap \Omega_q \ne \emptyset \}, \qquad
+      \mu_r(s) = Q_r \cap \bigl( \beta(s) \cup \{ \varrho(s) \} \bigr).
+    \]
+  \item The \emph{state} of process $r$: the set $H_r$ of simplices it
+    holds, and for each $s \in H_r$ its data $d_r(s)$: the positions of
+    its points, its fields, the coface count $n_f$ (below the top), and
+    its local id.
+\end{itemize}
+
+% ======================================================================
+\section{The state a refresh must leave}
+\label{rf:sec:state}
+
+\begin{definition}[held sets]
+\label{rf:def:held}
+Process $r$ is reached by $\mathcal{A}_r = \mathcal{O}_r \cup \{ s \in
+\mathcal{M} : r \in \beta(s) \}$ and must hold $\overline{\mathcal{A}_r}$
+(\fn{hmesh.tex}, definition~``held sets'', with the margin as built,
+$\tfrac12 \eta(s)$).
+\end{definition}
+
+\begin{definition}[refreshed]
+\label{rf:def:refreshed}
+The processes are \emph{refreshed} when, for every $r$,
+\begin{enumerate}[label=(R\arabic*)]
+  \item $H_r = \overline{\mathcal{A}_r}$;
+  \item every held copy is current: $d_r(s)$ equals the true data of $s$
+    (positions, fields), for every $s \in H_r$;
+  \item every held simplex carries its owner $\varrho(s)$ from the true
+    positions;
+  \item every held $k$-simplex $f$, $k < m$, carries $n_f$, the number
+    of $(k+1)$-simplices of $\mathcal{M}$ with $f$ as a facet (for a point,
+    its valence);
+  \item the owned simplices come first in each level, in the curve's
+    order, and the map from global to local ids is exact.
+\end{enumerate}
+\end{definition}
+
+(R1) to (R5) are the invariants (I1) to (I4) of
+section~\ref{pr:sec:data}, (I1) split into (R1) and (R2) and made exact:
+not ``at least'' $\overline{\mathcal{A}_r}$ but that set.
+Who reads what:
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l X@{}}
+  \toprule
+  property & read by \\
+  \midrule
+  (R1), (R2) & every round (a decider reads the stars it holds); the
+    volume fractions; the advection \\
+  (R3) & every round (who decides, who is told); set again at each
+    call's start \\
+  (R4) & \fn{hm\_part\_cofaces}, \fn{hm\_part\_half\_cut} (a half cut by
+    the partition); nothing inside the remeshing calls \\
+  (R5) & \fn{hm\_part\_owned} and loops over owned ids; the id map:
+    every message naming points by global id \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{lemma}[faces are reached through tops]
+\label{rf:lem:faces}
+For $s \subseteq t$: $B(s) \subseteq B(t)$, so $\beta(s) \subseteq
+\beta(t)$; and if $\varrho(s) = q$ then $q \in \beta(t)$.
+\end{lemma}
+\begin{proof}
+The points of $s$ are points of $t$, so the hull box of $s$ lies in that
+of $t$, and $\eta(s) \le \eta(t)$: the growth of $t$'s box is at least
+$s$'s. If $\varrho(s) = q$, some point $p$ of $s$ has $\varrho(p) = q$:
+$x_p$ lies in $\Omega_q$ (its key is in $q$'s interval, and the leaves of
+$q$ tile the keys of that interval), and $x_p \in B(t)$.
+\end{proof}
+
+\begin{proposition}[the held sets from the tops]
+\label{rf:prop:tops}
+In a pure complex,
+\[
+  \overline{\mathcal{A}_r} = \overline{\{ t \in \mathcal{T} : r \in
+  \beta(t) \}}.
+\]
+\end{proposition}
+\begin{proof}
+($\supseteq$) A top with $r \in \beta(t)$ is in $\mathcal{A}_r$.
+($\subseteq$) Let $s \in \mathcal{A}_r$, and $t \supseteq s$ a top
+(purity). If $r \in \beta(s)$, then $r \in \beta(t)$; if $\varrho(s) = r$,
+then $r \in \beta(t)$ too (lemma~\ref{rf:lem:faces}). So $s$ is a face of
+a top in the right-hand set.
+\end{proof}
+
+So the owner's bit is never needed once the boxes are known: an owned
+simplex's tops reach their owner by their boxes. The code keeps it for a
+simplex whose box cannot be made (a point in no leaf of the local tree,
+\fn{grown\_box} returning $-1$), which proposition~``locality'' of
+\fn{hmesh.tex} excludes in a refreshed state.
+
+% ======================================================================
+\section{The refresh as built, and why it is right}
+\label{rf:sec:built}
+
+\begin{algorithm}[H]
+  \caption{\fn{refresh (P)} on process $r$ (as built; the steps of
+    section~\ref{pr:sec:refresh})}
+  \label{rf:alg:built}
+  \begin{algorithmic}[1]
+    \For{$k = m, \ldots, 0$; every $s \in H_r^k$} \Comment{F1: the masks}
+      \State $\mathit{mask}(s) \gets \{ q \in Q_r : \varrho(s) = q \text{
+        or } B(s) \cap \Omega_q \ne \emptyset \}$ \Comment{$n_p$ tree
+        walks}
+    \EndFor
+    \For{$k = m, \ldots, 1$; every $s \in H_r^k$, every facet $f$ of $s$}
+      \Comment{F2: the closure}
+      \State $\mathit{mask}(f) \gets \mathit{mask}(f) \cup
+        \mathit{mask}(s)$
+    \EndFor
+    \For{every $s \in H_r$ with $\varrho(s) = r$} \Comment{F3: the owners
+      send}
+      \State $n_f(s) \gets$ the cofaces of $s$ held here, if $k < m$
+      \State send $s$'s entry to every $q \in \mathit{mask}(s)$
+    \EndFor
+    \State exchange with the peers \Comment{F4}
+    \State insert every entry received, faces first; overwrite positions,
+      fields, $n_f$; mark it seen \Comment{F5}
+    \State set the owners from the positions \Comment{F6}
+    \For{$k = m, \ldots, 0$; every $s \in H_r^k$, $\varrho(s) \ne r$, not
+      seen} \Comment{F7: tops first}
+      \State remove $s$
+    \EndFor
+    \State owned first, along the curve; the id map rebuilt
+      \Comment{F8: \fn{compact\_owned}}
+  \end{algorithmic}
+\end{algorithm}
+
+The refresh does not start from a refreshed state; within a call the
+processes may hold stale ghosts. What it needs is less:
+
+\begin{definition}[owner-exact]
+\label{rf:def:ownerexact}
+The processes are \emph{owner-exact} when
+\begin{enumerate}[label=(P\arabic*)]
+  \item every $s \in \mathcal{M}$ is held by $\varrho(s)$ (the owner by
+    the true positions), current, with $\St(s)$ whole and current;
+  \item a process holding a stale copy of $s$, or a simplex no longer in
+    $\mathcal{M}$, owns none of its points, by the true positions or by
+    those it holds;
+  \item every held point that is current has, on every holder, the true
+    position (a stale point is (P2)'s case).
+\end{enumerate}
+\end{definition}
+
+The rounds keep these: an update goes to the owners of the changed
+region's points (P1); a decider owns a point of what it decides and is
+told every change at it, so a process left with an old copy owns none of
+its points (P2; section~\ref{pr:sec:data}, ``within the rounds'').
+
+\begin{proposition}[the refresh is right]
+\label{rf:prop:built}
+From an owner-exact state, algorithm~\ref{rf:alg:built} on every process
+leaves the processes refreshed.
+\end{proposition}
+\begin{proof}
+\emph{The masks at an owner are exact.} Let $\varrho(f) = r$. By (P1) $r$
+holds $\St(f)$ whole and current, so F1 computes $\mu_r(s)$ from the true
+boxes for every $s \in \St(f)$, and F2, run from the top down over facets,
+gives $\mathit{mask}(f) = \bigcup_{s \in \St(f)} \mu_r(s)$: every coface
+is reached by a chain of facets, each held. This is the set of peers $q$
+with $f \in \overline{\mathcal{A}_q}$ (a simplex is in the closure iff a
+coface is in $\mathcal{A}_q$); every such $q \ne r$ is a peer of $r$
+(proposition~``locality'' of \fn{hmesh.tex}: what $q$ holds lies in the
+leaves near $q$'s, and $r$ owns a point of $f$).
+
+\emph{What arrives.} By F3--F5, process $q$ receives exactly the
+simplices $f$ with $\varrho(f) \ne q$ and $f \in
+\overline{\mathcal{A}_q}$, each with its owner's data: current (P1), and
+$n_f$ counted in a whole star, so exact. Insertion overwrites, so every
+received simplex is current on $q$ (R2 for them; R4 for them).
+
+\emph{What stays.} After F5 every point $q$ must hold is current (received,
+or owned and so current by P1). F6 then gives $q$ the true owner of every
+current simplex (R3). F7 keeps a simplex iff it was received or $q$ owns
+it by the positions it holds. A current simplex owned by $q$ is in
+$\mathcal{O}_q \subseteq \mathcal{A}_q$; a stale or dead one is not owned
+by $q$ (P2): if it is not in $\overline{\mathcal{A}_q}$ it is not
+received either (owners send only simplices of $\mathcal{M}$, to their
+holders) and goes; if it is, it was received and overwritten. Hence $H_q = \mathcal{O}_q \cup
+(\overline{\mathcal{A}_q} \setminus \mathcal{O}_q) =
+\overline{\mathcal{A}_q}$ (R1). F7's order works: if $f$ goes, $f \notin
+\overline{\mathcal{A}_q}$, so no coface of $f$ is in it, and every held
+coface goes first. The owned simplices' $n_f$ is counted in F3 (R4), and
+F8 gives (R5).
+\end{proof}
+
+\begin{remark}
+The refresh needs no message but one exchange, because each simplex's
+owner decides alone where it goes: it holds the star (P1), and the boxes
+of a star decide every holder (proposition~\ref{rf:prop:tops}). Masks
+made at ghosts are not used to send; they matter only through F2, when a
+ghost top is a coface of a face owned here.
+\end{remark}
+
+% ======================================================================
+\section{Masks from the tops}
+\label{rf:sec:tops}
+
+F1 tests every held simplex of every level against every peer. By
+proposition~\ref{rf:prop:tops}, the tops suffice:
+
+\begin{proposition}[masks from tops]
+\label{rf:prop:masktops}
+In an owner-exact state, let F1 set, for the tops only, $\mathit{mask}(t)
+= Q_r \cap \beta(t)$, and the lower levels to $\emptyset$; F2 unchanged.
+Then for every $f$ with $\varrho(f) = r$, $\mathit{mask}(f)$ is the set of
+peers $q$ with $f \in \overline{\mathcal{A}_q}$, as before.
+\end{proposition}
+\begin{proof}
+F2 gives $\mathit{mask}(f) = \bigcup_{t \in \St(f) \cap \mathcal{T}} Q_r
+\cap \beta(t)$, the owner holding $\St(f)$ whole (P1). By
+proposition~\ref{rf:prop:tops} applied to each $q$, $f \in
+\overline{\mathcal{A}_q}$ iff some top $t \supseteq f$ has $q \in
+\beta(t)$.
+\end{proof}
+
+The tests fall from $\sum_k |H_r^k|$ to $|H_r^m|$ a peer. On the flip
+call's mesh (1\,227\,538 triangles, 1\,841\,307 edges, 613\,771 points)
+that is a third: $1.23 / 3.68$. The closure (F2) is unchanged and cheap
+(0.003\,s on 8 processes, figure~\ref{pr:fig:refreshstack}).
+
+% ======================================================================
+\section{One descent for every peer}
+\label{rf:sec:descent}
+
+\textbf{The test as built.} A node $\nu = (\ell, i)$ of the tree (level
+$\ell$, index $i$) covers the cube $C(\nu)$ of side $w_\ell = h_0 2^{-\ell}$
+and the keys $[\kappa(\nu), \kappa(\nu) + \sigma_\ell)$, $\sigma_\ell =
+2^{D(L - \ell)}$, $L$ the deepest level. \fn{meets} decides $B \cap
+\Omega_q \ne \emptyset$:
+\[
+  \mathrm{meets}_q(\nu, B) =
+  \begin{cases}
+    0 & C(\nu) \cap B = \emptyset, \\
+    1 & [\kappa(\nu), \kappa(\nu) + \sigma_\ell) \subseteq [K_q, K_{q+1}), \\
+    0 & [\kappa(\nu), \kappa(\nu) + \sigma_\ell) \cap [K_q, K_{q+1}) =
+      \emptyset, \\
+    [\kappa(\nu) \in [K_q, K_{q+1})] & \ell = L, \\
+    \bigvee_{c} \mathrm{meets}_q(\nu_c, B) & \text{else, over the
+      $2^D$ children } \nu_c,
+  \end{cases}
+\]
+from the root, once for each peer $q$. On 8 processes a test makes 9.9
+calls of \fn{meets} on the mean (gprof, section~\ref{pr:sec:flipprof}).
+
+\textbf{For every peer at once.} Let $\varrho_K(\kappa)$ be the process
+whose interval holds key $\kappa$. Define the set of processes whose keys
+meet $B$ under $\nu$:
+\[
+  \Pi(\nu, B) =
+  \begin{cases}
+    \emptyset & C(\nu) \cap B = \emptyset, \\
+    \{ \varrho_K(\kappa(\nu)) \} & \text{the keys of } \nu \text{ lie in
+      one interval, or } \ell = L, \\
+    \bigcup_c \Pi(\nu_c, B) & \text{else.}
+  \end{cases}
+\]
+
+\begin{proposition}[one descent]
+\label{rf:prop:descent}
+$\Pi(\mathrm{root}, B) = \{ q : B \cap \Omega_q \ne \emptyset \}$, so
+$\beta(t) = \Pi(\mathrm{root}, B(t))$.
+\end{proposition}
+\begin{proof}
+By induction on $L - \ell$: $\Pi(\nu, B)$ is the set of $q$ with $B \cap
+C(\nu) \cap \Omega_q \ne \emptyset$. If $C(\nu)$ misses $B$, both are
+empty. If the keys of $\nu$ lie in $q$'s interval, the leaves under
+$\nu$ are $q$'s and tile $C(\nu)$, which meets $B$: the set is $\{q\}$.
+At $\ell = L$, $C(\nu)$ is one deepest cell, in one process's leaf. Else
+the children's cubes tile $C(\nu)$ and the union is right by induction.
+\end{proof}
+
+\begin{algorithm}[H]
+  \caption{$\beta(B)$ in one descent (not built)}
+  \label{rf:alg:descent}
+  \begin{algorithmic}[1]
+    \Function{Reach}{$\nu, B$} \Comment{returns a bit set over the
+      processes, or over $Q_r \cup \{r\}$}
+      \If{$C(\nu) \cap B = \emptyset$} \Return $\emptyset$ \EndIf
+      \State $a \gets \varrho_K(\kappa(\nu))$, $b \gets
+        \varrho_K(\kappa(\nu) + \sigma_\ell - 1)$ \Comment{two binary
+        searches, or one and a walk}
+      \If{$a = b$ \textbf{or} $\ell = L$} \Return $\{ a \}$ \EndIf
+      \State \Return $\bigcup_{c = 0}^{2^D - 1}$ \Call{Reach}{$\nu_c, B$}
+    \EndFunction
+    \State $\mathit{mask}(t) \gets Q_r \cap$ \Call{Reach}{root, $B(t)$}
+      for every held top $t$
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{What it saves.} As built, a box costs $n_p$ descents; here one,
+whose nodes are those of the $n_p$ descents' union and no more (each
+built descent visits a subset of the nodes \textsc{Reach} visits that
+meet $B$, stopping earlier where $\nu$'s keys avoid $q$). A box inside
+$\Omega_r$, far from the cut, stops at the first node whose keys lie in
+$r$'s interval: $\{r\}$, an empty mask. The cut is about 1\,\% of a
+process's edges on 8 (section~\ref{pr:sec:rerun}), so most boxes are
+such. Bounds: the built test costs $n_p \cdot d$ node visits for a box,
+$d$ the descent's length (9.9 measured); one descent costs between $d$
+and $n_p \cdot d$, about $d$ for an inside box. With
+proposition~\ref{rf:prop:masktops} the masks would cost about $|H^m_r|
+\cdot d$ visits against $\sum_k |H^k_r| \cdot n_p \cdot d$: on 8
+processes ($n_p = 7$) 21 times fewer at best; not measured.
+
+\textbf{Two smaller savings}: \fn{meets} reads
+\fn{tree\_get\_origin} and \fn{tree\_get\_size} at every node (624 and
+333 million calls on 8 processes, 16\,\% of the samples): read once a
+descent; and $\eta(s)$ needs \fn{hm\_tree\_cell\_size} at each point of
+each simplex (12.7 million locates): once a point, kept in a field.
+
+% ======================================================================
+\section{When the rounds keep the held sets}
+\label{rf:sec:changes}
+
+Splits, collapses and flips keep (R1) and (R2) through every round, and
+set the owners (R3) at their end (propositions~\ref{pr:prop:flipheld},
+\ref{pr:prop:splitreceivers}, and \ref{pr:prop:current} for the
+collapses). What they leave is (R4) and (R5).
+
+\begin{proposition}[the refresh after a round that keeps the held sets]
+\label{rf:prop:redundant}
+If (R1)--(R3) hold, algorithm~\ref{rf:alg:built} sends to each process
+exactly the simplices it holds and does not own; F5 changes nothing in
+them but $n_f$; F7 removes nothing. The refresh then does (R4) and (R5)
+only.
+\end{proposition}
+\begin{proof}
+(R1)--(R3) make the state owner-exact, so by
+proposition~\ref{rf:prop:built} the sets after F7 are
+$\overline{\mathcal{A}_q} = H_q$: nothing is removed, and what $q$
+receives is $\overline{\mathcal{A}_q} \setminus \mathcal{O}_q$, all held.
+By (R2) the positions and fields received equal those held.
+\end{proof}
+
+So after such calls the refresh's tests, its exchange (6.1\,MB on 8
+processes for the flip call) and its insertion redo what is there, to
+bring $n_f$. Which $n_f$ can have changed:
+
+\begin{definition}[touched points]
+The \emph{touched points} $P$ of a sequence of changes are the points of
+every top removed or made.
+\end{definition}
+
+\begin{proposition}[where the counts change]
+\label{rf:prop:nf}
+If $n_f$ differs before and after, then every point of $f$ is in $P$.
+\end{proposition}
+\begin{proof}
+$n_f$ changes only if a coface of $f$ is removed or made. A coface
+of $f$ is a face of a top containing $f$; a top is removed or made with
+it (a removed or made simplex below the top leaves or joins with a top,
+the complex being pure before and after). So $f$ is a face of a removed
+or made top, and its points are that top's.
+\end{proof}
+
+For a flip, $P = \{p, q, c, d\}$; for a split of $ab$, the points of the
+two triangles on it and the new point; for a collapse of $ab$, the points
+of $\St(a) \cup \St(b)$.
+
+\begin{algorithm}[H]
+  \caption{a refresh by changes (not built), after calls keeping (R1)--(R3)}
+  \label{rf:alg:changes}
+  \begin{algorithmic}[1]
+    \Require $P_r$, the touched points this process owns (each call
+      appends them, as \fn{own\_changed} has them)
+    \For{every $f$ with $\varrho(f) = r$, below the top, every point of
+      $f$ in $P$, $f$ at a point of $P_r$}
+      \State $n_f(f) \gets$ the cofaces held \Comment{the star is whole}
+      \State send $(\text{the global ids of } f, n_f)$ to every $q \in
+        \bigcup_{t \in \St(f) \cap \mathcal{T}} Q_r \cap \beta(t)$
+        \Comment{\fn{top\_holders}}
+    \EndFor
+    \State exchange; each receiver sets $n_f$ of the simplices named
+    \State owned first, the id map rebuilt \Comment{\fn{compact\_owned};
+      local}
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}
+\label{rf:prop:changes}
+If (R1)--(R3) hold and (R4) held before the changes, algorithm~\ref{rf:alg:changes}
+gives (R4) and (R5).
+\end{proposition}
+\begin{proof}
+By proposition~\ref{rf:prop:nf} only simplices with all points touched
+change their counts; the owner of such an $f$ owns one of its points
+(the min rule), a touched point, so it sends $f$; the owner counts in its whole star; the receivers are
+its holders by proposition~\ref{rf:prop:masktops}. A simplex made in the
+changes and received in a round has its count set here too, for its
+points are touched. The rest keep their counts.
+\end{proof}
+
+Its cost is in the changes, not the mesh: tests on the tops at the
+touched points (\fn{top\_holders} already computes them in the flips and
+splits) and a few bytes a changed face. Not built; the compaction alone
+is what the deferred mode does now (section~\ref{pr:sec:deferred}),
+which leaves (R4) stale until a full refresh.
+
+\textbf{What needs the counts, and the moves.} In the library only
+\fn{hm\_part\_cofaces} and \fn{hm\_part\_half\_cut} read $n_f$. The moves
+(smoothing, projection) and the advection read neither (R4) nor the order
+of (R5): run on 3 and 4 processes with the refresh before the advection
+and before the moves taken out of the deferred test (2D and 3D, the held
+sets checked after every round), every count and every mesh was the same
+as one process's. The text of section~\ref{pr:sec:deferred} (``a refresh
+must come before them'') is stricter than needed. The moves do end with a
+full refresh: they move points across leaves, and do not keep (R1).
+
+% ======================================================================
+\section{Cost}
+\label{rf:sec:cost}
+
+\textbf{Model.} Let $N_k$ be the $k$-simplices of the mesh, $N =
+\sum_k N_k$, $\theta$ the held over the owned ($1 + $ the ghosts' share),
+$d$ the nodes a descent visits, $E$ the bytes of an entry. On process $r$
+with $n_p$ peers,
+\[
+  T_{\text{refresh}} \approx
+  \underbrace{c_b\, d\, n_p\, \theta \frac{N}{npe}}_{\text{F1}}
+  + \underbrace{c_l\, \theta \frac{N}{npe}}_{\text{F2, F3, F5--F8}}
+  + \underbrace{\alpha\, n_p + \frac{E\, \mathcal{G}}{\beta_{\text{net}}}}_{\text{F4}},
+\]
+$c_b$ the cost of a node visit, $c_l$ of a held simplex's local work,
+$\mathcal{G}$ the ghosts sent to $r$, $\alpha$ a message's latency,
+$\beta_{\text{net}}$ the bandwidth. Every process is every other's peer
+on these partitions ($n_p = npe - 1$; 56 size messages a round on 8), so
+F1 is $c_b\, d\, \theta N (npe - 1)/npe$: flat in $npe$, the rest falls as
+$1/npe$.
+
+\textbf{Measured} (the flip call's refresh, section~\ref{pr:sec:flipprof};
+on battery):
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & 1 & 2 & 4 & 8 \\
+  \midrule
+  box tests a process, F1 ($10^6$) & 0 & 1.87$^*$ & 2.86$^*$ & 3.39 \\
+  F1, the box masks (s) & 0.001 & 0.472 & 0.467 & 0.452 \\
+  F2, F3, F5--F8 (s) & 0.266 & 0.155 & 0.090 & 0.061 \\
+  F4, the exchange (s) & -- & 0.018 & 0.023 & 0.046 \\
+  the refresh (s) & 0.267 & 0.646 & 0.580 & 0.558 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+$^*$ From the model, $n_p\, \theta N / npe$ with $N = 3.68 \cdot 10^6$
+and $\theta$ the benchmark's held over owned triangles (1.015, 1.035,
+1.056): 1.87 and 2.86 million on 2 and 4; on 8 the model gives 3.40, and
+gprof counted 3.39 (27.1 million over the processes). So F1 costs 0.13 to
+0.25\,$\mu$s a test here, less on more processes, as more boxes lie far
+from a given peer and its descent stops sooner.
+
+\textbf{What the reductions would give} (estimates from the model and the
+counts, not measured):
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l X r@{}}
+  \toprule
+  change & what goes & F1 on 8 \\
+  \midrule
+  as built & $\sum_k |H^k|$ boxes, $n_p$ descents each & 0.45\,s \\
+  masks from tops (prop.~\ref{rf:prop:masktops}) & two thirds of the
+    boxes & $\approx 0.15$\,s \\
+  and one descent (prop.~\ref{rf:prop:descent}) & $n_p - 1$ descents of
+    each box, most stopping at once & $\lesssim 0.03$\,s \\
+  a refresh by changes (prop.~\ref{rf:prop:changes}) & F1--F7 on the
+    unchanged mesh; boxes of the touched tops only & $\propto$ changes \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+% ======================================================================
+\section{Status}
+\label{rf:sec:status}
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l X l@{}}
+  \toprule
+  item & what & status \\
+  \midrule
+  algorithm~\ref{rf:alg:built} & the refresh as built, right from an
+    owner-exact state (prop.~\ref{rf:prop:built}) & built, tested \\
+  the deferred mode & splits, collapses, flips end with F8 only & built,
+    internal (\fn{P->deferred}); its exposure open \\
+  masks from tops & prop.~\ref{rf:prop:masktops} & not built \\
+  one descent & alg.~\ref{rf:alg:descent}, prop.~\ref{rf:prop:descent}
+    & not built \\
+  origin, size, cell sizes read once & & not built \\
+  a refresh by changes & alg.~\ref{rf:alg:changes},
+    prop.~\ref{rf:prop:changes} & not built \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+A test for each, when built: the masks of every held simplex compared
+with the built ones on 1 to 8 processes (the same bits), the meshes and
+counts bit for bit as now, and the held sets checked after the refresh
+(\fn{check\_held\_sets} under \fn{-DHM\_REMESH\_CHECK}), with breaks
+(a top's box shrunk, a peer's bit dropped in \textsc{Reach}, a touched
+point left out) shown to fail.
