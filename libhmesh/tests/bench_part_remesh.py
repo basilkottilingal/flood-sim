@@ -29,7 +29,7 @@ def parse(f):
   rows = {}
   for line in open(f):
     kv = dict(re.findall(r'(\w+)=(\S+)', line))
-    if 'op' in kv and not any (k.startswith ('per_rank') for k in kv):
+    if 'op' in kv and 'time' in kv:   # not the per_rank, by_tag lines
       rows[kv['op']] = kv
     elif 'setup' in kv:
       rows['_setup'] = kv
@@ -48,6 +48,8 @@ for f in glob.glob(os.path.join(d, 'control*-*.txt')):
       ctrl.setdefault(np_, {}).setdefault(op, []).append(float(kv['time']))
 nps = sorted(runs)
 ops = ['advect', 'split', 'collapse', 'flip', 'smooth', 'project']
+if any('refresh' in r for rs in runs.values() for r in rs):
+  ops.insert(4, 'refresh')            # -DBENCH_DEFERRED: the one refresh
 
 def med(np_, op, key):
   return st.median(float(r[op][key]) for r in runs[np_] if op in r)

@@ -5,7 +5,9 @@
 # same number of independent one-process runs at once (CONTROL=1), which
 # share the machine as the processes do but exchange nothing.
 #   sh tests/bench_part_remesh.sh [output directory]
-# Environment: TRI, DEPTH, STRONG (passed on), NPES, REPEAT, CONTROL.
+# Environment: TRI, DEPTH, STRONG (passed on), NPES, REPEAT, CONTROL;
+# EXTRA, more flags for the build (-DBENCH_DEFERRED: one refresh after
+# the split, collapse and flip calls, timed alone).
 # Strong scaling: STRONG=k (the whole mesh of the weak run on k
 # processes) and CONTROL=0.
 set -e
@@ -20,7 +22,7 @@ src="$lib/hmesh.c $lib/../libutils/bits.c $lib/../libutils/heap.c \
   $lib/hmesh-remesh.c $amr/tree.c $amr/grid-scalar.c $amr/memindex.c \
   $amr/voxel-memindex.c $amr/nano-vdb.c $amr/pool.c $amr/block-ghosts.c \
   $amr/adapt.c $amr/tree-mpi.c"
-$cwrap -dimension=3 -D_GNU_SOURCE -std=gnu11 -O2 -DNDEBUG -D_MPI \
+$cwrap -dimension=3 -D_GNU_SOURCE -std=gnu11 -O2 -DNDEBUG -D_MPI $EXTRA \
   -DEULERIAN_LAGRANGIAN -I$lib -I$lib/.. -I$amr $(mpicc -showme:compile) \
   $lib/tests/bench_part_remesh.c $src $(mpicc -showme:link) -lm \
   -o "$out/bench" 2>&1 | grep -v 'mem_destroy' || true

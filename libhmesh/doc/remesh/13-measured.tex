@@ -698,6 +698,313 @@ slowest process is the most loaded one, so the balance alone keeps $E$
 below $1/1.17 = 0.85$ on 8. A finer tree, a weight closer to the work
 (edges, not points), or cut families would even it.
 
+\textbf{The edge cut, pair by pair.} The same problem (the strong run's
+mesh, 1\,942\,533 edges at the start of the splits, measured 2026-12-15
+by \fn{bench\_part\_remesh}, which prints it on every run): for each pair
+of ranks $i < j$, the mesh edges whose two points are owned by $i$ and
+$j$, each counted once (by the edge's owner). The diagonal is grey; a
+darker cell, more edges cut.
+
+\begin{center}
+\begin{tikzpicture}[x=0.90cm, y=0.90cm]
+  \fill[gray!25] (0,3) rectangle +(1,1);
+  \fill[blue!85!white] (1,3) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (1.5,3.5) {2007};
+  \fill[blue!67!white] (2,3) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (2.5,3.5) {1584};
+  \fill[blue!8!white] (3,3) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (3.5,3.5) {1};
+  \fill[blue!85!white] (0,2) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (0.5,2.5) {2007};
+  \fill[gray!25] (1,2) rectangle +(1,1);
+  \fill[blue!8!white] (2,2) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (2.5,2.5) {1};
+  \fill[blue!66!white] (3,2) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (3.5,2.5) {1565};
+  \fill[blue!67!white] (0,1) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (0.5,1.5) {1584};
+  \fill[blue!8!white] (1,1) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (1.5,1.5) {1};
+  \fill[gray!25] (2,1) rectangle +(1,1);
+  \fill[blue!67!white] (3,1) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (3.5,1.5) {1584};
+  \fill[blue!8!white] (0,0) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (0.5,0.5) {1};
+  \fill[blue!66!white] (1,0) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (1.5,0.5) {1565};
+  \fill[blue!67!white] (2,0) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (2.5,0.5) {1584};
+  \fill[gray!25] (3,0) rectangle +(1,1);
+  \draw[gray!60, step=1] (0,0) grid (4,4);
+  \node[font=\scriptsize] at (0.5,-0.4) {0};
+  \node[font=\scriptsize] at (-0.4,3.5) {0};
+  \node[font=\scriptsize] at (1.5,-0.4) {1};
+  \node[font=\scriptsize] at (-0.4,2.5) {1};
+  \node[font=\scriptsize] at (2.5,-0.4) {2};
+  \node[font=\scriptsize] at (-0.4,1.5) {2};
+  \node[font=\scriptsize] at (3.5,-0.4) {3};
+  \node[font=\scriptsize] at (-0.4,0.5) {3};
+  \node[font=\footnotesize] at (2,-1.1) {rank $j$};
+  \node[font=\footnotesize, rotate=90] at (-1.1,2) {rank $i$};
+  \node[font=\small] at (2,4.5) {$npe = 4$};
+\end{tikzpicture}\hspace{1.2cm}
+\begin{tikzpicture}[x=0.62cm, y=0.62cm]
+  \fill[gray!25] (0,7) rectangle +(1,1);
+  \fill[blue!85!white] (1,7) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (1.5,7.5) {1226};
+  \fill[blue!55!white] (2,7) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (2.5,7.5) {796};
+  \fill[blue!8!white] (3,7) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (3.5,7.5) {1};
+  \fill[blue!55!white] (4,7) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (4.5,7.5) {794};
+  \fill[blue!8!white] (5,7) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (5.5,7.5) {1};
+  \fill[blue!8!white] (6,7) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (6.5,7.5) {1};
+  \fill[white] (7,7) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (7.5,7.5) {0};
+  \fill[blue!85!white] (0,6) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (0.5,6.5) {1226};
+  \fill[gray!25] (1,6) rectangle +(1,1);
+  \fill[blue!50!white] (2,6) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (2.5,6.5) {715};
+  \fill[blue!34!white] (3,6) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (3.5,6.5) {495};
+  \fill[white] (4,6) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (4.5,6.5) {0};
+  \fill[blue!55!white] (5,6) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (5.5,6.5) {789};
+  \fill[white] (6,6) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (6.5,6.5) {0};
+  \fill[white] (7,6) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (7.5,6.5) {0};
+  \fill[blue!55!white] (0,5) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (0.5,5.5) {796};
+  \fill[blue!50!white] (1,5) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (1.5,5.5) {715};
+  \fill[gray!25] (2,5) rectangle +(1,1);
+  \fill[blue!64!white] (3,5) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (3.5,5.5) {926};
+  \fill[white] (4,5) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (4.5,5.5) {0};
+  \fill[white] (5,5) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (5.5,5.5) {0};
+  \fill[blue!55!white] (6,5) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (6.5,5.5) {791};
+  \fill[blue!8!white] (7,5) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (7.5,5.5) {1};
+  \fill[blue!8!white] (0,4) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (0.5,4.5) {1};
+  \fill[blue!34!white] (1,4) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (1.5,4.5) {495};
+  \fill[blue!64!white] (2,4) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (2.5,4.5) {926};
+  \fill[gray!25] (3,4) rectangle +(1,1);
+  \fill[white] (4,4) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (4.5,4.5) {0};
+  \fill[blue!8!white] (5,4) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (5.5,4.5) {1};
+  \fill[white] (6,4) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (6.5,4.5) {0};
+  \fill[blue!54!white] (7,4) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (7.5,4.5) {773};
+  \fill[blue!55!white] (0,3) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (0.5,3.5) {794};
+  \fill[white] (1,3) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (1.5,3.5) {0};
+  \fill[white] (2,3) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (2.5,3.5) {0};
+  \fill[white] (3,3) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (3.5,3.5) {0};
+  \fill[gray!25] (4,3) rectangle +(1,1);
+  \fill[blue!55!white] (5,3) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (5.5,3.5) {788};
+  \fill[blue!54!white] (6,3) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (6.5,3.5) {773};
+  \fill[white] (7,3) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (7.5,3.5) {0};
+  \fill[blue!8!white] (0,2) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (0.5,2.5) {1};
+  \fill[blue!55!white] (1,2) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (1.5,2.5) {789};
+  \fill[white] (2,2) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (2.5,2.5) {0};
+  \fill[blue!8!white] (3,2) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (3.5,2.5) {1};
+  \fill[blue!55!white] (4,2) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (4.5,2.5) {788};
+  \fill[gray!25] (5,2) rectangle +(1,1);
+  \fill[blue!8!white] (6,2) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (6.5,2.5) {1};
+  \fill[blue!56!white] (7,2) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (7.5,2.5) {810};
+  \fill[blue!8!white] (0,1) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (0.5,1.5) {1};
+  \fill[white] (1,1) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (1.5,1.5) {0};
+  \fill[blue!55!white] (2,1) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (2.5,1.5) {791};
+  \fill[white] (3,1) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (3.5,1.5) {0};
+  \fill[blue!54!white] (4,1) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (4.5,1.5) {773};
+  \fill[blue!8!white] (5,1) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (5.5,1.5) {1};
+  \fill[gray!25] (6,1) rectangle +(1,1);
+  \fill[blue!55!white] (7,1) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (7.5,1.5) {789};
+  \fill[white] (0,0) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (0.5,0.5) {0};
+  \fill[white] (1,0) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (1.5,0.5) {0};
+  \fill[blue!8!white] (2,0) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (2.5,0.5) {1};
+  \fill[blue!54!white] (3,0) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (3.5,0.5) {773};
+  \fill[white] (4,0) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (4.5,0.5) {0};
+  \fill[blue!56!white] (5,0) rectangle +(1,1);
+  \node[font=\tiny, text=white] at (5.5,0.5) {810};
+  \fill[blue!55!white] (6,0) rectangle +(1,1);
+  \node[font=\tiny, text=black] at (6.5,0.5) {789};
+  \fill[gray!25] (7,0) rectangle +(1,1);
+  \draw[gray!60, step=1] (0,0) grid (8,8);
+  \node[font=\scriptsize] at (0.5,-0.4) {0};
+  \node[font=\scriptsize] at (-0.4,7.5) {0};
+  \node[font=\scriptsize] at (1.5,-0.4) {1};
+  \node[font=\scriptsize] at (-0.4,6.5) {1};
+  \node[font=\scriptsize] at (2.5,-0.4) {2};
+  \node[font=\scriptsize] at (-0.4,5.5) {2};
+  \node[font=\scriptsize] at (3.5,-0.4) {3};
+  \node[font=\scriptsize] at (-0.4,4.5) {3};
+  \node[font=\scriptsize] at (4.5,-0.4) {4};
+  \node[font=\scriptsize] at (-0.4,3.5) {4};
+  \node[font=\scriptsize] at (5.5,-0.4) {5};
+  \node[font=\scriptsize] at (-0.4,2.5) {5};
+  \node[font=\scriptsize] at (6.5,-0.4) {6};
+  \node[font=\scriptsize] at (-0.4,1.5) {6};
+  \node[font=\scriptsize] at (7.5,-0.4) {7};
+  \node[font=\scriptsize] at (-0.4,0.5) {7};
+  \node[font=\footnotesize] at (4,-1.1) {rank $j$};
+  \node[font=\footnotesize, rotate=90] at (-1.1,4) {rank $i$};
+  \node[font=\small] at (4,8.5) {$npe = 8$};
+\end{tikzpicture}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r@{}}
+  \toprule
+  $npe$ & edges cut & of all & pairs, $> 1$ edge & pairs, 1 edge &
+    pairs, none \\
+  \midrule
+  2 & 3\,151 & 0.16\,\% & 1 & 0 & 0 \\
+  4 & 6\,742 & 0.35\,\% & 4 & 2 & 0 \\
+  8 & 10\,471 & 0.54\,\% & 13 & 6 & 9 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent What it shows:
+\begin{itemize}
+  \item \emph{A cube.} On 8 processes the twelve pairs that differ in one
+    bit of the rank ($i \oplus j \in \{1, 2, 4\}$) are cut by 495 to
+    1226 edges each: the Morton order splits the sphere into eight
+    octant-like pieces, and each borders three others along a curve,
+    as the faces of a cube do. One more pair (1 and 2) is cut by 715.
+  \item \emph{Corners.} Six pairs share one edge, where three or more
+    pieces meet near a point; nine pairs share none.
+  \item \emph{Growth.} 3151, 6742, 10471 on 2, 4, 8: close to $3151
+    \log_2 npe$ (3151, 6302, 9453), not $\sqrt{npe}$. Each doubling of
+    the Morton partition here cuts the whole sphere once more, about a
+    great circle each time (three for the eight octants); $\sqrt{npe}$,
+    the borders of compact pieces, is for many small pieces. Per rank on
+    8: 2196 to 3229 edges cut, about 1\,\% of the edges a rank owns.
+  \item \emph{What it means for the rounds.} The remeshing's messages go
+    only where tops are held across the cut, so a cut this small and
+    this sparse is cheap in bytes (section~\ref{pr:sec:rerun}: 51\,MB for
+    the collapses on 4); the cost of the rounds is the waits and the box
+    tests of the peers, whose number is set by the leaves' adjacency
+    (a 16$^3$-cell block's neighbours), not by the pairs cut here.
+\end{itemize}
+
+\textbf{Their spread, against $npe$.} The same runs, every rank: the edges
+it owns at the start of the splits (the load), and the edges cut at it
+(its row of the matrix above, the pairs it is in) over the edges it owns.
+The marks are the means over the ranks, the bars the least and the most
+rank. On the left, the dashed line is the perfect share $N/npe$ ($N$ =
+1\,942\,533). On the right, the open marks are the whole cut (each edge
+once) over all the edges, and the dotted line $0.162\,\%\,\log_2 npe$.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=2.2cm},
+    width=0.44\linewidth, height=0.36\linewidth,
+    xlabel={processes $npe$}, xmode=log, log basis x=2,
+    xtick={1,2,4,8}, xticklabels={1,2,4,8}, xmin=0.85, xmax=9.5,
+    grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(0.5,-0.25)}, anchor=north, legend columns=2}]
+  \nextgroupplot[ymode=log, ylabel={edges owned a rank ($10^3$)},
+      ymin=150, ymax=2500, ytick={200,500,1000,2000},
+      yticklabels={200,500,1000,2000}, title={\small the load}]
+  \addplot[black, thick, mark=*,
+      error bars/.cd, y dir=both, y explicit] coordinates {
+    (1,1942.5) +- (0,0)
+    (2,971.3) += (0,1.8) -= (0,1.8)
+    (4,485.6) += (0,42.5) -= (0,40.7)
+    (8,242.8) += (0,42.1) -= (0,41.0)};
+  \addlegendentry{mean, least to most}
+  \addplot[gray, dashed, thick, domain=1:8, samples=2] {1942.5 / x};
+  \addlegendentry{$N/npe$}
+  \nextgroupplot[ylabel={edges cut (\%)}, ymin=0, ymax=1.45,
+      title={\small the edge cut}]
+  \addplot[blue, thick, mark=square*,
+      error bars/.cd, y dir=both, y explicit] coordinates {
+    (1,0) +- (0,0)
+    (2,0.324) += (0,0.001) -= (0,0.000)
+    (4,0.697) += (0,0.106) -= (0,0.046)
+    (8,1.080) += (0,0.248) -= (0,0.112)};
+  \addlegendentry{a rank's, of its edges}
+  \addplot[red, thick, mark=o, mark options={solid}] coordinates {
+    (1,0) (2,0.162) (4,0.347) (8,0.539)};
+  \addlegendentry{all, of all edges}
+  \addplot[gray, dotted, thick, domain=1:8, samples=20]
+    {0.162 * ln(x) / ln(2)};
+  \addlegendentry{$0.162\,\%\,\log_2 npe$}
+\end{groupplot}
+\end{tikzpicture}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r r r r@{}}
+  \toprule
+  & \multicolumn{4}{c}{edges owned a rank ($10^3$)} &
+    \multicolumn{3}{c}{edges cut at a rank (\%)} \\
+  $npe$ & mean & least & most & most / mean & mean & least & most \\
+  \midrule
+  1 & 1942.5 & & & 1.000 & 0 & & \\
+  2 & 971.3 & 969.5 & 973.1 & 1.002 & 0.32 & 0.32 & 0.33 \\
+  4 & 485.6 & 444.9 & 528.1 & 1.088 & 0.70 & 0.65 & 0.80 \\
+  8 & 242.8 & 201.8 & 284.9 & 1.173 & 1.08 & 0.97 & 1.33 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The load halves with each doubling, as it should, but its
+spread grows: $\pm 0.2\,\%$ on 2, $-8$ to $+9\,\%$ on 4, $-17$ to
+$+17\,\%$ on 8 (a family of leaves is never cut; about 57 leaves a
+process on 8). The cut at a rank grows faster than the whole cut's share,
+as each rank's edges halve while its borders do not: 0.32, 0.70, 1.08\,\%
+of its edges, the most loaded ranks not the most cut (rank 0 on 8: the
+most edges, 0.99\,\% cut; ranks 1 and 2, cut along curves with four
+others where the rest have three, 1.33). A rank's cut stays near
+1\,\% here, so the copies it holds of others' simplices stay few: on 8
+the processes held 5.4\,\% more triangles than they owned, summed over
+all (the benchmark's \fn{held}, at the splits).
+
 \textbf{The two runs compared.} The npe = 4 row is the weak run's mesh on
 4 processes, so the weak table's npe = 4 row is the same problem; it was
 measured on another day and is slower there (the collapses 17.6\,s
@@ -705,3 +1012,199 @@ against 11.0\,s): a laptop's clock and temperature vary between sessions,
 so each study is compared within itself only. A first attempt at this run,
 on a busy machine, spread by 22 to 72\,\% on 8 processes; the one above,
 on an idle machine, by at most 5\,\%.
+
+% ======================================================================
+\section{Both runs again, 2026-12-15}
+\label{pr:sec:rerun}
+
+After the collapses without a fetch, the flips with four stars and the
+splits by records (chapter~\ref{ch:measured}'s runs predate all three).
+The same scripts, three runs a $npe$, the median (spread at most 4\,\%);
+\fn{tests/bench\_part\_remesh.sh} now passes \fn{EXTRA} to the build, and
+\fn{-DBENCH\_DEFERRED} times the deferred mode
+(section~\ref{pr:sec:deferred}): the split, collapse and flip calls end
+with the compaction, and one refresh after them is timed alone. The calls
+not changed (the step, the smoothing, the projection) took the same time
+as before in the strong run (the step: 1.83, 1.37, 1.06, 0.94\,s against
+1.84, 1.36, 1.05, 0.94), so its times compare with the old ones directly.
+In the weak run they took about a third less than in
+section~\ref{pr:sec:weak} (the step 0.58 against 0.91\,s on one
+process): that run was on another day, so compare its efficiencies only.
+
+\textbf{Weak scaling} (time in s, $E = T(1)/T(npe)$, MB sent):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{a refresh in each call} &
+    \multicolumn{3}{c}{deferred, one refresh} &
+    \multicolumn{3}{c}{before ($E$ only)} \\
+  call & 2 & 4 & 8 & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  split, time & 0.94 & 1.28 & 2.55 & 0.64 & 0.65 & 1.23 & & & \\
+  \quad $E$ & 0.36 & 0.27 & 0.13 & 0.49 & 0.48 & 0.26 & 0.50 & 0.41 & 0.20 \\
+  \quad MB & 1.5 & 5.9 & 18.4 & 0.1 & 0.3 & 1.2 & 2 & 8 & 23 \\
+  collapse, time & 6.43 & 7.94 & 11.71 & 6.20 & 7.51 & 10.78 & & & \\
+  \quad $E$ & 0.76 & 0.62 & 0.42 & 0.78 & 0.64 & 0.45 & 0.67 & 0.67 & 0.43 \\
+  \quad MB & 11.8 & 50.5 & 147.6 & 10.8 & 46.7 & 135.8 & 185 & 808 & 2594 \\
+  flip, time & 0.67 & 0.87 & 1.80 & 0.47 & 0.46 & 0.91 & & & \\
+  \quad $E$ & 0.31 & 0.24 & 0.11 & 0.41 & 0.42 & 0.21 & 0.37 & 0.25 & 0.11 \\
+  \quad MB & 2.2 & 7.6 & 25.7 & 1.3 & 3.8 & 13.8 & 31 & 98 & 538 \\
+  the refresh, time & & & & 0.23 & 0.45 & 1.01 & & & \\
+  \midrule
+  the three (and the refresh) & 8.04 & 10.09 & 16.06 & 7.54 & 9.06 & 13.93
+    & & & \\
+  \quad $E$ & 0.68 & 0.54 & 0.34 & 0.71 & 0.59 & 0.39 & & & \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent On one process: split 0.34, collapse 4.91, flip 0.21\,s (the
+three 5.46); deferred 0.31, 4.83, 0.19 and the refresh 0.03 (5.37). The
+deferred mode halves the split and flip calls on 4 and 8 processes; the
+one refresh costs what one call's refresh did, so the three calls gain
+the two refreshes skipped. The collapses (75 to 85\,\% of the three) now
+send 16 to 19 times fewer bytes than before but scale about as before
+($E$ 0.42 to 0.45 on 8): their cost is the rounds' waits and work, not
+the bytes (section~\ref{pr:sec:nofetch}).
+
+\textbf{Strong scaling} (1\,295\,022 triangles; the same operations on
+every $npe$: 296\,936 splits, 330\,678 collapses, 128\,565 flips;
+\fn{hm\_check} passed; a refresh in each call):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r@{}}
+  \toprule
+  & \multicolumn{4}{c}{time now (s)} & \multicolumn{4}{c}{time before (s)} \\
+  call & 1 & 2 & 4 & 8 & 1 & 2 & 4 & 8 \\
+  \midrule
+  split & 1.51 & 1.58 & 1.28 & 1.16 & 1.76 & 1.44 & 1.13 & 1.02 \\
+  collapse & 20.57 & 12.02 & 7.91 & 5.82 & 31.54 & 17.32 & 10.97 & 7.71 \\
+  flip & 0.97 & 1.08 & 0.87 & 0.80 & 0.99 & 1.06 & 0.94 & 0.98 \\
+  the step, smooth, project & 4.94 & 3.77 & 2.93 & 2.63 & 4.93 & 3.73 &
+    2.90 & 2.60 \\
+  \midrule
+  all six & 27.99 & 18.44 & 12.99 & 10.40 & 39.21 & 23.55 & 15.93 & 12.31 \\
+  \quad speedup & 1.00 & 1.52 & 2.16 & 2.69 & 1.00 & 1.67 & 2.46 & 3.19 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The six calls take 15 to 29\,\% less time on every $npe$ (the
+collapses 25 to 35\,\% less); the speedup on 8 falls from 3.19 to 2.69
+because the one-process collapse gained most (the kept test results and
+the short list are serial savings), not because the many-process runs got
+slower. The splits with their refresh are slower on 2 to 8 processes than
+before (1.16 against 1.02\,s on 8; against the code just before the
+records, 2.54 against 2.35\,s in the weak run on 8,
+section~\ref{pr:sec:splitrecords}): the records' box tests of the old
+triangles cost more than sending to the points' owners did. Deferred,
+the split call halves. The flips gain 7 to 18\,\% on 4 and 8 processes.
+
+\textbf{The overhead, apart.} Write the time as the one-process work
+shared perfectly plus what does not shrink with the processes,
+\[
+  T(npe) = \frac{T(1)}{npe} + O(npe),
+\]
+$O$ the waits, the box tests of the peers, the refresh and the imbalance;
+so $O(npe) = T(npe) - T(1)/npe$, from the medians above (seconds):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{$O$ before} & \multicolumn{3}{c}{$O$ now} \\
+  call & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  split & 0.56 & 0.69 & 0.80 & 0.83 & 0.90 & 0.97 \\
+  collapse & 1.55 & 3.09 & 3.77 & 1.73 & 2.76 & 3.25 \\
+  flip & 0.57 & 0.69 & 0.86 & 0.60 & 0.63 & 0.67 \\
+  the step, smooth, project & 1.27 & 1.67 & 1.98 & 1.29 & 1.70 & 2.01 \\
+  \midrule
+  all six & 3.94 & 6.13 & 7.41 & 4.44 & 5.99 & 6.90 \\
+  \quad its share of $T(npe)$ & 17\,\% & 38\,\% & 60\,\% & 24\,\% & 46\,\%
+    & 66\,\% \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent What changed is the work that divides, not a serial part: $T(1)$
+fell from 39.2 to 28.0\,s ($-29\,\%$), while $O$ fell by 0.51\,s on 8
+processes ($-7\,\%$), by 0.14\,s on 4 ($-2\,\%$), and rose by 0.50\,s on
+2. So $O$ is a larger share of a smaller time, and the speedup falls from
+3.19 to 2.69 although every $npe$ got faster. By call, on 8: the
+collapses $-0.52$\,s and the flips $-0.18$\,s (the rounds without the
+fetch and the valence messages), the splits $+0.17$\,s (the box tests of
+the records' receivers), the unchanged calls the same ($+0.03$\,s).
+
+Two cautions:
+\begin{itemize}
+  \item \emph{Part of the drop is the imbalance.} The most loaded rank
+    holds 17\,\% more than the mean, which costs $0.17\,T(1)/8$: 0.85\,s
+    before, 0.61\,s now, smaller only because $T(1)$ is. Without it, $O$
+    on 8 goes from 6.56 to 6.29\,s ($-4\,\%$).
+  \item \emph{The noise.} Medians of 3 runs now, of 5 before, spread up
+    to 4\,\% (0.4\,s on 8): the drop on 8 is just above it, the changes
+    on 2 and 4 within it.
+\end{itemize}
+
+\noindent The larger cut of $O$ is the deferred refresh, not in this run
+(a refresh in each call): it saves two refreshes a sequence, about
+0.45\,s each on 4 processes and 1.0\,s on 8 (the weak run above). What
+remains is mostly the collapses' rounds (their waits and the box tests
+of the peers) and the imbalance.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=2.2cm},
+    width=0.44\linewidth, height=0.36\linewidth,
+    xlabel={processes $npe$}, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xmin=0.9, xmax=9, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(0.5,-0.25)}, anchor=north, legend columns=2}]
+  % strong: the time, before (dashed) and now (solid)
+  \nextgroupplot[xmode=log, ymode=log, ylabel={time (s)}, ymin=4, ymax=50,
+      ytick={5,10,20,40}, yticklabels={5,10,20,40},
+      title={\small strong, 1.3 million triangles}]
+  \addplot[black, thick, mark=*] coordinates
+    {(1,27.99) (2,18.44) (4,12.99) (8,10.40)};
+  \addlegendentry{all six, now}
+  \addplot[black, thick, dashed, mark=o, mark options={solid}] coordinates
+    {(1,39.21) (2,23.55) (4,15.93) (8,12.31)};
+  \addlegendentry{all six, before}
+  \addplot[red, thick, mark=triangle*] coordinates
+    {(1,20.57) (2,12.02) (4,7.91) (8,5.82)};
+  \addlegendentry{collapses, now}
+  \addplot[red, thick, dashed, mark=triangle, mark options={solid}] coordinates
+    {(1,31.54) (2,17.32) (4,10.97) (8,7.71)};
+  \addlegendentry{collapses, before}
+  \addplot[gray, dotted, thick, domain=1:8, samples=2] {27.99 / x};
+  \addlegendentry{ideal (now)}
+  % weak: the efficiency of the split, collapse and flip calls
+  \nextgroupplot[xmode=log, ylabel={efficiency $T(1)/T(npe)$},
+      ymin=0, ymax=1.05, title={\small weak, $\approx$300 thousand a process}]
+  \addplot[black, thick, mark=*] coordinates
+    {(1,1) (2,0.68) (4,0.54) (8,0.34)};
+  \addlegendentry{the three, now}
+  \addplot[blue, thick, dashed, mark=square*, mark options={solid}] coordinates
+    {(1,1) (2,0.71) (4,0.59) (8,0.39)};
+  \addlegendentry{the three, deferred}
+  \addplot[gray, thick, dotted, mark=o, mark options={solid}] coordinates
+    {(1,1) (2,0.64) (4,0.62) (8,0.38)};
+  \addlegendentry{the three, before}
+  \addplot[red, thick, mark=triangle*] coordinates
+    {(1,1) (2,0.76) (4,0.62) (8,0.42)};
+  \addlegendentry{collapses, now}
+\end{groupplot}
+\end{tikzpicture}
+\caption{Both runs again (2026-12-15). Left: the strong run's time,
+before (dashed) and now (solid), log-log; the dotted line is the ideal
+from one process now. Right: the weak run's efficiency of the split,
+collapse and flip calls together: a refresh in each call (now), one
+refresh after them (deferred), and the older run (before, another day:
+efficiencies only), with the collapses alone.}
+\label{pr:fig:rerun}
+\end{figure}

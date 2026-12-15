@@ -293,6 +293,36 @@ static long owned_edges (void)
   return n;
 }
 
+/* the edge cut by pairs of ranks: the edges whose two points have
+   owners i < j, each counted once (by the edge's owner); printed by rank
+   0 as "npe= cut i= j= edges=", and the edges owned in all */
+static void edge_cut (Hmesh * M)
+{
+  long * c = calloc ((size_t) npe * npe, sizeof (long)), * all = NULL;
+  long own = 0, owns = 0;
+  hm_foreach (M, 1, e) {
+    if (hm_part_owner (P, 1, e) != rank)
+      continue;
+    own++;
+    int a = hm_part_owner (P, 0, hm_vertex (M, 1, e, 0)),
+      b = hm_part_owner (P, 0, hm_vertex (M, 1, e, 1));
+    if (a != b && a >= 0 && b >= 0)
+      c[a < b ? a * npe + b : b * npe + a]++;
+  }
+  if (rank == 0)
+    all = calloc ((size_t) npe * npe, sizeof (long));
+  PMPI_Reduce (c, all, npe * npe, MPI_LONG, MPI_SUM, 0, MPI_COMM_WORLD);
+  PMPI_Reduce (&own, &owns, 1, MPI_LONG, MPI_SUM, 0, MPI_COMM_WORLD);
+  if (rank == 0) {
+    printf ("npe=%d cut_edges_owned=%ld\n", npe, owns);
+    for (int i = 0; i < npe; i++)
+      for (int j = i + 1; j < npe; j++)
+        printf ("npe=%d cut i=%d j=%d edges=%ld\n", npe, i, j,
+                all[i * npe + j]);
+  }
+  free (c), free (all);
+}
+
 static void start (Mark * k)
 {
   k->edges = owned_edges (), k->held = (long) hm_count (M, 1);
@@ -501,6 +531,7 @@ int main (int argc, char ** argv)
   stop (&k, "advect", n);
 
   double l2 = 0.6 * L;
+  edge_cut (M);                       /* at the start of the splits */
 #ifdef BENCH_DEFERRED
   P->deferred = 1;
 #endif

@@ -1051,6 +1051,16 @@ splits, 17 collapses, 6.6 flips a hundred edges); the partition leaves
 one process of 8 at +17 % (families of leaves never cut), which alone
 caps the efficiency at 0.85.
 
+**Both runs again** (2026-12-15, after the collapses without a fetch, the
+flips with four stars and the splits by records; `doc/remesh.tex`, "Both
+runs again"): strong, the six calls 28.0 / 18.4 / 13.0 / 10.4 s on 1 / 2
+/ 4 / 8 processes against 39.2 / 23.6 / 15.9 / 12.3 before (the
+collapses 25 to 35 % faster; speedup on 8 now 2.69, as one process
+gained most). Weak, the split, collapse and flip calls: efficiency on 8
+0.34, 0.39 with the refresh deferred (`EXTRA=-DBENCH_DEFERRED sh
+tests/bench_part_remesh.sh`); the collapses send 16 to 19 times fewer
+bytes but scale as before (0.42 to 0.45 on 8).
+
 **Deliberate bugs** (one line each, in a copy; splits, flips and
 collapses on 3 processes, with the held sets checked after every round:
 the faults and failed checks reported; the moves on 1 / 3 processes;
