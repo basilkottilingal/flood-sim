@@ -1,0 +1,574 @@
+% remesh.tex, 13c-projection (read by remesh.tex)
+
+\chapter{Projection}
+\label{ch:projection}
+
+Every iteration of the remeshing loop ends with the projection: the
+points that the collapses, flips and smoothing moved off the surface are
+put back on the surface as it was when the loop began (the reference).
+This chapter states what the projection computes and how
+(sections~\ref{pj:sec:def}--\ref{pj:sec:part}), with a short survey of
+how others do it (section~\ref{pj:sec:lit}). It ends with the profile of
+the collapse call, the costliest of the loop
+(section~\ref{pj:sec:collapse}), and the optimisations it and the earlier
+profiles suggest, none tried (section~\ref{pj:sec:opt}).
+
+Section~\ref{sec:smooth} says the closest point is found ``through the
+tree's point cache''. The code does not: it bins the reference in a
+uniform grid of its own (section~\ref{pj:sec:grid}).
+
+% ======================================================================
+\section{The map}
+\label{pj:sec:def}
+
+\begin{definition}[the reference]
+\label{pj:def:ref}
+Let $\mathcal{M}^0$ be the mesh when the reference is taken
+(\fn{hm\_ref\_new (M)}, once, at the start of \fn{hm\_remesh}, before
+its first iteration), of dimension $m \in \{1, 2\}$ in $D = m + 1$. The
+reference is a copy of its top simplices' coordinates,
+\[
+  \mathcal{R} = \{ \sigma_1, \ldots, \sigma_n \}, \qquad
+  \sigma_i = \operatorname{conv} \{ y_{i,0}, \ldots, y_{i,m} \}
+  \subset \mathbb{R}^3,
+\]
+segments ($m = 1$, $z = 0$) or triangles ($m = 2$), and $\Sigma =
+\bigcup_i \sigma_i$ the piecewise-linear surface they form. The copy
+owns its coordinates: the mesh may change after, $\mathcal{R}$ does not.
+\end{definition}
+
+\begin{definition}[the projection]
+\label{pj:def:proj}
+For $x \in \mathbb{R}^D$, the closest point of the reference is
+\begin{equation}
+  \label{pj:eq:pi}
+  \pi(x) = \operatorname*{arg\,min}_{y \in \Sigma} |y - x|_2 ,
+\end{equation}
+with ties broken by position: of two closest points $y \ne y'$, the
+one smaller in the order $(y_1, y_2, y_3)$, compared coordinate by
+coordinate. The projection moves each point $v$ of the mesh that is not
+kept and not on a face of the domain to $\pi(x_v)$, through
+\fn{hm\_vertex\_move}, which refuses a move off the domain or one that
+would make an edge longer than its cells (the point then stays).
+\end{definition}
+
+So the map is a closest-point map onto the faceted surface, not a
+parametric one: nothing records which old simplex a point came from, and
+only positions change (the point's fields stay with it). The minimum
+exists ($\Sigma$ is compact) and $\pi(x)$ is unique by the tie rule. The
+tie rule is not about rounding: two triangles sharing an edge can give
+the same distance, and which is seen first depends on the bins
+(section~\ref{pj:sec:grid}), which differ between processes.
+
+\begin{proposition}[the closest point of one simplex]
+\label{pj:prop:simplex}
+(a) A segment $[a, b]$: $\pi(p) = a + t (b - a)$ with $t = \min (1, \max
+(0, \frac{(p - a) \cdot (b - a)}{|b - a|^2}))$ ($t = 0$ if $a = b$).
+(b) A triangle $abc$, with
+\[
+  d_1 = \overline{ab} \cdot \overline{ap}, \;
+  d_2 = \overline{ac} \cdot \overline{ap}, \;
+  d_3 = \overline{ab} \cdot \overline{bp}, \;
+  d_4 = \overline{ac} \cdot \overline{bp}, \;
+  d_5 = \overline{ab} \cdot \overline{cp}, \;
+  d_6 = \overline{ac} \cdot \overline{cp},
+\]
+\[
+  v_a = d_3 d_6 - d_5 d_4, \quad v_b = d_5 d_2 - d_1 d_6, \quad v_c = d_1
+  d_4 - d_3 d_2
+\]
+($\overline{ab} = b - a$): if $v_a + v_b + v_c > 0$, $\pi(p)$ is the
+first that holds of
+\begin{center}
+\small
+\begin{tabular}{@{}l l@{}}
+  \toprule
+  condition & $\pi(p)$ (Voronoi region of) \\
+  \midrule
+  $d_1 \le 0, d_2 \le 0$ & $a$ \\
+  $d_3 \ge 0, d_4 \le d_3$ & $b$ \\
+  $v_c \le 0, d_1 \ge 0, d_3 \le 0$ & $a + \frac{d_1}{d_1 - d_3}\,
+    \overline{ab}$ (edge $ab$) \\
+  $d_6 \ge 0, d_5 \le d_6$ & $c$ \\
+  $v_b \le 0, d_2 \ge 0, d_6 \le 0$ & $a + \frac{d_2}{d_2 - d_6}\,
+    \overline{ac}$ (edge $ac$) \\
+  $v_a \le 0, d_4 - d_3 \ge 0, d_5 - d_6 \ge 0$ & $b + \frac{d_4 -
+    d_3}{(d_4 - d_3) + (d_5 - d_6)}\, \overline{bc}$ (edge $bc$) \\
+  otherwise & $a + \frac{v_b}{v_a + v_b + v_c}\, \overline{ab} +
+    \frac{v_c}{v_a + v_b + v_c}\, \overline{ac}$ (the face) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+and if $v_a + v_b + v_c \le 0$ (a flat triangle: in exact arithmetic
+$v_a + v_b + v_c = |\overline{ab}|^2 |\overline{ac}|^2 - (\overline{ab}
+\cdot \overline{ac})^2 = |\overline{ab} \times \overline{ac}|^2$), the
+nearest of the closest points of its three sides by
+(a).
+\end{proposition}
+\begin{proof}
+(a) The minimiser of the convex quadratic $|a + t(b - a) - p|^2$ over
+$t \in [0, 1]$ is the unconstrained one clamped. (b) Ericson
+\cite{ericson05}, section 5.1.5: the plane of the triangle is split into
+the Voronoi regions of its three vertices, three edges and the face;
+$d_1, \ldots, d_6$ are the dot products that place $p$'s foot in them,
+and $v_a, v_b, v_c$ divided by their sum $|\overline{ab} \times
+\overline{ac}|^2$ (Lagrange's identity) are the barycentric coordinates
+of the foot. A degenerate triangle has no face region; its closest point
+is on its boundary, the union of its sides.
+\end{proof}
+
+% ======================================================================
+\section{The grid of bins}
+\label{pj:sec:grid}
+
+\begin{definition}[the bins]
+\label{pj:def:bins}
+Let $B_i = [\ell_i, u_i]$ be the bounding box of $\sigma_i$,
+\[
+  h_{\mathcal{R}} = \max_i \max_d (u_{i,d} - \ell_{i,d}), \qquad
+  o_d = \min_i \ell_{i,d},
+\]
+($h_{\mathcal{R}} = 1$ if every simplex is a point), and the cell of a
+coordinate $c_d(x) = \lfloor (x_d - o_d) / h_{\mathcal{R}} \rfloor$,
+clamped to $21$ bits an axis. Simplex $i$ is listed in every cell $k$
+with $c_d(\ell_i) \le k_d \le c_d(u_i)$ on each axis: at most two a
+axis, as $u_{i,d} - \ell_{i,d} \le h_{\mathcal{R}}$, so at most $2^D$
+cells.
+\end{definition}
+
+\begin{algorithm}[H]
+  \caption{\fn{hm\_ref\_new (S)}: the reference and its bins}
+  \label{pj:alg:new}
+  \begin{algorithmic}[1]
+    \State copy the points of every top simplex of $S$ into $p$; boxes
+      $B_i$; $h_{\mathcal{R}}$, $o$
+    \For{each simplex $i$}
+      \For{each cell $k$ between $c(\ell_i)$ and $c(u_i)$}
+        \State append the pair $(\mathrm{key}(k), i)$
+          \Comment{a key: the three 21-bit indices}
+      \EndFor
+    \EndFor
+    \State sort the pairs by key, then by $i$
+    \State a hash table (open addressing) from each key to its run
+      $[f, l)$ of pairs
+  \end{algorithmic}
+\end{algorithm}
+
+Cost: $O(n \log n)$ for the sort, $O(n)$ memory (at most $2^D n$ pairs).
+The pairs are sorted by key \emph{and} element, so the order within a
+cell is the reference's own; across processes the references differ
+(section~\ref{pj:sec:part}), hence the tie rule.
+
+% ======================================================================
+\section{The search}
+\label{pj:sec:search}
+
+Write $Q_r(p)$ for the cube of cells within Chebyshev distance $r$ of
+$p$'s cell $c(p)$ (on the $D$ axes), and
+\begin{equation}
+  \label{pj:eq:out}
+  \omega_r(p) = \min_{d \le D} \min \big( p_d - (o_d + (c_d(p) - r)
+  h_{\mathcal{R}}),\; o_d + (c_d(p) + r + 1) h_{\mathcal{R}} - p_d \big),
+\end{equation}
+the distance from $p$ to the outside of $Q_r(p)$.
+
+\begin{algorithm}[H]
+  \caption{\fn{hm\_ref\_closest (R, p)}: rings of cells}
+  \label{pj:alg:closest}
+  \begin{algorithmic}[1]
+    \State $\beta \gets \infty$, $q \gets$ none; $r_{\max}$, the ring
+      that covers every cell of the reference
+    \For{$r = 0, 1, 2, \ldots$}
+      \For{each cell $k$ of $Q_r(p) \setminus Q_{r-1}(p)$ (the ring)}
+        \For{each simplex $i$ listed in $k$}
+          \If{$\mathrm{dist}(p, B_i)^2 > \beta$} \textbf{continue}
+            \Comment{its box is farther than the best}
+          \EndIf
+          \State $t \gets$ the closest point of $\sigma_i$ to $p$
+            (proposition~\ref{pj:prop:simplex})
+          \If{$|t - p|^2 < \beta$, or $= \beta$ and $t < q$ by
+            position}
+            \State $\beta \gets |t - p|^2$, $q \gets t$
+          \EndIf
+        \EndFor
+      \EndFor
+      \If{($\omega_r(p) > 0$ and $\beta \le \omega_r(p)^2$) or $r \ge
+        r_{\max}$} \textbf{break} \EndIf
+    \EndFor
+    \State \Return $q$
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[the search is exact]
+\label{pj:prop:search}
+Algorithm~\ref{pj:alg:closest} returns $\pi(p)$ of
+definition~\ref{pj:def:proj}.
+\end{proposition}
+\begin{proof}
+After ring $r$, every simplex listed in a cell of $Q_r(p)$ has been
+looked at or passed over because its box, which contains it, is farther
+than $\sqrt{\beta}$ (a simplex at distance exactly $\sqrt\beta$ is looked
+at: the test is strict). A simplex not listed in $Q_r(p)$ has its box,
+hence itself, outside the cube, at distance at least $\omega_r(p)$ from
+$p$ (the cube is convex and contains $p$). So when $\beta \le
+\omega_r^2$, no simplex left is nearer than the best; one as near is
+possible only when $\beta = \omega_r^2$, and then its closest point is
+on the cube's boundary, which the cells of the next ring hold, so the
+tie rule could differ. (The code's stop $\beta \le \omega_r^2$ admits
+this case; it needs a point exactly half a cell's width from its
+closest point on a cube face, and none of the tests' runs has met it.)
+At $r_{\max}$ every listed simplex has been seen. The comparison keeps
+the smaller distance, and of equal ones the smaller position, so the
+result does not depend on the order of the cells or within them.
+\end{proof}
+
+\textbf{Cost.} For a point at distance $\delta$ from $\Sigma$, the
+search stops at the first $r$ with $\omega_r \ge \delta$, so $r \le
+\lceil \delta / h_{\mathcal{R}} \rceil + 1$; after a smoothing pass
+$\delta$ is a fraction of an edge, so $r \le 1$: $3^D$ cells. Each cell
+holds the simplices whose box meets it. On a mesh of nearly equal
+elements that is a few; on an adaptive mesh, $h_{\mathcal{R}}$ is the
+\emph{largest} element, and a cell where elements are $2^{\ell}$ times
+smaller holds about $2^{\ell m}$ of them
+(section~\ref{pj:sec:opt}).
+
+% ======================================================================
+\section{The projection, and with the volume kept}
+\label{pj:sec:proj}
+
+\begin{algorithm}[H]
+  \caption{\fn{hm\_project (M, R, keep)}, one process}
+  \label{pj:alg:project}
+  \begin{algorithmic}[1]
+    \For{each point $v$ of $M$, in the order of the ids}
+      \If{$\mathit{keep}[v]$ or $v$ on a face of the domain}
+        \textbf{continue} \EndIf
+      \State $q \gets \pi(x_v)$ (algorithm~\ref{pj:alg:closest})
+      \If{$q \ne x_v$ and \fn{hm\_vertex\_move} $(v, q)$ accepts}
+        count $v$ \EndIf
+    \EndFor
+  \end{algorithmic}
+\end{algorithm}
+
+Points on a boundary or a junction are projected too (only the
+smoothing keeps them). Each point's target reads the reference only, not
+the other points, so the order does not matter (a Jacobi pass in
+effect).
+
+\textbf{With the volume} (\fn{project\_keep\_volume}, $m = D - 1$,
+\fn{hm\_remesh}'s volume option): each point $v$ with a volume gradient
+$\mathbf{g}_v$ is projected, its exact change $\Delta_v = \mathbf{g}_v
+\cdot (\pi(x_v) - x_v)$ recorded (the volume is linear in one point);
+$\Delta_v$ is shared equally by $v$ and its neighbours with a gradient,
+$\bar N(v)$; each $u$ then moves along $\mathbf{g}_u$ by $-G_u /
+|\mathbf{g}_u|^2\, \mathbf{g}_u$, $G_u = \sum_{v : u \in \bar N(v)}
+\Delta_v / |\bar N(v)|$. The volume is kept exactly, and the points end
+within a local average of the deficit from the reference
+(proposition~\ref{prop:proj}); a give-back that
+\fn{hm\_vertex\_move} refuses is summed into
+\fn{counts->unbalanced}.
+
+% ======================================================================
+\section{On a partitioned mesh}
+\label{pj:sec:part}
+
+\fn{part\_project}: each process $r$ builds its reference from the top
+simplices it holds, $\mathcal{R}_r = \{\sigma : \sigma \in
+\overline{\mathcal{A}_r}^{\,0}\}$ (the held set when the reference is
+taken), projects the points it owns ($\varrho(v) = r$), and sends the
+moves through \fn{part\_moves}, as the smoothing does; the move stays
+within two ghost cells (proposition~``a projected point stays within
+two ghost cells'' of \fn{hmesh.tex}).
+
+\begin{proposition}[the held reference suffices]
+\label{pj:prop:held}
+Let $v$ be owned by $r$, $x = x_v$ in a leaf of $r$, and $y^\ast$ the
+closest point of the whole reference $\Sigma$, on a simplex $\sigma$
+whose points have largest cell size $\eta(\sigma)$ (at the time the
+reference was taken). If $|y^\ast - x|_\infty \le \eta(\sigma) / 2$, then
+$\sigma \in \mathcal{R}_r$, and the projection on $r$ gives $v$ the
+position one process gives it.
+\end{proposition}
+\begin{proof}
+$\sigma$'s grown box $B(\sigma)$ (equation~\eqref{rf:eq:box}) contains
+every point within $\eta(\sigma)/2$ of $\sigma$ in each axis, hence $x$,
+which lies in a leaf of $r$: so $r \in \beta(\sigma)$, $\sigma \in
+\mathcal{A}_r$, and $r$ held it. $\Sigma_r \subseteq \Sigma$ contains
+$y^\ast$, so the closest point over $\Sigma_r$ is at distance $|y^\ast -
+x|$, and of the points at that distance in $\Sigma_r$ (a subset of those
+in $\Sigma$) the tie rule takes the smallest; $y^\ast$, the smallest of
+the larger set, is among them. The move and its refusal read only $v$'s
+star, which $r$ holds whole.
+\end{proof}
+
+The condition holds for a point that was a vertex of the reference, or
+a split's midpoint on it, and has since been moved by one smoothing pass
+only: $|y^\ast - x| \le |x^0 - x| < c_m \lambda h_{\min}$ ($\tfrac13
+h_{\min}$ on a surface with $\lambda = \tfrac12$, proposition~``a
+smoothed point stays'' of \fn{hmesh.tex}), below $\eta(\sigma)/2$ as
+$\eta(\sigma) \ge h_{\min}$. It is not proved for the points a collapse
+placed (off the old surface where it curves within an edge), nor for a
+second iteration's points, and it is not checked. The tests compare the
+meshes after the projection with one process's, bit for bit
+(section~\ref{pr:sec:tests}), and a check under
+\fn{-DHM\_REMESH\_CHECK} that the distance is below $\eta(\sigma) / 2$
+would make the proposition's hypothesis a test.
+
+% ======================================================================
+\section{Others' projections}
+\label{pj:sec:lit}
+
+\begin{itemize}
+  \item \emph{Isotropic remeshing.} Botsch and Kobbelt
+    \cite{botsch} end each iteration of split, collapse, flip and
+    tangential smoothing by projecting the points onto the original
+    surface, as here; their library \cite{pmp} finds the closest point
+    with a kd-tree of the reference triangles. Surazhsky and Gotsman
+    \cite{surazhsky03} keep the points on the surface by moving them in
+    a local parametrisation of the original instead of projecting after.
+  \item \emph{The closest point.} The Voronoi-region test for a point
+    and a triangle is Ericson's \cite{ericson05}. The search structure
+    is the usual choice between a hierarchy of boxes (a BVH or kd-tree,
+    $O(\log n)$ a query on any mesh) and a uniform grid or spatial hash
+    (Teschner et al.\ \cite{teschner03}; $O(1)$ a query when the
+    elements are of one size); this code takes the grid.
+  \item \emph{When the map is well defined.} The closest point on a set
+    is unique and Lipschitz within its reach (Federer
+    \cite{federer59}): a point nearer to a $C^2$ surface than the
+    smallest radius of curvature, or than half the gap between two
+    sheets, has one closest point. On a faceted surface the reach is
+    zero at the edges (points with two closest facets exist arbitrarily
+    near), which is why the tie rule is needed; with two sheets closer
+    than a point's move, the projection can put the point on the wrong
+    sheet. The closest point method of Ruuth and Merriman
+    \cite{ruuth08} builds on the same map, for PDEs on surfaces.
+  \item \emph{Front tracking.} In front tracking for multiphase flow
+    (Tryggvason et al.\ \cite{tryggvason01}; FronTier, Du et al.\
+    \cite{du06}) the front is redistributed by splits, merges and
+    flips, with points kept on the front by local interpolation rather
+    than a frozen reference. Jiao's face offsetting \cite{jiao07}
+    smooths a moving interface in the null space of its local normal
+    quadric, so that smoothing does not move points off a smooth
+    surface at first order; Brochu and Bridson \cite{brochu} use that
+    null-space smoothing in El~Topo. A higher-order reference (fitted
+    quadrics, a subdivision surface) would project onto a smooth
+    surface instead of facets (section~\ref{sec:smooth} lists it).
+\end{itemize}
+
+% ======================================================================
+\section{The collapse call, profiled}
+\label{pj:sec:collapse}
+
+The collapse is 69 to 73\,\% of the six calls in the strong run
+(section~\ref{pr:sec:rerun-corners}). Profiled as the flips were
+(section~\ref{pr:sec:flipprof}), 2026-12-16: timers in a copy of
+\fn{part\_collapse\_short ()} and of the refresh
+(\fn{-DHM\_COLLAPSE\_PROFILE}), the strong problem (1\,295\,022
+triangles, 330\,678 collapses on every $npe$), three runs an $npe$, the
+median run, the mean process. The timers cost under 1\,\% (34.33
+against 34.11\,s on one process). \emph{On battery}: the call takes
+1.67 times its time on mains (34.1 against 20.5\,s on one process), and
+computation slows more than messages, so the speedups below are higher
+than on mains (4.44 on 8 here, 3.75 there); read the shares.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  phase (s, the mean process) & 1 & 2 & 4 & 8 \\
+  \midrule
+  the candidates' tests & 13.20 & 6.50 & 3.26 & 1.67 \\
+  the candidates' regions and tags & 5.29 & 2.56 & 1.27 & 0.65 \\
+  the winners chosen (regions again, the busy list) & 5.45 & 2.68 &
+    1.32 & 0.69 \\
+  the collapses made, records, closures & 4.18 & 3.11 & 1.57 & 0.82 \\
+  \quad of which the holders of the tops, before and after & 0.95 &
+    1.52 & 0.78 & 0.42 \\
+  owners, drops, forgetting kept results, the short list & 5.28 & 2.68
+    & 1.39 & 0.79 \\
+  the rest of the rounds (pushes, replays, owners at the end) & 0.47 &
+    0.28 & 0.18 & 0.14 \\
+  the refresh & 0.39 & 0.44 & 0.26 & 0.17 \\
+  waits: the tags', the records' exchanges, the sum & 0 & 0.13 & 0.87
+    & 0.97 \\
+  the tags' nearby peers (box tests) & 0 & 1.20 & 1.54 & 1.82 \\
+  \midrule
+  the call & 34.26 & 19.58 & 11.67 & 7.71 \\
+  \quad MB sent (of which the tags) & 0 & 21.9 (19.6) & 50.5 (45.3) &
+    83.1 (74.6) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Counts, the same on every $npe$: 30 rounds; 4\,858\,780
+candidates over the rounds for 330\,678 collapses (6.8\,\% win), 6.5
+times the 741\,889 of the first round, each round about 0.88 of the one
+before; 6\,157\,930 tests run (a test is run again where a collapse
+forgot its result); about 9.8 million points tagged. On 8, the busiest
+process has 695\,602 candidates against a mean of 607\,347 (+15\,\%),
+and its candidates take 2.63\,s against 1.92 for the least.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xmin=1, xmax=8, ymin=0, ymax=36,
+    xlabel={processes $npe$}, ylabel={time (s), the mean process},
+    stack plots=y, area style, enlarge x limits=false,
+    grid=major, grid style={gray!20}, axis on top,
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west}, reverse legend]
+  \addplot[fill=gray!45, draw=gray!70!black] coordinates
+    {(1,0.4723) (2,0.2821) (4,0.1835) (8,0.1434)} \closedcycle;
+  \addlegendentry{the rest of the rounds}
+  \addplot[fill=teal!45, draw=teal!70!black] coordinates
+    {(1,13.1974) (2,6.4982) (4,3.2579) (8,1.6682)} \closedcycle;
+  \addlegendentry{the candidates' tests}
+  \addplot[fill=cyan!30, draw=cyan!60!black] coordinates
+    {(1,5.2860) (2,2.5611) (4,1.2698) (8,0.6493)} \closedcycle;
+  \addlegendentry{the candidates' regions and tags}
+  \addplot[fill=blue!35, draw=blue!70!black] coordinates
+    {(1,5.4539) (2,2.6813) (4,1.3240) (8,0.6845)} \closedcycle;
+  \addlegendentry{the winners chosen}
+  \addplot[fill=violet!35, draw=violet!70!black] coordinates
+    {(1,4.1811) (2,3.1089) (4,1.5657) (8,0.8194)} \closedcycle;
+  \addlegendentry{the collapses made, records}
+  \addplot[fill=green!35!black!25, draw=green!40!black] coordinates
+    {(1,5.2805) (2,2.6833) (4,1.3894) (8,0.7865)} \closedcycle;
+  \addlegendentry{owners, drops, forgetting, the short list}
+  \addplot[fill=orange!45, draw=orange!70!black] coordinates
+    {(1,0.3877) (2,0.4379) (4,0.2593) (8,0.1654)} \closedcycle;
+  \addlegendentry{the refresh}
+  \addplot[fill=yellow!60, draw=yellow!50!black] coordinates
+    {(1,0.0002) (2,0.1324) (4,0.8741) (8,0.9683)} \closedcycle;
+  \addlegendentry{waits: tags, records, the sum}
+  \addplot[fill=red!55, draw=red!70!black] coordinates
+    {(1,0.0000) (2,1.1990) (4,1.5432) (8,1.8219)} \closedcycle;
+  \addlegendentry{the tags' nearby peers (box tests)}
+  \addlegendimage{black, thick, dashed, area legend=false, line legend}
+  \addlegendentry{$T(1)/npe$}
+  \addlegendimage{black, thick, dotted, area legend=false, line legend}
+  \addlegendentry{$T(2)/(npe/2)$}
+\end{axis}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=36,
+    hide axis]
+  \addplot[black, thick, dashed, no markers, domain=1:8, samples=20]
+    {34.2591 / x};
+  \addplot[black, thick, dotted, no markers, domain=2:8, samples=20]
+    {19.5843 * 2 / x};
+\end{axis}
+\end{tikzpicture}
+\caption{The collapse call by phase, stacked (the mean process; the top
+line is the sum, 34.26, 19.58, 11.67, 7.71\,s; on battery). The six bands
+under the refresh are the rounds' work, which divides: 33.9\,s on one
+process, 4.8 on 8, close to the dashed line. Above them, what does not:
+the waits (yellow) and the box tests that find each tagged point's
+nearby peers (red), 2.8\,s of the 3.4 the call is above $T(1)/8$. Dashed:
+$T(1)/npe$; dotted: $T(2)/(npe/2)$.}
+\label{pj:fig:collapsestack}
+\end{figure}
+
+\textbf{What it shows.}
+\begin{itemize}
+  \item \emph{The rounds divide.} Every phase of the rounds' own work
+    falls about as $1/npe$ from 2 to 8 processes.
+  \item \emph{The overhead on 8 is two things.} $T(8) - T(1)/8 =
+    3.43$\,s: the nearby peers' box tests 1.82\,s (they grow: 1.20,
+    1.54, 1.82 on 2, 4, 8, as each process has more peers), the waits
+    0.97\,s (the imbalance), the holders' box tests about 0.30 and the
+    refresh about 0.12.
+  \item \emph{The nearby peers.} \fn{near\_peers ()} grows a box of
+    radius $h + \ell_{\min}$ about each tagged point and tests it
+    against each peer with \fn{hm\_part\_box\_meets\_rank}, $2^D$
+    corner lookups a peer: tagged points $\times$ peers $\times 2^D$.
+  \item \emph{The rounds cost one process too.} 70\,\% of the
+    one-process call is work repeated round after round: the tests
+    (13.2\,s), the winners' regions (5.5\,s), forgetting (2.5\,s). It
+    divides, so it does not hurt the scaling, but it is the largest
+    absolute cost, and the reason the collapse is three quarters of the
+    loop.
+\end{itemize}
+
+% ======================================================================
+\section{Optimisations possible}
+\label{pj:sec:opt}
+
+None tried. Ordered by the time at stake on 8 processes in the strong
+run; ``same meshes'' means the result is bit for bit what it is now.
+
+\begin{center}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}r X >{\raggedright\arraybackslash}p{3.0cm}
+    >{\raggedright\arraybackslash}p{2.0cm}
+    >{\raggedright\arraybackslash}p{2.3cm}@{}}
+  \toprule
+  & what & at stake (8) & work & meshes \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{The collapse call}} \\
+  1 & \fn{near\_peers ()}: one corner pass for every peer
+    (\fn{hm\_part\_box\_reach}) in place of one a peer. The box is
+    under $4h$ wide, the leaves it meets at least $8h$, so the corner
+    rule holds (lemma~\ref{rf:lem:corners}) & $\approx$1.5\,s of 1.82
+    (battery) & one function & same \\
+  2 & a point whose box lies in the process's own leaves needs no test
+    (most points are far from the cut): one test of the box against
+    $r$'s own key range first, or tags only for points within a radius
+    of a leaf with a peer beside it & most of what 1 leaves & small &
+    same \\
+  3 & tags sent only where they changed: a candidate whose region and
+    key are unchanged sends nothing; the receivers keep the last tag
+    and drop it where a point changed & 75 of 83\,MB, part of the 0.63\,s
+    wait & moderate & same \\
+  4 & each candidate's region and tag kept between rounds, made again
+    only where kept results were forgotten (now walked twice a round,
+    4.86 million times) & part of 10.7\,s on one process, a third of
+    the call at every $npe$ & moderate & same \\
+  5 & forget fewer results: now every edge of the tops at a changed
+    point and at its neighbours (two rings); only those whose tests read
+    a changed point, once that set is proved & part of 13.2 + 2.5\,s on
+    one process & moderate & same, if proved \\
+  6 & more winners a round: 6.8\,\% win, 30 rounds, each 0.88 of the one
+    before. A key with less dependence between neighbours (finer length
+    classes, Luby's random priorities \cite{luby}), or a process
+    deciding its interior candidates greedily in one pass & the largest:
+    the rounds' work is 6.5 times the first round's & larger &
+    \emph{change} (the same on every $npe$; references made again,
+    quality checked) \\
+  7 & the holders of the tops before and after each collapse: the
+    refresh's masks where a top did not change, or no test for a top
+    inside $r$'s leaves & $\approx$0.3\,s & small--moderate & same \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{Across the calls}} \\
+  8 & load balance: the most loaded process holds 15--17\,\% more than
+    the mean, the waits in every call and a cap of 0.85 on the
+    efficiency; a partition weighted by the mesh's edges a leaf &
+    $\approx$1\,s of the collapse; every call & libb-amr's partition:
+    the user's decision & same \\
+  9 & the deferred refresh exposed (\fn{P->deferred}; how is the user's
+    decision) & 0.5\,s (weak, 8) & small & same \\
+  10 & a refresh by changes (algorithm~\ref{rf:alg:changes}) & the
+    refresh, 0.11--0.17\,s; more when it runs every step & moderate &
+    same \\
+  11 & origin, size and cell sizes read once a box test & a constant in
+    every test & small & same \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{The other calls}} \\
+  12 & the splits' records: their box tests of the old triangles by
+    one corner pass for every peer, as 1 & part of 0.55\,s & small &
+    same \\
+  13 & the projection's reference: bins by level (or the tree's leaves)
+    so a cell of an adaptive mesh holds few elements
+    (section~\ref{pj:sec:search}); the reference kept between calls
+    where the held set did not change & small now (0.40\,s on 8, all
+    of the projection) & moderate & same \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{An order.} 1 and 2 first: an hour's work, the same meshes, and
+they remove the one phase that grows with $npe$. Then 3 and 4, the
+bytes and the repeated work. Then 6, if meshes that change are
+accepted. 8 and 9 wait on decisions. The profile should be run again on
+mains power before and after each.
