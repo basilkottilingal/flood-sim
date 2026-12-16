@@ -2528,9 +2528,7 @@ static uint64_t top_holders_h (HmPart * P, int np, const int * peer,
   }
   double lo[3], hi[3];
   if (top_box_h (M, t, lo, hi, hcell) == 0)
-    for (int q = 0; q < np; q++)
-      if (!(mask >> q & 1) && hm_part_box_meets_rank (P, peer[q], lo, hi))
-        mask |= (uint64_t) 1 << q;
+    mask |= hm_part_box_reach (P, np, peer, lo, hi);   /* every peer */
   return mask;
 }
 

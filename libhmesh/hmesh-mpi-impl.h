@@ -70,6 +70,8 @@
   /* the owned simplices first, in the curve's order, and the id map
      rebuilt: the refresh without its box tests and coface counts */
   int  hm_part_compact (HmPart * P);
+  uint64_t hm_part_box_reach (const HmPart * P, int np, const int * peers,
+                              const double * lo, const double * hi);
   int  hm_part_refresh (HmPart * P);
   /* 1 if the box [lo, hi] meets one of rank's leaves (by the keys) */
   int  hm_part_box_meets_rank (const HmPart * P, int rank,

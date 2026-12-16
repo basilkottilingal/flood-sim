@@ -4,6 +4,7 @@
 *.out
 *.toc
 fig-part3d.tex
+fig-held3d.tex
 callgraph.dot
 fig-callgraph-legend.tex
 __pycache__/

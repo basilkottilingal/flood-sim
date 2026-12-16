@@ -27,9 +27,13 @@
   ..         half the largest cell size at its points (one step's largest
   ..         move), meets one of r's leaves
   ..
-  .. with every simplex its faces and points. The box test walks the Morton
-  .. tree from the root, deciding a node by its key range against K: no
-  .. lookup, exact.
+  .. with every simplex its faces and points. The box test reads the owners
+  .. of the box's 2^D corners in K: a leaf wider than the box and meeting
+  .. it holds a corner, and grown boxes are narrower than the leaves they
+  .. meet, so this is exact (checked against a walk of the Morton tree
+  .. under -DHM_REMESH_CHECK). It is enough to test the maximal simplices
+  .. (the tops, and any with no coface, as a lone point): the closure of
+  .. those reached is the held set.
   ..
   .. Cofaces. Each held simplex below the top keeps n_f, the number of its
   .. cofaces in the whole mesh; a half whose facet has fewer held cofaces

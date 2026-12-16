@@ -13,12 +13,12 @@ all: $(DOCS:=.pdf)
 
 clean:
 	rm -f $(DOCS:=.pdf) $(DOCS:=.aux) $(DOCS:=.log) $(DOCS:=.out) \
-	  $(DOCS:=.toc) fig-part3d.tex \
+	  $(DOCS:=.toc) fig-part3d.tex fig-held3d.tex \
 	  fig-callgraph.pdf fig-callgraph-legend.tex callgraph.dot
 
 hmesh.pdf: fig-part3d.tex
 
-remesh.pdf: $(wildcard remesh/*.tex)
+remesh.pdf: $(wildcard remesh/*.tex) fig-held3d.tex
 
 callgraph.pdf: fig-callgraph.pdf
 
@@ -29,5 +29,8 @@ fig-callgraph.pdf: callgraph.py $(wildcard ../*.c ../*.h)
 
 fig-part3d.tex: fig-part3d.py
 	python3 fig-part3d.py
+
+fig-held3d.tex: fig-held3d.py fig-part3d.py
+	python3 fig-held3d.py
 
 .PHONY: all clean

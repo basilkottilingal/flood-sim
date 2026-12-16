@@ -112,8 +112,10 @@ int hm_part_point_owner (const HmPart * P, const double * x)
   return owner_of_key (T, point_key (x));
 }
 
+#ifdef HM_REMESH_CHECK
 /* the box [lo, hi] meets the node (level, i) and its key range is
-   partly or wholly this process's */
+   partly or wholly this process's: a walk from the root, kept to check
+   the corners against */
 static int meets (int rank, const TreePartition * T, int level,
                   const long * i, const double * lo, const double * hi)
 {
@@ -141,6 +143,60 @@ static int meets (int rank, const TreePartition * T, int level,
   }
   return 0;
 }
+#endif
+
+/*
+.. The processes whose leaves the closed box [lo, hi] meets, from its
+.. corners alone: a leaf wider than the box on every axis and meeting it
+.. holds one of its 2^D corners (on each axis an interval longer than
+.. [lo, hi] and meeting it holds lo or hi). Grown boxes are narrower than
+.. 2 eta, eta the largest cell at their points, and the leaves they meet
+.. are 8 eta wide at least (16 cells, one level finer at most), so the
+.. owners of the corners are exactly the processes met (doc/remesh.tex,
+.. "Corner probes"). The box is closed: at a corner on a cell face, lo
+.. takes the lower cell and hi the upper, so a leaf that only touches the
+.. box is met. n distinct owners into r; 0 if the box misses the domain
+*/
+static int corner_owners (const TreePartition * T, const double * lo,
+                          const double * hi, int * r)
+{
+  int n = 0, L = tree_get_depth_max ();
+  double h0 = tree_get_size ();
+  long N = 1L << L, il[3] = { 0, 0, 0 }, ih[3] = { 0, 0, 0 };
+  for (int d = 0; d < D; d++) {
+    double o = tree_get_origin (d);
+    if (hi[d] < o || lo[d] > o + h0)
+      return 0;
+    double a = ceil ((lo[d] - o) / h0 * (double) N) - 1.;
+    double b = floor ((hi[d] - o) / h0 * (double) N);
+    il[d] = a < 0. ? 0 : a >= (double) N ? N - 1 : (long) a;
+    ih[d] = b < 0. ? 0 : b >= (double) N ? N - 1 : (long) b;
+  }
+  for (int c = 0; c < 1 << D; c++) {
+    long i[3] = { 0, 0, 0 };
+    for (int d = 0; d < D; d++)
+      i[d] = c >> d & 1 ? ih[d] : il[d];
+    int q = owner_of_key (T, tree_morton_key (index_of (L, i))), dup = 0;
+    for (int j = 0; j < n; j++)
+      dup |= r[j] == q;
+    if (!dup)
+      r[n++] = q;
+  }
+#ifdef HM_REMESH_CHECK
+  for (int q = 0; q < T->npe; q++) {   /* the walk agrees, every process */
+    long root[3] = { 0, 0, 0 };
+    int in = 0;
+    for (int j = 0; j < n; j++)
+      in |= r[j] == q;
+    if (in != meets (q, T, 0, root, lo, hi)) {
+      fprintf (stderr, "hmesh-mpi: the corners of a box and the walk "
+               "differ for process %d\n", q);
+      abort ();
+    }
+  }
+#endif
+  return n;
+}
 
 /* the box meets one of process rank's leaves */
 static int box_meets_rank (const HmPart * P, int rank, const double * lo,
@@ -158,8 +214,29 @@ static int box_meets_rank (const HmPart * P, int rank, const double * lo,
     }
     return 1;
   }
-  long root[3] = { 0, 0, 0 };
-  return meets (rank, T, 0, root, lo, hi);
+  int r[8], n = corner_owners (T, lo, hi, r);
+  for (int j = 0; j < n; j++)
+    if (r[j] == rank)
+      return 1;
+  return 0;
+}
+
+/* the peers whose leaves the box meets, bit i for peers[i]: every peer
+   from one set of corners */
+uint64_t hm_part_box_reach (const HmPart * P, int np, const int * peers,
+                            const double * lo, const double * hi)
+{
+  const TreePartition * T = tree_get_partition ();
+  if (!T)
+    return 0;
+  int r[8], n = corner_owners (T, lo, hi, r);
+  uint64_t mask = 0;
+  for (int j = 0; j < n; j++)
+    if (r[j] != P->rank)
+      for (int i = 0; i < np; i++)
+        if (peers[i] == r[j])
+          mask |= (uint64_t) 1 << i;
+  return mask;
 }
 
 int hm_part_box_meets (const HmPart * P, const double * lo,
@@ -812,9 +889,10 @@ static int insert_entries (HmPart * P, int nb, Buf * recv, Ids * seen)
   return bad;
 }
 
-/* S5 and S6: the refresh. Who must hold each simplex: the peers whose
-   leaves its grown box meets, or that own it (A_r), closed under faces
-   from the top down; each owner sends what it owns; the receivers add,
+/* S5 and S6: the refresh. Who must hold each simplex: for each top, the
+   peers whose leaves its grown box meets (its corners' owners) or that
+   own it, closed under faces from the top down (a face is held where a
+   coface top is: the closure of the tops reached is A_r's); each owner sends what it owns; the receivers add,
    and drop what they neither own nor were sent; owned first again */
 static int refresh (HmPart * P)
 {
@@ -827,18 +905,25 @@ static int refresh (HmPart * P)
     return 1;
   }
   uint64_t * mask[HM_LEVELS] = { NULL };
-  for (int k = m; k >= 0; k--) {
+  for (int k = m; k >= 0; k--)
     mask[k] = grab (hm_end (M, k), sizeof (uint64_t));
-    if (!np)
-      continue;
+  for (int k = m; k >= 0 && np; k--) {   /* the maximal simplices' masks
+                                         (the tops, and a simplex with no
+                                         coface held, as a lone point):
+                                         their closure is every held set
+                                         (doc/remesh.tex, "masks from the
+                                         tops") */
     const int32_t * o = owners (P, k);
     hm_foreach (M, k, s) {
+      if (k < m && hm_use (M, k, s) != HM_NONE)
+        continue;                     /* a face of a held coface */
       double lo[3], hi[3];
-      int boxed = grown_box (P, k, s, lo, hi) == 0;
-      for (int i = 0; i < np; i++)
-        if (o[s] == peers[i] ||
-            (boxed && box_meets_rank (P, peers[i], lo, hi)))
-          mask[k][s] |= (uint64_t) 1 << i;
+      uint64_t b = grown_box (P, k, s, lo, hi) == 0 ?
+        hm_part_box_reach (P, np, peers, lo, hi) : 0;
+      for (int i = 0; i < np; i++)    /* the owner's: a box not made */
+        if (o[s] == peers[i])
+          b |= (uint64_t) 1 << i;
+      mask[k][s] = b;
     }
   }
   for (int k = m; k >= 1; k--)

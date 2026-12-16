@@ -1480,3 +1480,200 @@ the flip call would be 0.41\,s on 8 here, but the one refresh left a
 sequence still pays the masks. Then the holders in the winners and the
 tags' receivers, both box tests or star reads that one process does not
 make.
+
+% ======================================================================
+\section{Both runs with box tests by corners, 2026-12-16}
+\label{pr:sec:rerun-corners}
+
+After the box tests by corners went into the library (chapter on the
+refresh, section~\ref{rf:sec:corners-lib}): every box test reads the
+owners of the box's $2^D$ corners in place of a walk from the root for
+each peer, and the refresh's masks start from the maximal simplices only.
+The same scripts and machine as on 2026-12-15 (section~\ref{pr:sec:rerun}),
+on mains power, three runs an $npe$, the median (spread at most 3\,\%,
+5 to 9\,\% for the 0.2\,s calls on one process); the 2026-12-15 medians
+beside them. The operations made are the same as then on every $npe$
+(strong: 296\,936 splits, 330\,678 collapses, 128\,565 flips;
+\fn{hm\_check} passed), so the meshes are too.
+
+\textbf{Strong scaling} (1\,295\,022 triangles; a refresh in each call;
+time in s):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r@{}}
+  \toprule
+  & \multicolumn{4}{c}{corners (2026-12-16)} &
+    \multicolumn{4}{c}{walks (2026-12-15)} \\
+  call & 1 & 2 & 4 & 8 & 1 & 2 & 4 & 8 \\
+  \midrule
+  the step & 1.88 & 1.17 & 0.76 & 0.56 & 1.83 & 1.37 & 1.06 & 0.94 \\
+  split & 1.52 & 1.28 & 0.81 & 0.55 & 1.51 & 1.58 & 1.27 & 1.16 \\
+  collapse & 20.48 & 12.06 & 7.66 & 5.47 & 20.57 & 12.02 & 7.91 & 5.82 \\
+  flip & 0.96 & 0.88 & 0.55 & 0.38 & 0.97 & 1.08 & 0.87 & 0.80 \\
+  smooth & 1.98 & 1.20 & 0.77 & 0.56 & 1.98 & 1.42 & 1.06 & 0.92 \\
+  project & 1.15 & 0.78 & 0.52 & 0.40 & 1.14 & 0.98 & 0.81 & 0.76 \\
+  \midrule
+  all six & 27.96 & 17.37 & 11.07 & 7.92 & 27.99 & 18.44 & 12.98 & 10.40 \\
+  \quad speedup & 1.00 & 1.61 & 2.53 & 3.53 & 1.00 & 1.52 & 2.16 & 2.69 \\
+  \quad efficiency & 1.00 & 0.80 & 0.63 & 0.44 & 1.00 & 0.76 & 0.54 &
+    0.34 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent One process is unchanged (27.96 against 27.99\,s): it makes no
+box test of a peer. On 8 processes the six calls take 24\,\% less (10.40
+to 7.92\,s) and the speedup goes from 2.69 to 3.53, as the back-to-back
+comparison of section~\ref{rf:sec:corners} found (3.51). The calls that
+are mostly a refresh gain most: on 8, the flip 0.80 to 0.38\,s, the split
+1.16 to 0.55, the step 0.94 to 0.56, the smoothing and projection 0.92 to
+0.56 and 0.76 to 0.40; the collapse 5.82 to 5.47 ($-6\,\%$), its rounds
+being the cost, not the box tests.
+
+\textbf{The overhead, apart} ($O(npe) = T(npe) - T(1)/npe$, s; its share
+of $T(npe)$ in brackets):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{$O$, corners} & \multicolumn{3}{c}{$O$, walks} \\
+  call & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  the step & 0.22 & 0.29 & 0.33 & 0.46 & 0.60 & 0.72 \\
+  split & 0.53 & 0.43 & 0.36 & 0.82 & 0.90 & 0.97 \\
+  collapse & 1.82 & 2.54 & 2.91 & 1.73 & 2.76 & 3.25 \\
+  flip & 0.40 & 0.31 & 0.26 & 0.60 & 0.63 & 0.67 \\
+  smooth & 0.21 & 0.28 & 0.31 & 0.43 & 0.57 & 0.67 \\
+  project & 0.21 & 0.23 & 0.26 & 0.41 & 0.52 & 0.62 \\
+  \midrule
+  all six & 3.39 (20\,\%) & 4.08 (37\,\%) & 4.42 (56\,\%) & 4.44 (24\,\%)
+    & 5.99 (46\,\%) & 6.90 (66\,\%) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent $O$ on 8 falls by 2.48\,s ($-36\,\%$). For the split and flip
+calls it now falls as the processes grow (0.53, 0.43, 0.36\,s for the
+splits): what remains of their overhead divides, where with the walks it
+grew. The collapses' $O$ is two thirds of what is left on 8 (2.91 of
+4.42\,s): their rounds' waits and work, and the imbalance (the most loaded
+rank holds 17\,\% more than the mean, $0.17\,T(1)/8 = 0.59$\,s of the
+4.42).
+
+\textbf{Weak scaling} (about 300 thousand triangles a process; time in s,
+$E = T(1)/T(npe)$):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{a refresh in each call} &
+    \multicolumn{3}{c}{deferred, one refresh} &
+    \multicolumn{3}{c}{walks, 2026-12-15 ($E$)} \\
+  call & 2 & 4 & 8 & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  the step, time & 0.53 & 0.76 & 0.90 & 0.53 & 0.76 & 0.90 & & & \\
+  \quad $E$ & 1.07 & 0.75 & 0.63 & 1.05 & 0.73 & 0.62 & 0.92 & 0.54 &
+    0.38 \\
+  split, time & 0.78 & 0.81 & 1.36 & 0.63 & 0.63 & 1.14 & & & \\
+  \quad $E$ & 0.44 & 0.42 & 0.25 & 0.49 & 0.50 & 0.27 & 0.36 & 0.27 &
+    0.13 \\
+  collapse, time & 6.32 & 7.67 & 11.19 & 6.17 & 7.41 & 10.83 & & & \\
+  \quad $E$ & 0.79 & 0.65 & 0.44 & 0.76 & 0.63 & 0.43 & 0.76 & 0.62 &
+    0.42 \\
+  flip, time & 0.56 & 0.56 & 0.96 & 0.46 & 0.44 & 0.80 & & & \\
+  \quad $E$ & 0.38 & 0.38 & 0.22 & 0.40 & 0.42 & 0.23 & 0.31 & 0.24 &
+    0.11 \\
+  the refresh, time & & & & 0.13 & 0.17 & 0.26 & & & \\
+  \midrule
+  the three (and the refresh) & 7.66 & 9.04 & 13.51 & 7.39 & 8.64 & 13.03
+    & & & \\
+  \quad $E$ & 0.72 & 0.61 & 0.41 & 0.70 & 0.60 & 0.40 & 0.68 & 0.54 &
+    0.34 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent On one process: the step 0.57, split 0.34, collapse 4.98, flip
+0.21\,s (the three 5.53); deferred 0.31, 4.66, 0.19 and the refresh 0.03
+(5.19). With the walks, the three took 8.04, 10.09, 16.06\,s on 2, 4, 8
+processes; now 7.66, 9.04, 13.51 ($-16\,\%$ on 8), $E$ on 8 from 0.34 to
+0.41. The split and flip calls are 1.9 times faster on 8 (2.55 to 1.36\,s,
+1.80 to 0.96), the step 1.7 times (1.53 to 0.90). The deferred refresh
+alone went from 1.01 to 0.26\,s on 8, so deferring now saves less: 0.48\,s
+on 8 (13.51 to 13.03), against 2.13\,s with the walks (16.06 to 13.93).
+The collapses are 83\,\% of the three on 8 and scale as before ($E$ 0.44):
+they are what remains.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=2.2cm},
+    width=0.44\linewidth, height=0.36\linewidth,
+    xlabel={processes $npe$}, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xmin=0.9, xmax=9, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(0.5,-0.25)}, anchor=north, legend columns=2}]
+  \nextgroupplot[xmode=log, ymode=log, ylabel={time (s)}, ymin=0.3,
+      ymax=40, ytick={0.5,1,2,5,10,20}, yticklabels={0.5,1,2,5,10,20},
+      title={\small strong, 1.3 million triangles}]
+  \addplot[black, thick, mark=*] coordinates
+    {(1,27.96) (2,17.37) (4,11.07) (8,7.92)};
+  \addlegendentry{all six, corners}
+  \addplot[black, thick, dashed, mark=o, mark options={solid}] coordinates
+    {(1,27.99) (2,18.44) (4,12.98) (8,10.40)};
+  \addlegendentry{all six, walks}
+  \addplot[blue, thick, mark=square*] coordinates
+    {(1,0.96) (2,0.88) (4,0.55) (8,0.38)};
+  \addlegendentry{flip, corners}
+  \addplot[blue, thick, dashed, mark=square, mark options={solid}]
+    coordinates {(1,0.97) (2,1.08) (4,0.87) (8,0.80)};
+  \addlegendentry{flip, walks}
+  \addplot[red, thick, mark=triangle*] coordinates
+    {(1,1.52) (2,1.28) (4,0.81) (8,0.55)};
+  \addlegendentry{split, corners}
+  \addplot[red, thick, dashed, mark=triangle, mark options={solid}]
+    coordinates {(1,1.51) (2,1.58) (4,1.27) (8,1.16)};
+  \addlegendentry{split, walks}
+  \addplot[orange!85!black, thick, mark=pentagon*] coordinates
+    {(1,20.48) (2,12.06) (4,7.66) (8,5.47)};
+  \addlegendentry{collapse, corners}
+  \addplot[orange!85!black, thick, dashed, mark=pentagon,
+    mark options={solid}] coordinates
+    {(1,20.57) (2,12.02) (4,7.91) (8,5.82)};
+  \addlegendentry{collapse, walks}
+  \addplot[black!60, dotted, line width=1.1pt, domain=1:8, samples=2] {27.96 / x};
+  \addlegendentry{ideal, all six}
+  \nextgroupplot[xmode=log, ylabel={efficiency $T(1)/T(npe)$},
+      ymin=0, ymax=1.1, title={\small weak, $\approx$300 thousand a
+      process}]
+  \addplot[black, thick, mark=*] coordinates
+    {(1,1) (2,0.72) (4,0.61) (8,0.41)};
+  \addlegendentry{the three, corners}
+  \addplot[black, thick, dashed, mark=o, mark options={solid}]
+    coordinates {(1,1) (2,0.68) (4,0.54) (8,0.34)};
+  \addlegendentry{the three, walks}
+  \addplot[teal, thick, mark=diamond*] coordinates
+    {(1,1) (2,1.07) (4,0.75) (8,0.63)};
+  \addlegendentry{the step, corners}
+  \addplot[teal, thick, dashed, mark=diamond, mark options={solid}]
+    coordinates {(1,1) (2,0.92) (4,0.54) (8,0.38)};
+  \addlegendentry{the step, walks}
+  \addplot[red, thick, mark=triangle*] coordinates
+    {(1,1) (2,0.79) (4,0.65) (8,0.44)};
+  \addlegendentry{collapses, corners}
+  \addplot[black!60, dotted, line width=1.1pt, domain=0.9:9, samples=2] {1};
+  \addlegendentry{ideal, $E = 1$}
+\end{groupplot}
+\end{tikzpicture}
+\caption{Both runs with box tests by corners (2026-12-16, solid) against
+the walks of 2026-12-15 (dashed). Left: the strong run's time, log-log,
+all six calls, the collapses (73 to 69\,\% of them), and the two calls
+that are mostly a refresh; dotted, the ideal from one process. Right: the
+weak run's efficiency, the split, collapse and flip calls together (a
+refresh in each), the step, and the collapses alone; dotted, the ideal $E
+= 1$.}
+\label{pr:fig:rerun-corners}
+\end{figure}

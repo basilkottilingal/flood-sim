@@ -537,8 +537,11 @@ of its stages are done.
   rule).
 - **Held sets (stage 1).** Process r holds the closure of the simplices it
   owns and of those whose box, grown by half the largest cell at their
-  points, meets one of its leaves. The box test walks the Morton tree
-  against the partition's keys: exact, no lookup. Each simplex below the
+  points, meets one of its leaves. The box test reads the owners of the
+  box's 2^D corners in the partition's keys (below, "box tests by
+  corners"), and the refresh tests the maximal simplices only (the tops
+  and any simplex with no coface, as a lone point), their closure giving
+  the rest. Each simplex below the
   top keeps its coface count in the whole mesh, so halves cut by the
   partition are known (`hm_part_half_cut ()`). Storage owned first, each
   level along the curve: a simplex goes with its lowest point. libb-amr
@@ -620,6 +623,53 @@ rank 1 to rank 3 and from rank 0 to ranks 1 to 3, but never outside the
 new peers (a small mesh: every process is a peer of the others), so the
 pairs' reach beyond the peers is proved (doc), not tested. The keys' sort in `hm_compact_morton ()` left out is caught
 by `test_tree.c`.
+
+**Box tests by corners** (2026-12-16; `doc/remesh.tex`, "Corner probes").
+A leaf wider than a box on every axis and meeting it holds one of the
+box's 2^D corners, and a grown box is narrower than 2 eta while the leaves
+it meets are 8 eta wide at least (16 cells, one level finer at most). So
+the processes a box meets are its corners' owners, `2^D` key lookups
+(`corner_owners ()`), every peer at once (`hm_part_box_reach ()`), in
+place of a walk of the Morton tree from the root for each peer. The box
+is closed: at a corner on a cell face, `lo` takes the lower cell and `hi`
+the upper, so a leaf that only touches the box is met, as the walk has
+it. Every box test uses it: the refresh's masks, the rounds' holders
+(`top_holders_h ()`), `box_meets_rank ()` (moves, collapses, `reached
+()`). The refresh tests the maximal simplices only: the tops, and a
+simplex below the top with no coface held (at its owner, which holds the
+star, none in the mesh). Under `-DHM_REMESH_CHECK` every box is also
+walked, and a difference aborts.
+
+| case | against | result |
+|---|---|---|
+| every box test, `-DHM_REMESH_CHECK` (the remesh tests of `run.sh`, 2D and 3D, 1-4 processes) | the walk from the root, every process | equal |
+| the full suite (`sh tests/run.sh`) | | 101 runs, all passed |
+| the partitioned remesh, 2D and 3D, 1-4 processes | one process's meshes, bit for bit; the held sets after every round | equal |
+| the output test's held sets after a restart | the restart's own box tests, simplex by simplex | equal (first failed: a lone point, held by its own box but a face of no top; hence the maximal simplices) |
+
+Bugs made on purpose (one line each, 3 processes; the remesh test against
+one process's meshes, the output test, both without and with the walk's
+check):
+
+| break | remesh, no walk | output, no walk | with the walk |
+|---|---|---|---|
+| `lo` takes the upper cell at a tie | 2D 9, 3D 12 lines, aborted | 68, 71 lines | aborts |
+| `hi` takes the lower cell at a tie | 2D 8, 3D 12 lines, aborted | 69, 70 lines | aborts |
+| one corner not probed | passes | passes | aborts (2D remesh and output) |
+| the rounds' holders without the reach | 2D 12 checks, 68 lines; 3D 436 lines | passes (no rounds) | caught |
+| tops only, no lone simplices | passes (none in the mesh) | 2 checks, 2D and 3D | caught |
+| the refresh without the owner bit | passes | passes | passes: redundant (doc, "the held sets from the tops") |
+| no early return for a box off the domain | passes | passes | passes: no box lies off the domain |
+
+A corner not probed is caught only by the walk's check: the meshes and
+partitions of the tests rarely put a leaf at one corner of a box alone.
+The suite's remesh tests build with `-DHM_REMESH_CHECK`, so it runs there.
+
+Measured (the strong problem, 1.3 million triangles, as built before and
+with corners, three runs each, the median; `doc/remesh.tex`, "Corner
+probes"): the refresh's masks 0.378 to 0.047 s on 8 processes, the
+refresh 0.469 to 0.112, the flip call 0.77 to 0.39, the six calls 10.17
+to 7.95 s (speedup 2.74 to 3.51); one process unchanged.
 
 The order per step, 3D, one process (88778 points, 177552 triangles;
 -O2, means of 4 steps, a loaded machine): `compact_owned ()` was 11.7 ms
@@ -1022,7 +1072,7 @@ cuts (the first version of the test ran every process's mesh on one
 process, and saw nothing). Sizes: 2D 8878 edges after the splits; 3D
 379828 triangles, about 30 s a run under the sanitizers.
 
-**Weak scaling** (`tests/bench_part_remesh.sh`, real MPI, `-O2`; tables,
+**Weak scaling** (before the box tests by corners; `tests/bench_part_remesh.sh`, real MPI, `-O2`; tables,
 plot and profile in `doc/remesh.tex`, "Weak scaling, measured"): about
 300 thousand triangles a process on 1, 2, 4, 8 processes of a laptop i9.
 The efficiency on 8 is 0.45 for a step, 0.17 to 0.37 a remeshing call
@@ -1060,6 +1110,16 @@ gained most). Weak, the split, collapse and flip calls: efficiency on 8
 0.34, 0.39 with the refresh deferred (`EXTRA=-DBENCH_DEFERRED sh
 tests/bench_part_remesh.sh`); the collapses send 16 to 19 times fewer
 bytes but scale as before (0.42 to 0.45 on 8).
+
+**Both runs with box tests by corners** (2026-12-16; `doc/remesh.tex`,
+"Both runs with box tests by corners"): strong, the six calls 27.96 /
+17.37 / 11.07 / 7.92 s on 1 / 2 / 4 / 8 processes (speedup on 8 2.69 to
+3.53, the overhead beyond T(1)/npe 6.90 to 4.42 s); the flip and split
+calls on 8 twice as fast (0.80 to 0.38, 1.16 to 0.55 s), the collapses 6
+% (5.82 to 5.47), one process unchanged. Weak, the three calls'
+efficiency on 8 0.34 to 0.41; the deferred refresh alone 1.01 to 0.26 s
+on 8, so deferring saves 0.48 s there instead of 2.13. The collapses are
+now 83 % of the three on 8 and what remains to scale.
 
 **Deliberate bugs** (one line each, in a copy; splits, flips and
 collapses on 3 processes, with the held sets checked after every round:
@@ -1551,6 +1611,10 @@ else in memory.
     processes, 13.8 against 15.8 on 8); how to expose it is open (a
     switch in the API, or `hm_remesh ()` doing it);
   - the moves keeping the held sets too, so their refresh can wait;
+  - a refresh by changes: after calls that keep the held sets, only the
+    coface counts at faces whose points were all touched change; their
+    owners could send those alone (`doc/remesh.tex`, "When the rounds
+    keep the held sets"), not every held simplex;
   - `hm_remesh ()` on a partitioned mesh, with the volume option (the
     projection's give-backs summed in the order of global ids);
   - a test where a split's new point lands in a coarser leaf than its
