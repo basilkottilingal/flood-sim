@@ -8,10 +8,8 @@ points that the collapses, flips and smoothing moved off the surface are
 put back on the surface as it was when the loop began (the reference).
 This chapter states what the projection computes and how
 (sections~\ref{pj:sec:def}--\ref{pj:sec:part}), with a short survey of
-how others do it (section~\ref{pj:sec:lit}). It ends with the profile of
-the collapse call, the costliest of the loop
-(section~\ref{pj:sec:collapse}), and the optimisations it and the earlier
-profiles suggest, none tried (section~\ref{pj:sec:opt}).
+how others do it (section~\ref{pj:sec:lit}) and what is not done
+(section~\ref{pj:sec:notdone}).
 
 Section~\ref{sec:smooth} says the closest point is found ``through the
 tree's point cache''. The code does not: it bins the reference in a
@@ -356,219 +354,23 @@ would make the proposition's hypothesis a test.
 \end{itemize}
 
 % ======================================================================
-\section{The collapse call, profiled}
-\label{pj:sec:collapse}
+\section{Not done}
+\label{pj:sec:notdone}
 
-The collapse is 69 to 73\,\% of the six calls in the strong run
-(section~\ref{pr:sec:rerun-corners}). Profiled as the flips were
-(section~\ref{pr:sec:flipprof}), 2026-12-16: timers in a copy of
-\fn{part\_collapse\_short ()} and of the refresh
-(\fn{-DHM\_COLLAPSE\_PROFILE}), the strong problem (1\,295\,022
-triangles, 330\,678 collapses on every $npe$), three runs an $npe$, the
-median run, the mean process. The timers cost under 1\,\% (34.33
-against 34.11\,s on one process). \emph{On battery}: the call takes
-1.67 times its time on mains (34.1 against 20.5\,s on one process), and
-computation slows more than messages, so the speedups below are higher
-than on mains (4.44 on 8 here, 3.75 there); read the shares.
-
-\begin{center}
-\small
-\begin{tabular}{@{}l r r r r@{}}
-  \toprule
-  phase (s, the mean process) & 1 & 2 & 4 & 8 \\
-  \midrule
-  the candidates' tests & 13.20 & 6.50 & 3.26 & 1.67 \\
-  the candidates' regions and tags & 5.29 & 2.56 & 1.27 & 0.65 \\
-  the winners chosen (regions again, the busy list) & 5.45 & 2.68 &
-    1.32 & 0.69 \\
-  the collapses made, records, closures & 4.18 & 3.11 & 1.57 & 0.82 \\
-  \quad of which the holders of the tops, before and after & 0.95 &
-    1.52 & 0.78 & 0.42 \\
-  owners, drops, forgetting kept results, the short list & 5.28 & 2.68
-    & 1.39 & 0.79 \\
-  the rest of the rounds (pushes, replays, owners at the end) & 0.47 &
-    0.28 & 0.18 & 0.14 \\
-  the refresh & 0.39 & 0.44 & 0.26 & 0.17 \\
-  waits: the tags', the records' exchanges, the sum & 0 & 0.13 & 0.87
-    & 0.97 \\
-  the tags' nearby peers (box tests) & 0 & 1.20 & 1.54 & 1.82 \\
-  \midrule
-  the call & 34.26 & 19.58 & 11.67 & 7.71 \\
-  \quad MB sent (of which the tags) & 0 & 21.9 (19.6) & 50.5 (45.3) &
-    83.1 (74.6) \\
-  \bottomrule
-\end{tabular}
-\end{center}
-
-\noindent Counts, the same on every $npe$: 30 rounds; 4\,858\,780
-candidates over the rounds for 330\,678 collapses (6.8\,\% win), 6.5
-times the 741\,889 of the first round, each round about 0.88 of the one
-before; 6\,157\,930 tests run (a test is run again where a collapse
-forgot its result); about 9.8 million points tagged. On 8, the busiest
-process has 695\,602 candidates against a mean of 607\,347 (+15\,\%),
-and its candidates take 2.63\,s against 1.92 for the least.
-
-\begin{figure}[ht]
-\centering
-\begin{tikzpicture}
-\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
-    xmode=log, log basis x=2, xtick={1,2,4,8}, xticklabels={1,2,4,8},
-    xmin=1, xmax=8, ymin=0, ymax=36,
-    xlabel={processes $npe$}, ylabel={time (s), the mean process},
-    stack plots=y, area style, enlarge x limits=false,
-    grid=major, grid style={gray!20}, axis on top,
-    legend style={font=\scriptsize, cells={anchor=west},
-      at={(1.03,1)}, anchor=north west}, reverse legend]
-  \addplot[fill=gray!45, draw=gray!70!black] coordinates
-    {(1,0.4723) (2,0.2821) (4,0.1835) (8,0.1434)} \closedcycle;
-  \addlegendentry{the rest of the rounds}
-  \addplot[fill=teal!45, draw=teal!70!black] coordinates
-    {(1,13.1974) (2,6.4982) (4,3.2579) (8,1.6682)} \closedcycle;
-  \addlegendentry{the candidates' tests}
-  \addplot[fill=cyan!30, draw=cyan!60!black] coordinates
-    {(1,5.2860) (2,2.5611) (4,1.2698) (8,0.6493)} \closedcycle;
-  \addlegendentry{the candidates' regions and tags}
-  \addplot[fill=blue!35, draw=blue!70!black] coordinates
-    {(1,5.4539) (2,2.6813) (4,1.3240) (8,0.6845)} \closedcycle;
-  \addlegendentry{the winners chosen}
-  \addplot[fill=violet!35, draw=violet!70!black] coordinates
-    {(1,4.1811) (2,3.1089) (4,1.5657) (8,0.8194)} \closedcycle;
-  \addlegendentry{the collapses made, records}
-  \addplot[fill=green!35!black!25, draw=green!40!black] coordinates
-    {(1,5.2805) (2,2.6833) (4,1.3894) (8,0.7865)} \closedcycle;
-  \addlegendentry{owners, drops, forgetting, the short list}
-  \addplot[fill=orange!45, draw=orange!70!black] coordinates
-    {(1,0.3877) (2,0.4379) (4,0.2593) (8,0.1654)} \closedcycle;
-  \addlegendentry{the refresh}
-  \addplot[fill=yellow!60, draw=yellow!50!black] coordinates
-    {(1,0.0002) (2,0.1324) (4,0.8741) (8,0.9683)} \closedcycle;
-  \addlegendentry{waits: tags, records, the sum}
-  \addplot[fill=red!55, draw=red!70!black] coordinates
-    {(1,0.0000) (2,1.1990) (4,1.5432) (8,1.8219)} \closedcycle;
-  \addlegendentry{the tags' nearby peers (box tests)}
-  \addlegendimage{black, thick, dashed, area legend=false, line legend}
-  \addlegendentry{$T(1)/npe$}
-  \addlegendimage{black, thick, dotted, area legend=false, line legend}
-  \addlegendentry{$T(2)/(npe/2)$}
-\end{axis}
-\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
-    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=36,
-    hide axis]
-  \addplot[black, thick, dashed, no markers, domain=1:8, samples=20]
-    {34.2591 / x};
-  \addplot[black, thick, dotted, no markers, domain=2:8, samples=20]
-    {19.5843 * 2 / x};
-\end{axis}
-\end{tikzpicture}
-\caption{The collapse call by phase, stacked (the mean process; the top
-line is the sum, 34.26, 19.58, 11.67, 7.71\,s; on battery). The six bands
-under the refresh are the rounds' work, which divides: 33.9\,s on one
-process, 4.8 on 8, close to the dashed line. Above them, what does not:
-the waits (yellow) and the box tests that find each tagged point's
-nearby peers (red), 2.8\,s of the 3.4 the call is above $T(1)/8$. Dashed:
-$T(1)/npe$; dotted: $T(2)/(npe/2)$.}
-\label{pj:fig:collapsestack}
-\end{figure}
-
-\textbf{What it shows.}
 \begin{itemize}
-  \item \emph{The rounds divide.} Every phase of the rounds' own work
-    falls about as $1/npe$ from 2 to 8 processes.
-  \item \emph{The overhead on 8 is two things.} $T(8) - T(1)/8 =
-    3.43$\,s: the nearby peers' box tests 1.82\,s (they grow: 1.20,
-    1.54, 1.82 on 2, 4, 8, as each process has more peers), the waits
-    0.97\,s (the imbalance), the holders' box tests about 0.30 and the
-    refresh about 0.12.
-  \item \emph{The nearby peers.} \fn{near\_peers ()} grows a box of
-    radius $h + \ell_{\min}$ about each tagged point and tests it
-    against each peer with \fn{hm\_part\_box\_meets\_rank}, $2^D$
-    corner lookups a peer: tagged points $\times$ peers $\times 2^D$.
-  \item \emph{The rounds cost one process too.} 70\,\% of the
-    one-process call is work repeated round after round: the tests
-    (13.2\,s), the winners' regions (5.5\,s), forgetting (2.5\,s). It
-    divides, so it does not hurt the scaling, but it is the largest
-    absolute cost, and the reason the collapse is three quarters of the
-    loop.
+  \item \emph{Bins on an adaptive mesh.} The bins are as large as the
+    largest element (section~\ref{pj:sec:search}), so where elements are
+    $2^{\ell}$ times smaller a cell holds about $2^{\ell m}$ of them. Bins
+    by level, or the tree's own leaves, would keep a few a cell.
+  \item \emph{The reference kept.} Each partitioned call builds the
+    reference again from the held set; where the held set has not
+    changed it could be kept. The projection is 0.40\,s on 8 processes
+    in the strong run (section~\ref{pr:sec:rerun-corners}), all of it
+    counted, so the gain is small now.
+  \item \emph{The hypothesis of proposition~\ref{pj:prop:held} checked}
+    under \fn{-DHM\_REMESH\_CHECK}: the distance to the closest point
+    below $\eta(\sigma)/2$.
+  \item \emph{A smooth reference} (fitted quadrics, a subdivision
+    surface) in place of the facets (section~\ref{pj:sec:lit}).
 \end{itemize}
 
-% ======================================================================
-\section{Optimisations possible}
-\label{pj:sec:opt}
-
-None tried. Ordered by the time at stake on 8 processes in the strong
-run; ``same meshes'' means the result is bit for bit what it is now.
-
-\begin{center}
-\footnotesize
-\begin{tabularx}{\textwidth}{@{}r X >{\raggedright\arraybackslash}p{3.0cm}
-    >{\raggedright\arraybackslash}p{2.0cm}
-    >{\raggedright\arraybackslash}p{2.3cm}@{}}
-  \toprule
-  & what & at stake (8) & work & meshes \\
-  \midrule
-  \multicolumn{5}{@{}l}{\emph{The collapse call}} \\
-  1 & \fn{near\_peers ()}: one corner pass for every peer
-    (\fn{hm\_part\_box\_reach}) in place of one a peer. The box is
-    under $4h$ wide, the leaves it meets at least $8h$, so the corner
-    rule holds (lemma~\ref{rf:lem:corners}) & $\approx$1.5\,s of 1.82
-    (battery) & one function & same \\
-  2 & a point whose box lies in the process's own leaves needs no test
-    (most points are far from the cut): one test of the box against
-    $r$'s own key range first, or tags only for points within a radius
-    of a leaf with a peer beside it & most of what 1 leaves & small &
-    same \\
-  3 & tags sent only where they changed: a candidate whose region and
-    key are unchanged sends nothing; the receivers keep the last tag
-    and drop it where a point changed & 75 of 83\,MB, part of the 0.63\,s
-    wait & moderate & same \\
-  4 & each candidate's region and tag kept between rounds, made again
-    only where kept results were forgotten (now walked twice a round,
-    4.86 million times) & part of 10.7\,s on one process, a third of
-    the call at every $npe$ & moderate & same \\
-  5 & forget fewer results: now every edge of the tops at a changed
-    point and at its neighbours (two rings); only those whose tests read
-    a changed point, once that set is proved & part of 13.2 + 2.5\,s on
-    one process & moderate & same, if proved \\
-  6 & more winners a round: 6.8\,\% win, 30 rounds, each 0.88 of the one
-    before. A key with less dependence between neighbours (finer length
-    classes, Luby's random priorities \cite{luby}), or a process
-    deciding its interior candidates greedily in one pass & the largest:
-    the rounds' work is 6.5 times the first round's & larger &
-    \emph{change} (the same on every $npe$; references made again,
-    quality checked) \\
-  7 & the holders of the tops before and after each collapse: the
-    refresh's masks where a top did not change, or no test for a top
-    inside $r$'s leaves & $\approx$0.3\,s & small--moderate & same \\
-  \midrule
-  \multicolumn{5}{@{}l}{\emph{Across the calls}} \\
-  8 & load balance: the most loaded process holds 15--17\,\% more than
-    the mean, the waits in every call and a cap of 0.85 on the
-    efficiency; a partition weighted by the mesh's edges a leaf &
-    $\approx$1\,s of the collapse; every call & libb-amr's partition:
-    the user's decision & same \\
-  9 & the deferred refresh exposed (\fn{P->deferred}; how is the user's
-    decision) & 0.5\,s (weak, 8) & small & same \\
-  10 & a refresh by changes (algorithm~\ref{rf:alg:changes}) & the
-    refresh, 0.11--0.17\,s; more when it runs every step & moderate &
-    same \\
-  11 & origin, size and cell sizes read once a box test & a constant in
-    every test & small & same \\
-  \midrule
-  \multicolumn{5}{@{}l}{\emph{The other calls}} \\
-  12 & the splits' records: their box tests of the old triangles by
-    one corner pass for every peer, as 1 & part of 0.55\,s & small &
-    same \\
-  13 & the projection's reference: bins by level (or the tree's leaves)
-    so a cell of an adaptive mesh holds few elements
-    (section~\ref{pj:sec:search}); the reference kept between calls
-    where the held set did not change & small now (0.40\,s on 8, all
-    of the projection) & moderate & same \\
-  \bottomrule
-\end{tabularx}
-\end{center}
-
-\textbf{An order.} 1 and 2 first: an hour's work, the same meshes, and
-they remove the one phase that grows with $npe$. Then 3 and 4, the
-bytes and the repeated work. Then 6, if meshes that change are
-accepted. 8 and 9 wait on decisions. The profile should be run again on
-mains power before and after each.

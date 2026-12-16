@@ -656,7 +656,8 @@ unapplied.
 algorithm~\ref{rf:alg:corners}, every peer at once, with the owner's bit;
 \fn{top\_holders\_h} (the rounds' holders) uses it too; and
 \fn{box\_meets\_rank}, which the moves and collapses call, tests the
-corners' owners, so every box test in the library follows one rule.
+corners' owners, so every box test in the library follows one rule (too
+far: a leaf's own box needs the walk, section~\ref{rf:sec:corners-lib}).
 
 \textbf{Checked} (\fn{test\_part\_remesh} with
 \fn{-DHM\_REMESH\_CHECK}, ASan and UBSan; in every refresh, the masks
@@ -799,6 +800,24 @@ at its owner, which holds its star, that means none in the mesh.
 \fn{-DHM\_REMESH\_CHECK} it also walks the tree for every process and
 aborts on any difference, so the suite's remesh tests check every box.
 
+\textbf{A leaf's own box.} The lemma needs the box narrower than every
+leaf it meets. A grown box is; a leaf's own box is not: it is as wide as
+the leaves beside it, and at a corner on a cell face the probes take the
+cells diagonally outside the leaf, so a face neighbour of another process
+falls between them. The first library version tested every box by its
+corners, the leaf boxes too (the step's position sends, the moves of
+smoothing and projection, \fn{touching}). On 8 processes in 2D, 1 to 4
+leaves a process got the wrong peers, and no test saw it: the walk's
+check never met such a leaf with a moved point, and the missed peer never
+needed the message. Those callers now walk the tree for each peer
+(\fn{hm\_part\_leaf\_reach}), once a leaf a call, and \fn{test\_part.c}
+checks every leaf's touching peers against the gathered leaf boxes, on 1
+to 4 and 8 processes: the corner version fails it on 4 processes (6 of
+440 checks) and 8 (21 of 880). The walk did not cost back the gain: it
+runs once a leaf, where the corners ran once a point and a peer, and the
+step, smoothing and projection on 8 got faster still (0.56 to 0.47,
+0.56 to 0.46, 0.40 to 0.31\,s; section~\ref{pr:sec:rerun-leaves}).
+
 \textbf{What the full suite found.} With the tops alone, the remesh tests
 passed, but the output test failed on 2 to 4 processes, in 2D and 3D:
 after a restart, a process held one point more than after the refresh
@@ -853,7 +872,8 @@ alone: in the tests' meshes a leaf rarely meets a box at one corner only.
     simplices, remark~\ref{rf:rem:maximal} & built, tested
     (section~\ref{rf:sec:corners-lib}) \\
   corner probes & lemma~\ref{rf:lem:corners},
-    alg.~\ref{rf:alg:corners}; every box test & built, tested, checked
+    alg.~\ref{rf:alg:corners}; every grown box (a leaf's own box: the
+    walk) & built, tested, checked
     against the walk \\
   one descent & alg.~\ref{rf:alg:descent}, prop.~\ref{rf:prop:descent}
     & not needed while boxes are narrower than leaves \\

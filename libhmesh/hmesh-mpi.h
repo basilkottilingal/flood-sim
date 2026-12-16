@@ -31,7 +31,9 @@
   .. of the box's 2^D corners in K: a leaf wider than the box and meeting
   .. it holds a corner, and grown boxes are narrower than the leaves they
   .. meet, so this is exact (checked against a walk of the Morton tree
-  .. under -DHM_REMESH_CHECK). It is enough to test the maximal simplices
+  .. under -DHM_REMESH_CHECK). A leaf's own box is not narrower than the
+  .. leaves beside it: the peers touching a leaf come from the walk, once a
+  .. leaf a call. It is enough to test the maximal simplices
   .. (the tops, and any with no coface, as a lone point): the closure of
   .. those reached is the held set.
   ..

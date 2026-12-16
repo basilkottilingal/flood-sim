@@ -633,9 +633,16 @@ the processes a box meets are its corners' owners, `2^D` key lookups
 place of a walk of the Morton tree from the root for each peer. The box
 is closed: at a corner on a cell face, `lo` takes the lower cell and `hi`
 the upper, so a leaf that only touches the box is met, as the walk has
-it. Every box test uses it: the refresh's masks, the rounds' holders
-(`top_holders_h ()`), `box_meets_rank ()` (moves, collapses, `reached
-()`). The refresh tests the maximal simplices only: the tops, and a
+it. Every grown box uses it: the refresh's masks, the rounds' holders
+(`top_holders_h ()`), the tags' nearby peers (`near_peers ()`, one
+corner pass for every peer, none for a point whose leaf touches no
+peer's leaf), `box_meets_rank ()` (collapses, `reached
+()`, a repartition's maximal simplices). A leaf's own box does not: it
+is as wide as the leaves beside it, so a face neighbour of another
+process can fall between its corners. The step's position sends, the
+moves of smoothing and projection and the skip in `near_peers ()` test
+the leaf a point is in, by the walk (`hm_part_leaf_reach ()`), once a leaf a call (a
+memo). The refresh tests the maximal simplices only: the tops, and a
 simplex below the top with no coface held (at its owner, which holds the
 star, none in the mesh). Under `-DHM_REMESH_CHECK` every box is also
 walked, and a difference aborts.
@@ -643,7 +650,9 @@ walked, and a difference aborts.
 | case | against | result |
 |---|---|---|
 | every box test, `-DHM_REMESH_CHECK` (the remesh tests of `run.sh`, 2D and 3D, 1-4 processes) | the walk from the root, every process | equal |
-| the full suite (`sh tests/run.sh`) | | 101 runs, all passed |
+| each leaf's touching peers (`hm_part_leaf_reach ()`), `test_part.c` on 1-4 and 8 processes (2D), after the distribution, an adaptation and a repartition | the owners of the gathered leaf boxes its closed box touches | equal |
+| the partitioned remesh, 2D and 3D, 5-8 processes, with the walk's check | one process's meshes | equal |
+| the full suite (`sh tests/run.sh`) | | 102 runs, all passed |
 | the partitioned remesh, 2D and 3D, 1-4 processes | one process's meshes, bit for bit; the held sets after every round | equal |
 | the output test's held sets after a restart | the restart's own box tests, simplex by simplex | equal (first failed: a lone point, held by its own box but a face of no top; hence the maximal simplices) |
 
@@ -660,10 +669,20 @@ check):
 | tops only, no lone simplices | passes (none in the mesh) | 2 checks, 2D and 3D | caught |
 | the refresh without the owner bit | passes | passes | passes: redundant (doc, "the held sets from the tops") |
 | no early return for a box off the domain | passes | passes | passes: no box lies off the domain |
+| a leaf's own box by its corners (as first built) | passes | passes | passes (the remesh tests never meet such a leaf); `test_part.c`'s leaf check: 6 of 440 checks on 4 processes, 21 of 880 on 8 |
 
 A corner not probed is caught only by the walk's check: the meshes and
 partitions of the tests rarely put a leaf at one corner of a box alone.
 The suite's remesh tests build with `-DHM_REMESH_CHECK`, so it runs there.
+
+A leaf's own box by its corners was the first version, for every caller.
+On 8 processes in 2D, 1 to 4 leaves a process got the wrong peers (a
+face neighbour of another process missed), and no test saw it: the walk's
+check never met those leaves with a moved point, and the meshes,
+positions and held sets came out right as the missed peer never needed
+the message. The leaf check in `test_part.c` (every leaf here against
+the gathered boxes) catches it, on 4 processes already; the suite runs
+`test_part.c` on 8 processes too (2D).
 
 Measured (the strong problem, 1.3 million triangles, as built before and
 with corners, three runs each, the median; `doc/remesh.tex`, "Corner
@@ -1120,6 +1139,31 @@ calls on 8 twice as fast (0.80 to 0.38, 1.16 to 0.55 s), the collapses 6
 efficiency on 8 0.34 to 0.41; the deferred refresh alone 1.01 to 0.26 s
 on 8, so deferring saves 0.48 s there instead of 2.13. The collapses are
 now 83 % of the three on 8 and what remains to scale.
+
+**Both runs with the leaf boxes walked and the nearby peers by corners**
+(2026-12-16, later; `doc/remesh.tex`, section 13.8): the leaf-box fix
+and `near_peers ()` by one corner pass. Strong, the six calls 27.78 /
+17.00 / 10.18 / 6.43 s (speedup on 8 3.53 to 4.32, efficiency 0.54); the
+overhead beyond T(1)/npe 3.11 / 3.24 / 2.95 s on 2 / 4 / 8, no longer
+growing with npe (4.42 on 8 before). The collapses on 8 5.47 to 4.25 s;
+the step, smoothing and projection on 8 0.56 to 0.47, 0.56 to 0.46,
+0.40 to 0.31 s, as the memoised walk runs once a leaf where the corners
+ran once a point and a peer. Weak, the three calls' efficiency on 8 0.41
+to 0.47, the collapses' 0.44 to 0.53; the split and flip calls (0.25,
+0.21) now scale worst. Same operations on every npe, so the same meshes.
+
+**The collapse call, profiled again** (2026-12-17; `doc/remesh.tex`,
+chapter 15) with the nearby peers by one corner pass and the points
+inside skipped: 20.38 / 11.71 / 6.91 / 4.27 s on 1 / 2 / 4 / 8
+(speedup 4.78, 3.74 before). The nearby peers 0.46 / 0.38 / 0.25 s
+(1.30 on 8 with a pass a peer). The skip passes over 57 % of the tagged
+points on 2 but 4 % on 8: a leaf is 16 cells, and on 8 nearly every
+leaf the surface crosses touches another process's. Checked under
+`-DHM_REMESH_CHECK` (a skipped point's corner pass must find no peer);
+breaks: skipping every point fails the 2D and 3D meshes and aborts the
+check, skipping leaves with one peer fails in 2D. The overhead on 8,
+1.72 s, is now the work slower per operation (0.65), the waits (0.49),
+the nearby peers (0.25), the holders (0.22), the refresh (0.10).
 
 **Deliberate bugs** (one line each, in a copy; splits, flips and
 collapses on 3 processes, with the held sets checked after every round:

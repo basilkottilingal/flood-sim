@@ -1494,7 +1494,10 @@ on mains power, three runs an $npe$, the median (spread at most 3\,\%,
 5 to 9\,\% for the 0.2\,s calls on one process); the 2026-12-15 medians
 beside them. The operations made are the same as then on every $npe$
 (strong: 296\,936 splits, 330\,678 collapses, 128\,565 flips;
-\fn{hm\_check} passed), so the meshes are too.
+\fn{hm\_check} passed), so the meshes are too. (Later that day a leaf's
+own box was found to need the walk, its corners missing a face neighbour
+now and then; the meshes were right, and the runs of
+section~\ref{pr:sec:rerun-leaves}, with the fix, are faster still.)
 
 \textbf{Strong scaling} (1\,295\,022 triangles; a refresh in each call;
 time in s):
@@ -1676,4 +1679,208 @@ weak run's efficiency, the split, collapse and flip calls together (a
 refresh in each), the step, and the collapses alone; dotted, the ideal $E
 = 1$.}
 \label{pr:fig:rerun-corners}
+\end{figure}
+
+% ======================================================================
+\section{Both runs with the leaf boxes walked and the nearby peers by
+corners, 2026-12-16}
+\label{pr:sec:rerun-leaves}
+
+Two changes after section~\ref{pr:sec:rerun-corners}, the same day. A fix:
+a leaf's own box is not narrower than the leaves beside it, so its
+corners can miss a face neighbour of another process (chapter on the
+refresh, section~\ref{rf:sec:corners-lib}); the step's position sends,
+the moves of smoothing and projection and \fn{touching} now walk the tree
+for each peer, once a leaf a call (\fn{hm\_part\_leaf\_reach}, a memo).
+And the collapses' nearby peers (\fn{near\_peers}) take every peer from
+one corner pass, not one corner pass a peer (chapter~\ref{ch:collapse},
+item~1 of section~\ref{pj:sec:opt}). Same scripts and machine, on mains
+power, three runs an $npe$, the median (spread at most 3\,\% in the
+strong run; in the weak runs at most 9\,\%, 11 to 16\,\% for a few
+calls on 8). The operations made are those of section
+\ref{pr:sec:rerun-corners} on every $npe$, so the meshes are the same.
+
+\textbf{Strong scaling} (1\,295\,022 triangles; a refresh in each call;
+time in s):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r@{}}
+  \toprule
+  & \multicolumn{4}{c}{leaves walked, nearby by corners} &
+    \multicolumn{4}{c}{corners (section~\ref{pr:sec:rerun-corners})} \\
+  call & 1 & 2 & 4 & 8 & 1 & 2 & 4 & 8 \\
+  \midrule
+  the step & 1.84 & 1.12 & 0.69 & 0.47 & 1.88 & 1.17 & 0.76 & 0.56 \\
+  split & 1.51 & 1.26 & 0.81 & 0.54 & 1.52 & 1.28 & 0.81 & 0.55 \\
+  collapse & 20.39 & 11.85 & 6.97 & 4.25 & 20.48 & 12.06 & 7.66 & 5.47 \\
+  flip & 0.96 & 0.88 & 0.55 & 0.38 & 0.96 & 0.88 & 0.55 & 0.38 \\
+  smooth & 1.96 & 1.16 & 0.70 & 0.46 & 1.98 & 1.20 & 0.77 & 0.56 \\
+  project & 1.12 & 0.73 & 0.46 & 0.31 & 1.15 & 0.78 & 0.52 & 0.40 \\
+  \midrule
+  all six & 27.78 & 17.00 & 10.18 & 6.43 & 27.96 & 17.37 & 11.07 & 7.92 \\
+  \quad speedup & 1.00 & 1.63 & 2.73 & 4.32 & 1.00 & 1.61 & 2.53 & 3.53 \\
+  \quad efficiency & 1.00 & 0.82 & 0.68 & 0.54 & 1.00 & 0.80 & 0.63 &
+    0.44 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent On 8 processes the six calls take 19\,\% less (7.92 to
+6.43\,s), the speedup 3.53 to 4.32. The collapses gain most, 5.47 to
+4.25\,s on 8 ($-1.22$\,s): the profile put the nearby peers at 1.30\,s
+on 8 and expected about 1.1\,s back. The fix gains too, where it was
+expected to cost: the step 0.56 to 0.47\,s on 8, the smoothing 0.56 to
+0.46, the projection 0.40 to 0.31. A walk for each peer costs more than
+one corner pass, but the memo makes it once a leaf, where the corners ran
+once a point and a peer, and a leaf holds many points. The split and flip
+calls make no leaf test and are unchanged.
+
+\textbf{The overhead, apart} ($O(npe) = T(npe) - T(1)/npe$, s; its share
+of $T(npe)$ in brackets):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{$O$, now} &
+    \multicolumn{3}{c}{$O$, section~\ref{pr:sec:rerun-corners}} \\
+  call & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  the step & 0.20 & 0.23 & 0.24 & 0.22 & 0.29 & 0.33 \\
+  split & 0.50 & 0.43 & 0.35 & 0.53 & 0.43 & 0.36 \\
+  collapse & 1.66 & 1.87 & 1.70 & 1.82 & 2.54 & 2.91 \\
+  flip & 0.40 & 0.31 & 0.26 & 0.40 & 0.31 & 0.26 \\
+  smooth & 0.19 & 0.21 & 0.22 & 0.21 & 0.28 & 0.31 \\
+  project & 0.17 & 0.17 & 0.17 & 0.21 & 0.23 & 0.26 \\
+  \midrule
+  all six & 3.11 (18\,\%) & 3.24 (32\,\%) & 2.95 (46\,\%) & 3.39 (20\,\%)
+    & 4.08 (37\,\%) & 4.42 (56\,\%) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The overhead on 8 falls by a third (4.42 to 2.95\,s), and it no
+longer grows with $npe$: 3.11, 3.24, 2.95\,s on 2, 4, 8, every call's
+flat or falling. The collapses' $O$ stopped growing (1.66, 1.87,
+1.70\,s): the part that grew with the peers was the nearby peers. What is
+left of it is the waits and the slower work per operation (chapter
+\ref{ch:collapse}), and the imbalance, $0.17\,T(1)/8 \approx 0.59$\,s of
+the 2.95.
+
+\textbf{Weak scaling} (about 300 thousand triangles a process; time in s,
+$E = T(1)/T(npe)$):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{a refresh in each call} &
+    \multicolumn{3}{c}{deferred, one refresh} &
+    \multicolumn{3}{c}{section~\ref{pr:sec:rerun-corners} ($E$)} \\
+  call & 2 & 4 & 8 & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  the step, time & 0.51 & 0.70 & 0.76 & 0.51 & 0.70 & 0.75 & & & \\
+  \quad $E$ & 1.10 & 0.80 & 0.74 & 1.09 & 0.80 & 0.74 & 1.07 & 0.75 &
+    0.63 \\
+  split, time & 0.77 & 0.82 & 1.36 & 0.63 & 0.63 & 1.14 & & & \\
+  \quad $E$ & 0.44 & 0.41 & 0.25 & 0.49 & 0.49 & 0.27 & 0.44 & 0.42 &
+    0.25 \\
+  collapse, time & 6.26 & 7.00 & 9.03 & 6.08 & 6.80 & 8.78 & & & \\
+  \quad $E$ & 0.76 & 0.68 & 0.53 & 0.76 & 0.68 & 0.53 & 0.79 & 0.65 &
+    0.44 \\
+  flip, time & 0.56 & 0.56 & 0.96 & 0.46 & 0.44 & 0.81 & & & \\
+  \quad $E$ & 0.36 & 0.36 & 0.21 & 0.41 & 0.43 & 0.23 & 0.38 & 0.38 &
+    0.22 \\
+  the refresh, time & & & & 0.13 & 0.17 & 0.26 & & & \\
+  \midrule
+  the three (and the refresh) & 7.59 & 8.38 & 11.36 & 7.29 & 8.03 & 10.98
+    & & & \\
+  \quad $E$ & 0.70 & 0.63 & 0.47 & 0.71 & 0.64 & 0.47 & 0.72 & 0.61 &
+    0.41 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent On one process: the step 0.56, split 0.34, collapse 4.78, flip
+0.20\,s (the three 5.31); deferred 0.31, 4.64, 0.19 and the refresh 0.03
+(5.17). On 8 the three take 11.36\,s, against 13.51 in
+section~\ref{pr:sec:rerun-corners} ($-16\,\%$), $E$ 0.41 to 0.47: the
+collapses 11.19 to 9.03\,s ($E$ 0.44 to 0.53), the split and flip calls
+unchanged. The step's $E$ on 8 goes from 0.63 to 0.74 (0.90 to 0.76\,s),
+the memoised leaves again. Deferring the refresh saves 0.38\,s on 8
+(11.36 to 10.98). The collapses are still 80\,\% of the three on 8; the
+split and flip calls, at $E$ 0.25 and 0.21, are now the ones that scale
+worst, their cost on 8 the refresh and the rounds' messages, not their
+work.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=2.2cm},
+    width=0.44\linewidth, height=0.36\linewidth,
+    xlabel={processes $npe$}, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xmin=0.9, xmax=9, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(0.5,-0.25)}, anchor=north, legend columns=2}]
+  \nextgroupplot[xmode=log, ymode=log, ylabel={time (s)}, ymin=0.3,
+      ymax=40, ytick={0.5,1,2,5,10,20}, yticklabels={0.5,1,2,5,10,20},
+      title={\small strong, 1.3 million triangles}]
+  \addplot[black, thick, mark=*] coordinates
+    {(1,27.78) (2,17.00) (4,10.18) (8,6.43)};
+  \addlegendentry{all six, now}
+  \addplot[black, thick, dashed, mark=o, mark options={solid}] coordinates
+    {(1,27.96) (2,17.37) (4,11.07) (8,7.92)};
+  \addlegendentry{all six, corners}
+  \addplot[orange!85!black, thick, mark=pentagon*] coordinates
+    {(1,20.39) (2,11.85) (4,6.97) (8,4.25)};
+  \addlegendentry{collapse, now}
+  \addplot[orange!85!black, thick, dashed, mark=pentagon,
+    mark options={solid}] coordinates
+    {(1,20.48) (2,12.06) (4,7.66) (8,5.47)};
+  \addlegendentry{collapse, corners}
+  \addplot[teal, thick, mark=diamond*] coordinates
+    {(1,1.84) (2,1.12) (4,0.69) (8,0.47)};
+  \addlegendentry{the step, now}
+  \addplot[teal, thick, dashed, mark=diamond, mark options={solid}]
+    coordinates {(1,1.88) (2,1.17) (4,0.76) (8,0.56)};
+  \addlegendentry{the step, corners}
+  \addplot[black!60, dotted, line width=1.1pt, domain=1:8, samples=2]
+    {27.78 / x};
+  \addlegendentry{ideal, all six}
+  \nextgroupplot[xmode=log, ylabel={efficiency $T(1)/T(npe)$},
+      ymin=0, ymax=1.1, title={\small weak, $\approx$300 thousand a
+      process}]
+  \addplot[black, thick, mark=*] coordinates
+    {(1,1) (2,0.70) (4,0.63) (8,0.47)};
+  \addlegendentry{the three, now}
+  \addplot[black, thick, dashed, mark=o, mark options={solid}]
+    coordinates {(1,1) (2,0.72) (4,0.61) (8,0.41)};
+  \addlegendentry{the three, corners}
+  \addplot[orange!85!black, thick, mark=pentagon*] coordinates
+    {(1,1) (2,0.76) (4,0.68) (8,0.53)};
+  \addlegendentry{collapses, now}
+  \addplot[orange!85!black, thick, dashed, mark=pentagon,
+    mark options={solid}] coordinates
+    {(1,1) (2,0.79) (4,0.65) (8,0.44)};
+  \addlegendentry{collapses, corners}
+  \addplot[teal, thick, mark=diamond*] coordinates
+    {(1,1) (2,1.10) (4,0.80) (8,0.74)};
+  \addlegendentry{the step, now}
+  \addplot[teal, thick, dashed, mark=diamond, mark options={solid}]
+    coordinates {(1,1) (2,1.07) (4,0.75) (8,0.63)};
+  \addlegendentry{the step, corners}
+  \addplot[black!60, dotted, line width=1.1pt, domain=0.9:9, samples=2]
+    {1};
+  \addlegendentry{ideal, $E = 1$}
+\end{groupplot}
+\end{tikzpicture}
+\caption{Both runs with the leaf boxes walked (memoised) and the nearby
+peers by one corner pass (solid), against the box tests by corners of
+section~\ref{pr:sec:rerun-corners} (dashed). Left: the strong run's time,
+log-log: all six calls, the collapses (66\,\% of them on 8, from 69), the
+step; dotted, the ideal from one process. Right: the weak run's
+efficiency: the split, collapse and flip calls together (a refresh in
+each), the collapses, the step; dotted, $E = 1$.}
+\label{pr:fig:rerun-leaves}
 \end{figure}

@@ -15,6 +15,10 @@
 ..   each held simplex's cofaces in the whole mesh; the halves cut
 ..   every held point in a leaf here (the design's locality)
 ..   every simplex of the whole mesh owned once over the processes
+..   for every leaf here, the peers whose owned leaves touch its closed box
+..   (hm_part_leaf_reach ()): a leaf's box is as wide as the leaves
+..   beside it, so its corners do not tell them; run on 8 processes too,
+..   where a face neighbour of another process falls between the corners
 .. Stage 2: steps of hm_part_advect () in a rotation (in 3D a shear and a
 .. vertical part too, to cross the first cut),
 .. second order, points crossing between processes. One process writes
@@ -44,6 +48,7 @@
 #include "tree-mpi.h"
 #include "block-ghosts.h"
 #include "hmesh-mpi.h"
+#include "hmesh-mpi-impl.h"
 
 #define D HM_DIMENSION
 
@@ -222,6 +227,44 @@ static int touches (const Boxes * B, int a, const double * lo,
     if (hi[d] < b[d] || lo[d] > b[d] + b[3])
       return 0;
   return 1;
+}
+
+/* every leaf here: the peers hm_part_leaf_reach () gives, against the
+   owners of the gathered leaf boxes its closed box touches */
+static void check_leaf_reach (const Boxes * B, HmPart * P, const char * what)
+{
+  const int * peer;
+  int np = hm_part_peers (&peer);
+  const TreeCaches * tc = tree_caches ();
+  uint64_t * memo = hm_part_leaf_memo ();
+  int bad = 0, again = 0;
+  for (int q = 0; q < tc->nleaves; q++) {
+    Index p = tc->leaves[q].p;
+    double w = tree_get_size () / (double) (1L << p.level);
+    double lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };
+    long ijk[3] = { p.i, 0, 0 };
+#if D >= 2
+    ijk[1] = p.j;
+#endif
+#if D >= 3
+    ijk[2] = p.k;
+#endif
+    for (int d = 0; d < D; d++)
+      lo[d] = tree_get_origin (d) + (double) ijk[d] * w, hi[d] = lo[d] + w;
+    uint64_t want = 0;
+    for (int a = 0; a < B->n; a++)
+      if (B->rank[a] != rank && touches (B, a, lo, hi))
+        for (int i = 0; i < np; i++)
+          if (peer[i] == B->rank[a])
+            want |= (uint64_t) 1 << i;
+    uint64_t got = hm_part_leaf_reach (P, np, peer, (uint32_t) q, memo);
+    bad += got != want;
+    again += hm_part_leaf_reach (P, np, peer, (uint32_t) q, memo) != got;
+  }
+  free (memo);
+  CHECK (!bad, "%s: %d of %d leaves' touching peers wrong", what, bad,
+         tc->nleaves);
+  CHECK (!again, "%s: %d leaves' memo not the answer", what, again);
 }
 
 /* --- tuples of global ids, compared as sets --- */
@@ -853,6 +896,7 @@ int main (void)
   CHECK (hm_part_distribute (P) == 0, "hm_part_distribute");
 
   check_held (&W, &B, P, M, "distributed");
+  check_leaf_reach (&B, P, "distributed");
   int m = W.m;
 
   /* stage 2: steps */
@@ -900,6 +944,8 @@ int main (void)
         Whole G = gather_whole (P, M);
         check_held (&G, &B, P, M, change ? "after the repartition" :
                     "after the adaptation");
+        check_leaf_reach (&B, P, change ? "after the repartition" :
+                          "after the adaptation");
         whole_free (&G);
       }
       fill (uf);                      /* the faces of the new leaves */

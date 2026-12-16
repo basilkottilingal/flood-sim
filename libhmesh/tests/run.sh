@@ -119,6 +119,12 @@ for d in 2 3; do
     runenv="MPI_FORK_NP=$np HM_REF=$dir/ref-${d}D"   # 1 process writes it
     run "partition, $np processes" $d tests/test_part.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
   done
+  # 8 processes: leaves whose face neighbours' owners the corners miss
+  # (each leaf's touching peers against the gathered boxes)
+  if [ "$d" = 2 ]; then
+    runenv="MPI_FORK_NP=8 HM_REF=$dir/ref-${d}D"
+    run "partition, 8 processes" $d tests/test_part.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
+  fi
   for np in 1 2 3 4; do
     runenv="MPI_FORK_NP=$np HM_OUT_REF=$dir/outref-${d}D"   # 1 process writes it
     run "partitioned output, $np processes" $d tests/test_part_output.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san

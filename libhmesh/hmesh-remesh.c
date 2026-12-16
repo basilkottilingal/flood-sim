@@ -2105,28 +2105,6 @@ static int point_key_cmp (const PointKey * u, const PointKey * w)
   return 0;
 }
 
-/* the box of the leaf at x; 0, or -1 if none here */
-static int leaf_box (Hmesh * M, const double * x, double * lo, double * hi)
-{
-  uint32_t q = hm_tree_locate (M, x);
-  if (q == HM_NONE)
-    return -1;
-  Index p = tree_caches ()->leaves[q].p;
-  double w = tree_get_size () / (double) (1L << p.level);
-  long ijk[3] = { p.i, 0, 0 };
-#if D >= 2
-  ijk[1] = p.j;
-#endif
-#if D >= 3
-  ijk[2] = p.k;
-#endif
-  for (int d = 0; d < 3; d++) {
-    lo[d] = d < D ? tree_get_origin (d) + (double) ijk[d] * w : 0.;
-    hi[d] = d < D ? lo[d] + w : 0.;
-  }
-  return 0;
-}
-
 /* the owned points with go[v] moved to to[v], in rounds of points no two
    of which are neighbours, the one of smaller key first among
    neighbours: each move taken again just before it by adjust (may be
@@ -2147,6 +2125,7 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
   unsigned char * mark = grow (NULL, (size_t) np + 1, 1);
   unsigned char * cand = grow (NULL, end0, 1);
   PointKey * K = grow (NULL, end0, sizeof (PointKey));
+  uint64_t * memo = hm_part_leaf_memo ();   /* each leaf's peers, once */
   Ids E = { NULL, 0, 0 }, N = { NULL, 0, 0 };
   const int32_t * o0 = owner_of (P, 0);        /* fixed through the rounds:
                                                   who moves each point */
@@ -2212,18 +2191,20 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
     for (uint32_t i = 0; i < win.n; i++) {
       uint32_t v = win.v[i];
       go[v] = 0;
-      double x[3], lo[3], hi[3];
+      double x[3];
       point_of (M, v, x);
       /* the peers whose leaves touch its old leaf: its new owner, and the
          owners of its neighbours (a neighbour is less than a stretched
          edge away, so its leaf touches this one: lemma "span") */
       memset (mark, 0, (size_t) np + 1);
-      if (leaf_box (M, x, lo, hi))
+      uint32_t lq = hm_tree_locate (M, x);
+      if (lq == HM_NONE)
         bad = 1;                      /* an owned point in no leaf here */
-      else
+      else {
+        uint64_t to = hm_part_leaf_reach (P, np, peer, lq, memo);
         for (int q = 0; q < np; q++)
-          if (hm_part_box_meets_rank (P, peer[q], lo, hi))
-            mark[q] = 1;
+          mark[q] = (unsigned char) (to >> q & 1);
+      }
       if (adjust && adjust (M, v, to[v]))
         continue;
       double pd[D];
@@ -2273,7 +2254,7 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
   free (own.v), free (heard.v);
   hm_part_set_owners (P);
   bad |= hm_part_refresh (P) != 0;
-  free (mark), free (cand), free (K), free (E.v), free (N.v);
+  free (mark), free (cand), free (K), free (E.v), free (N.v), free (memo);
   if (hm_part_reduce_sum (bad)) {
     if (bad)
       fprintf (stderr, "hmesh-remesh: rank %d: the moves went wrong\n", me);
@@ -2332,22 +2313,6 @@ static long part_project (HmPart * P, const HmRef * R,
   long moved = part_moves (P, to, go, NULL);
   free (to), free (go);
   return moved;
-}
-
-/* the peers whose leaves touch v's leaf, into mark (cleared first): 0,
-   or -1 if v is in no leaf here */
-static int touching (HmPart * P, int np, const int * peer, uint32_t v,
-                     unsigned char * mark)
-{
-  double x[3], lo[3], hi[3];
-  memset (mark, 0, (size_t) np + 1);
-  point_of (P->M, v, x);
-  if (leaf_box (P->M, x, lo, hi))
-    return -1;
-  for (int q = 0; q < np; q++)
-    if (hm_part_box_meets_rank (P, peer[q], lo, hi))
-      mark[q] = 1;
-  return 0;
 }
 
 /* -------- collapses of short edges, in rounds -------- */
@@ -2631,22 +2596,40 @@ static void drop_at (HmPart * P, const Ids * pts, Ids * T)
    end u of its edge, v a point of a top at the other end w, so
    |v - u| < |v - w| + |e| < HM_EDGE_FACTOR h (v) + lmin (edges shorter
    than their cells): the peers whose leaves the box of that radius around
-   v meets (doc/remesh.tex, "the tags") */
+   v meets (doc/remesh.tex, "the tags"). The box lies in v's leaf and the
+   leaves touching it (2r < 4h, a leaf at least 16 cells and its
+   neighbours at least half as wide), so a leaf no peer's leaf touches
+   gives none, with no box test: most points. memo for
+   hm_part_leaf_reach (), the call's */
 static int near_peers (HmPart * P, int np, const int * peer, uint32_t v,
-                       double lmin, unsigned char * mark)
+                       double lmin, unsigned char * mark, uint64_t * memo)
 {
   double x[3], lo[3], hi[3];
   memset (mark, 0, (size_t) np + 1);
   point_of (P->M, v, x);
-  double h = hm_tree_cell_size (P->M, x);
-  if (h <= 0.)
-    return touching (P, np, peer, v, mark);
+  uint32_t lq = hm_tree_locate (P->M, x);
+  if (lq == HM_NONE)
+    return -1;                        /* a held point in no leaf here */
+  double h = tree_get_size () / ((double) tree_get_block_m () *
+                 (double) (1L << tree_caches ()->leaves[lq].p.level));
   double r = HM_EDGE_FACTOR * h + lmin;
   for (int d = 0; d < 3; d++)
     lo[d] = d < D ? x[d] - r : 0., hi[d] = d < D ? x[d] + r : 0.;
+  if (!hm_part_leaf_reach (P, np, peer, lq, memo)) {
+#ifdef HM_REMESH_CHECK
+    if (hm_part_box_reach (P, np, peer, lo, hi)) {
+      fprintf (stderr, "hmesh-remesh: a point inside reaches a peer\n");
+      abort ();
+    }
+#endif
+    return 0;                         /* inside: no peer's leaf near */
+  }
+  /* every peer from one set of corners: the box is 2r < 4h wide (lmin <
+     h, HM_EDGE_FACTOR 1), the leaves it meets at least 8h (lemma
+     "band"), so its corners hold them (doc/remesh.tex, "Corner probes") */
+  uint64_t to = hm_part_box_reach (P, np, peer, lo, hi);
   for (int q = 0; q < np; q++)
-    if (hm_part_box_meets_rank (P, peer[q], lo, hi))
-      mark[q] = 1;
+    mark[q] = (unsigned char) (to >> q & 1);
   return 0;
 }
 
@@ -2970,6 +2953,7 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
     return -1;
   }
   unsigned char * mark = grow (NULL, (size_t) np + 1, 1);
+  uint64_t * memo = np ? hm_part_leaf_memo () : NULL;   /* leaves' peers */
   double * refused = NULL;            /* by edge id: its length */
   uint32_t rcap = 0;
   Ids T = { NULL, 0, 0 }, V = { NULL, 0, 0 }, S = { NULL, 0, 0 },
@@ -3092,7 +3076,7 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
     recv = calloc ((size_t) np + 1, sizeof (HmBuf));
     for (uint32_t i = 0; i < tv.n && np; i++) {
       uint32_t v = tv.v[i];
-      if (near_peers (P, np, peer, v, lmin, mark)) {
+      if (near_peers (P, np, peer, v, lmin, mark, memo)) {
         bad = 1;
         continue;
       }
@@ -3318,9 +3302,9 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
   }
   hm_part_set_owners (P);
   bad |= (P->deferred ? hm_part_compact (P) : hm_part_refresh (P)) != 0;
-  free (mark), free (refused), free (T.v), free (V.v), free (S.v),
-    free (changed.v), free (inS), pushes_free (&PS), free (K),
-    free (st);
+  free (mark), free (memo), free (refused), free (T.v), free (V.v),
+    free (S.v), free (changed.v), free (inS), pushes_free (&PS),
+    free (K), free (st);
   if (hm_part_reduce_sum (bad)) {
     if (bad)
       fprintf (stderr, "hmesh-remesh: rank %d: the collapses went wrong\n",

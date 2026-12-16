@@ -70,10 +70,18 @@
   /* the owned simplices first, in the curve's order, and the id map
      rebuilt: the refresh without its box tests and coface counts */
   int  hm_part_compact (HmPart * P);
+  /* the peers a box narrower than the leaves it meets reaches (its
+     corners), bit i for peers[i]; a leaf's own box needs the walk:
+     hm_part_leaf_reach () (memo from hm_part_leaf_memo (), or NULL) */
   uint64_t hm_part_box_reach (const HmPart * P, int np, const int * peers,
                               const double * lo, const double * hi);
+  uint64_t hm_part_leaf_reach (const HmPart * P, int np, const int * peers,
+                               uint32_t q, uint64_t * memo);
+  uint64_t * hm_part_leaf_memo (void);
   int  hm_part_refresh (HmPart * P);
-  /* 1 if the box [lo, hi] meets one of rank's leaves (by the keys) */
+  /* 1 if the box [lo, hi] meets one of rank's leaves, by its corners'
+     owners: for a box narrower than the leaves it meets (a grown box),
+     not a leaf's own box (hm_part_leaf_reach ()) */
   int  hm_part_box_meets_rank (const HmPart * P, int rank,
                                const double * lo, const double * hi);
 

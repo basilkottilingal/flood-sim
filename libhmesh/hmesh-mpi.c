@@ -112,10 +112,10 @@ int hm_part_point_owner (const HmPart * P, const double * x)
   return owner_of_key (T, point_key (x));
 }
 
-#ifdef HM_REMESH_CHECK
 /* the box [lo, hi] meets the node (level, i) and its key range is
-   partly or wholly this process's: a walk from the root, kept to check
-   the corners against */
+   partly or wholly this process's: a walk from the root. Exact for any
+   box: used for a leaf's own box (as wide as the leaves beside it, so
+   its corners miss a neighbour on a face) and to check the corners */
 static int meets (int rank, const TreePartition * T, int level,
                   const long * i, const double * lo, const double * hi)
 {
@@ -143,7 +143,6 @@ static int meets (int rank, const TreePartition * T, int level,
   }
   return 0;
 }
-#endif
 
 /*
 .. The processes whose leaves the closed box [lo, hi] meets, from its
@@ -237,6 +236,45 @@ uint64_t hm_part_box_reach (const HmPart * P, int np, const int * peers,
         if (peers[i] == r[j])
           mask |= (uint64_t) 1 << i;
   return mask;
+}
+
+/* the peers whose leaves touch leaf q (its closed box), bit i for
+   peers[i]: a walk for each peer, as the corners hold only for boxes
+   narrower than the leaves they meet. memo (by leaf, UINT64_MAX unknown;
+   may be NULL) keeps each leaf's answer for the call */
+uint64_t hm_part_leaf_reach (const HmPart * P, int np, const int * peers,
+                             uint32_t q, uint64_t * memo)
+{
+  const TreePartition * T = tree_get_partition ();
+  if (!T || !np)
+    return 0;
+  if (memo && memo[q] != UINT64_MAX)
+    return memo[q];
+  Index p = tree_caches ()->leaves[q].p;
+  double w = tree_get_size () / (double) (1L << p.level);
+  double lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };
+  long ijk[3];
+  ijk_of (p, ijk);
+  for (int d = 0; d < D; d++)
+    lo[d] = tree_get_origin (d) + (double) ijk[d] * w, hi[d] = lo[d] + w;
+  uint64_t mask = 0;
+  for (int i = 0; i < np; i++) {
+    long root[3] = { 0, 0, 0 };
+    if (peers[i] != P->rank && meets (peers[i], T, 0, root, lo, hi))
+      mask |= (uint64_t) 1 << i;
+  }
+  if (memo)
+    memo[q] = mask;
+  return mask;
+}
+
+/* a memo for hm_part_leaf_reach (), every leaf unknown */
+uint64_t * hm_part_leaf_memo (void)
+{
+  size_t n = (size_t) tree_get_nleaves () + 1;
+  uint64_t * memo = grab (n, sizeof (uint64_t));
+  memset (memo, 0xff, n * sizeof (uint64_t));
+  return memo;
 }
 
 int hm_part_box_meets (const HmPart * P, const double * lo,
@@ -1228,22 +1266,17 @@ int hm_part_advect (HmPart * P, face_vector uf, scalar c, double dt,
   }
   /* S2's lists, from the leaves before the move */
   const HmTreeCache * TC = hm_tree_cache (M);
-  const TreeCaches * tc = tree_caches ();
   Buf * sendlist = grab ((size_t) np + 1, sizeof (Buf));
+  uint64_t * memo = np ? hm_part_leaf_memo () : NULL;
   hm_foreach (M, 0, v) {
     if (!which[v] || !np)
       continue;
-    Index p = tc->leaves[TC->leaf_of[v]].p;
-    double w = tree_get_size () / (double) (1L << p.level);
-    double lo[3], hi[3];
-    long ijk[3];
-    ijk_of (p, ijk);
-    for (int d = 0; d < D; d++)
-      lo[d] = tree_get_origin (d) + (double) ijk[d] * w, hi[d] = lo[d] + w;
+    uint64_t to = hm_part_leaf_reach (P, np, peers, TC->leaf_of[v], memo);
     for (int i = 0; i < np; i++)
-      if (box_meets_rank (P, peers[i], lo, hi))
+      if (to >> i & 1)
         put (&sendlist[i], &v, sizeof (uint32_t));
   }
+  free (memo);
   hm_advect_move (A);
 
   /* S2: the new positions to the peers, exact */

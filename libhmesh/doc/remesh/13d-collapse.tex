@@ -1,0 +1,319 @@
+% remesh.tex, 13d-collapse (read by remesh.tex)
+
+\chapter{The collapse call}
+\label{ch:collapse}
+
+The collapse is 66 to 73\,\% of the six calls in the strong run, and
+since the box tests by corners (chapter~\ref{ch:refresh}) it is what
+remains to scale. This chapter profiles it (section~\ref{pj:sec:collapse})
+and lists the optimisations that profile and the earlier ones suggest,
+for the collapse and for the other calls (section~\ref{pj:sec:opt}; 1
+and 2 are built, and the profile is the one after them).
+
+% ======================================================================
+\section{The call, profiled}
+\label{pj:sec:collapse}
+
+The six calls' times are in section~\ref{pr:sec:rerun-leaves}.
+Profiled as the flips were (section~\ref{pr:sec:flipprof}), 2026-12-17,
+after the nearby peers went to one corner pass and skip the points whose
+leaf touches no peer's leaf (items~1 and 2 of section~\ref{pj:sec:opt}),
+on mains power: timers in a copy of \fn{part\_collapse\_short ()} and of
+the refresh (\fn{-DHM\_COLLAPSE\_PROFILE}; under 1\,\% of the call, by
+the unprofiled strong run), the strong problem (1\,295\,022 triangles,
+330\,678 collapses on every $npe$), three runs an $npe$ (spread under
+2\,\%), the median run, the mean process. The call takes 20.38, 11.71,
+6.91, 4.27\,s on 1, 2, 4, 8 processes; speedup on 8: 4.78 (3.74 before
+item~1: 20.36, 11.89, 7.60, 5.44\,s).
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  phase (s, the mean process) & 1 & 2 & 4 & 8 \\
+  \midrule
+  the candidates' tests & 8.03 & 4.07 & 2.19 & 1.21 \\
+  the candidates' regions and tags & 3.10 & 1.57 & 0.85 & 0.48 \\
+  the winners chosen (regions again, the busy list) & 3.18 & 1.60 &
+    0.84 & 0.47 \\
+  the collapses made, records, closures & 2.46 & 1.92 & 1.03 & 0.57 \\
+  \quad of which the holders of the tops, before and after & 0.56 &
+    0.95 & 0.52 & 0.29 \\
+  \quad of which \fn{collapse\_core} & 1.40 & 0.71 & 0.37 & 0.20 \\
+  owners and drops at the changed points & 0.68 & 0.37 & 0.22 & 0.16 \\
+  forgetting kept results & 1.48 & 0.74 & 0.39 & 0.22 \\
+  the short list & 0.93 & 0.47 & 0.26 & 0.16 \\
+  the rest of the rounds (pushes, replays, owners at the end) & 0.29 &
+    0.19 & 0.12 & 0.11 \\
+  the refresh & 0.23 & 0.27 & 0.17 & 0.13 \\
+  \quad of which the box masks & 0.00 & 0.15 & 0.08 & 0.05 \\
+  waits: the tags', the records' exchanges, the sum & 0 & 0.05 & 0.44
+    & 0.49 \\
+  \quad of which the tags' exchange (min--max over processes) & 0 &
+    0.03 (0.01--0.05) & 0.21 (0.00--0.45) & 0.25 (0.02--0.60) \\
+  the tags' nearby peers & 0 & 0.46 & 0.38 & 0.25 \\
+  \midrule
+  the call & 20.38 & 11.71 & 6.91 & 4.27 \\
+  \quad MB sent (of which the tags) & 0 & 21.9 (19.6) & 50.5 (45.3) &
+    83.1 (74.6) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Counts, the same on every $npe$: 30 rounds; 4\,858\,780
+candidates over the rounds for 330\,678 collapses (6.8\,\% win), 6.5
+times the 741\,889 of the first round, each round about 0.88 of the one
+before; 6\,157\,930 tests run (a test is run again where a collapse
+forgot its result); about 9.8 million points tagged. On 8, the busiest
+process has 695\,602 candidates against a mean of 607\,347 (+15\,\%),
+and its candidates' tests take 1.35\,s against 0.98 for the least.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=25, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xlabel={processes $npe$}, ylabel={time (s), the mean process},
+    stack plots=y, area style, enlarge x limits=false,
+    grid=major, grid style={gray!20}, axis on top,
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west}, reverse legend]
+  \addplot[fill=gray!45, draw=gray!70!black] coordinates
+    {(1,0.2906) (2,0.1848) (4,0.1239) (8,0.1054)} \closedcycle;
+  \addlegendentry{the rest of the rounds}
+  \addplot[fill=teal!45, draw=teal!70!black] coordinates
+    {(1,8.0284) (2,4.0647) (4,2.1937) (8,1.2134)} \closedcycle;
+  \addlegendentry{the candidates' tests}
+  \addplot[fill=cyan!30, draw=cyan!60!black] coordinates
+    {(1,3.1035) (2,1.5709) (4,0.8473) (8,0.4791)} \closedcycle;
+  \addlegendentry{the candidates' regions and tags}
+  \addplot[fill=blue!35, draw=blue!70!black] coordinates
+    {(1,3.1800) (2,1.6000) (4,0.8418) (8,0.4736)} \closedcycle;
+  \addlegendentry{the winners chosen}
+  \addplot[fill=violet!35, draw=violet!70!black] coordinates
+    {(1,2.4547) (2,1.9218) (4,1.0313) (8,0.5673)} \closedcycle;
+  \addlegendentry{the collapses made, records}
+  \addplot[fill=green!35!black!25, draw=green!40!black] coordinates
+    {(1,3.0881) (2,1.5818) (4,0.8748) (8,0.5468)} \closedcycle;
+  \addlegendentry{owners, drops, forgetting, the short list}
+  \addplot[fill=orange!45, draw=orange!70!black] coordinates
+    {(1,0.2287) (2,0.2732) (4,0.1727) (8,0.1272)} \closedcycle;
+  \addlegendentry{the refresh}
+  \addplot[fill=yellow!60, draw=yellow!50!black] coordinates
+    {(1,0.0001) (2,0.0527) (4,0.4368) (8,0.4923)} \closedcycle;
+  \addlegendentry{waits: tags, records, the sum}
+  \addplot[fill=red!55, draw=red!70!black] coordinates
+    {(1,0.0000) (2,0.4551) (4,0.3775) (8,0.2546)} \closedcycle;
+  \addlegendentry{the tags' nearby peers (box tests)}
+  \addlegendimage{black, thick, dashed, area legend=false, line legend}
+  \addlegendentry{$T(1)/npe$}
+  \addlegendimage{black, thick, dotted, area legend=false, line legend}
+  \addlegendentry{$T(2)/(npe/2)$}
+\end{axis}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=25, hide axis]
+  \addplot[black, thick, dashed, no markers, domain=1:8, samples=20]
+    {20.3741 / x};
+  \addplot[black, thick, dotted, no markers, domain=2:8, samples=20]
+    {11.7051 * 2 / x};
+\end{axis}
+\end{tikzpicture}
+\caption{The collapse call by phase, stacked, with the nearby peers by
+one corner pass and the points inside skipped (the mean process; the top
+line is the sum, 20.37, 11.71, 6.90, 4.26\,s). The six bands under the
+refresh are the rounds' work: 20.1\,s on one process, 3.42 on 8, against
+2.52 shared perfectly. Above them, the waits (yellow) and the nearby
+peers (red: 1.30\,s on 8 with a pass a peer, 0.25 now). Dashed:
+$T(1)/npe$; dotted: $T(2)/(npe/2)$.}
+\label{pj:fig:collapsestack}
+\end{figure}
+
+\textbf{What it shows.} On 8 processes the call is $T(8) - T(1)/8 =
+4.27 - 2.55 = 1.72$\,s above one process's time shared perfectly (2.89
+with a pass a peer):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r@{}}
+  \toprule
+  part of the overhead on 8 & s & share & a pass a peer \\
+  \midrule
+  the rounds' work slower per operation & 0.65 & 38\,\% & 0.62 \\
+  waits (the busiest process) & 0.49 & 29\,\% & 0.66 \\
+  the tags' nearby peers & 0.25 & 15\,\% & 1.30 \\
+  the holders' box tests (above their $1/8$) & 0.22 & 13\,\% & 0.21 \\
+  the refresh (above its $1/8$) & 0.10 & 6\,\% & 0.09 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \emph{The nearby peers divide with $npe$}: 0.46, 0.38, 0.25\,s
+    on 2, 4, 8 (0.73, 1.03, 1.30 with a pass a peer; 0.75, 0.44, 0.26
+    with one pass and no skip). The skip (item~2) gains on 2, where it
+    passes over 57\,\% of the tagged points, and hardly on 8, where it
+    passes over 4\,\%: a leaf is 16 cells wide, and on 8 processes
+    nearly every leaf the surface crosses touches another process's
+    leaf. Timed apart (with timers of their own, which inflate them),
+    the corner pass is now half of the phase on 8, the leaf lookup a
+    fifth, the leaves' walks (once a leaf) a sixteenth; the rest is the
+    tags put in the messages.
+  \item \emph{The waits are the imbalance.} The busiest process has
+    15\,\% more candidates; the others wait at the tags' exchange (0.02
+    to 0.60\,s on 8), the records' and the sum.
+  \item \emph{The rounds' work is slower per operation on 4 and 8.} The
+    same 6\,157\,930 tests take 8.03\,s on one process and $8 \times
+    1.21 = 9.7$\,s of process time on 8 ($+21\,\%$; $+9\,\%$ on 4, none
+    on 2), and the other bands alike: likely the machine (a lower clock
+    with every core busy, shared caches and memory), not the code. It
+    is the largest part of the overhead.
+  \item \emph{The holders} of the tops before and after each collapse
+    are box tests that one process does not make (0.56\,s on 1, 0.95 on
+    2).
+  \item \emph{The rounds cost one process too.} 70\,\% of the
+    one-process call is work repeated round after round: the tests
+    (8.0\,s), the regions and winners (6.3\,s), forgetting (1.5\,s). It
+    divides, so it does not hurt the scaling, but it is the largest
+    absolute cost, and the reason the collapse is two thirds of the
+    loop.
+\end{itemize}
+
+% ======================================================================
+\section{Optimisations possible}
+\label{pj:sec:opt}
+
+Items 1 and 2 are built (2026-12-16, 2026-12-17); the others are not
+tried. Ordered by the time at stake on 8 processes in the strong
+run; ``same meshes'' means the result is bit for bit what it is now.
+
+\begin{center}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}r X >{\raggedright\arraybackslash}p{3.0cm}
+    >{\raggedright\arraybackslash}p{2.0cm}
+    >{\raggedright\arraybackslash}p{2.3cm}@{}}
+  \toprule
+  & what & at stake (8) & work & meshes \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{The collapse call}} \\
+  1 & \fn{near\_peers ()}: one corner pass for every peer
+    (\fn{hm\_part\_box\_reach}) in place of one a peer. The box is
+    under $4h$ wide, the leaves it meets at least $8h$, so the corner
+    rule holds (lemma~\ref{rf:lem:corners}). \emph{Built 2026-12-16:}
+    the collapse on 8 went from 5.47 to 4.25\,s, its overhead stopped
+    growing with $npe$ (section~\ref{pr:sec:rerun-leaves}) &
+    $\approx$1.1\,s of 1.30; measured 1.22 & one function & same \\
+  2 & a point whose box lies in the process's own leaves needs no test
+    (most points are far from the cut): one test of the box against
+    $r$'s own key range first, or tags only for points within a radius
+    of a leaf with a peer beside it. \emph{Built 2026-12-17:} the box
+    ($< 4h$) lies in the point's leaf and those touching it ($\ge 8h$),
+    so an empty memoised reach of the point's leaf
+    (\fn{hm\_part\_leaf\_reach}) means an empty mask (checked against
+    the corner pass under \fn{-DHM\_REMESH\_CHECK}). It skips 57\,\% of
+    the points on 2 (0.75 to 0.46\,s) but 4\,\% on 8 (0.26 to 0.25):
+    there nearly every leaf the surface crosses touches a peer's &
+    expected most of 0.26\,s on 8; measured 0.01 & small & same \\
+  2b & finer than the leaf: each leaf's peers by side (its $3^D - 1$
+    neighbour directions, from the same walk); the box ($< 4h$ in a
+    leaf of $\ge 16h$) crosses a side only when the point is within
+    $2h$ of it, so a point is tested only against the sides it nears,
+    and skipped when none of those has a peer & part of 0.25\,s on 8 &
+    small & same \\
+  3 & tags sent only where they changed: a candidate whose region and
+    key are unchanged sends nothing; the receivers keep the last tag
+    and drop it where a point changed & 75 of 83\,MB, part of the 0.25\,s
+    wait & moderate & same \\
+  4 & each candidate's region and tag kept between rounds, made again
+    only where kept results were forgotten (now walked twice a round,
+    4.86 million times) & part of 6.3\,s on one process, nearly a
+    third of the call at every $npe$ & moderate & same \\
+  5 & forget fewer results: now every edge of the tops at a changed
+    point and at its neighbours (two rings); only those whose tests read
+    a changed point, once that set is proved & part of 8.0 + 1.5\,s on
+    one process & moderate & same, if proved \\
+  6 & more winners a round: 6.8\,\% win, 30 rounds, each 0.88 of the one
+    before. A key with less dependence between neighbours (finer length
+    classes, Luby's random priorities \cite{luby}), or a process
+    deciding its interior candidates greedily in one pass & the largest:
+    the rounds' work is 6.5 times the first round's & larger &
+    \emph{change} (the same on every $npe$; references made again,
+    quality checked) \\
+  7 & the holders of the tops before and after each collapse: the
+    refresh's masks where a top did not change, or no test for a top
+    inside $r$'s leaves & $\approx$0.2\,s & small--moderate & same \\
+  14 & messages overlapped with the interior work (the user's
+    proposal): the boundary candidates (a region point with a nearby
+    peer, \fn{near\_peers}) tagged first, their tags sent
+    (\fn{Isend}/\fn{Irecv}), the interior candidates tagged and decided
+    while they travel, then \fn{Wait} and the boundary winners; the
+    boundary collapses made first, their records sent, the interior ones
+    (no records) made, then \fn{Wait} and the replays; the round's sum an
+    \fn{Iallreduce} under the next round's start. With 3, only the
+    tags that changed. See below & $\le$0.03\,s here; the latency of
+    about 120 exchanges a call on a network & moderate & same \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{Across the calls}} \\
+  8 & load balance: the most loaded process holds 15--17\,\% more than
+    the mean, the waits in every call and a cap of 0.85 on the
+    efficiency; a partition weighted by the mesh's edges a leaf &
+    $\approx$0.7\,s of the collapse; every call & libb-amr's partition:
+    the user's decision & same \\
+  9 & the deferred refresh exposed (\fn{P->deferred}; how is the user's
+    decision) & 0.5\,s (weak, 8) & small & same \\
+  10 & a refresh by changes (algorithm~\ref{rf:alg:changes}) & the
+    refresh, 0.11--0.17\,s; more when it runs every step & moderate &
+    same \\
+  11 & origin, size and cell sizes read once a box test & a constant in
+    every test & small & same \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{The other calls}} \\
+  12 & the splits' records: their box tests of the old triangles by
+    one corner pass for every peer, as 1 & part of 0.55\,s & small &
+    same \\
+  13 & the projection's bins by level, and its reference kept between
+    calls (chapter~\ref{ch:projection}, section~\ref{pj:sec:notdone}) &
+    small now (0.40\,s on 8, all of the projection) & moderate & same \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{The overlap (14), measured against.} Overlap can hide only what
+the busiest process waits; the others' waits are time they would spend
+idle anyway, since the round ends when the busiest does. From the
+profile, each process's work without the exchanges' waits, the busiest
+process's, and the sum over the phases of the largest process's time in
+each:
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  $npe$ & the call & the busiest's work & the mean work & $\sum_{\text{phases}}
+    \max_r$ \\
+  \midrule
+  2 & 11.709 & 11.687 & 11.650 & 11.705 \\
+  4 & 6.905 & 6.898 & 6.460 & 6.912 \\
+  8 & 4.265 & 4.236 & 3.763 & 4.247 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The same process is the busiest in every phase, and it waits 0.029\,s
+in all on 8: the 0.49\,s of waits are the others', and the call goes at
+the busiest's pace. So on one machine the overlap gains at most about
+0.03\,s on 8; the sums are over the 30 rounds, so a busiest process
+that changes from round to round would leave more (a timer a round and a
+process would tell). It pays where each exchange costs: between nodes,
+about 120 synchronisations a call (30 rounds, 4 exchanges) of latency
+and the tags' 75\,MB of bandwidth. The meshes stay the same: an interior
+candidate's decision reads no remote tag (no point of its region is near
+a peer), an interior collapse sends no record, and the winners'
+regions are disjoint, so the order they are made in changes only local
+ids. What shortens the busiest process's time is less work or better
+balance: 1, 4, 6, 8.
+
+\textbf{An order.} 1 and 2 are built: the phase that grew with $npe$
+now divides (the strong run's collapse on 8 went from 5.47 to 4.25\,s
+with 1, section~\ref{pr:sec:rerun-leaves}; 2 gained on 2 processes,
+hardly on 8). Next 3 and 4, the bytes and the repeated work; 2b only if
+the nearby peers matter again. Then 6, if meshes that change are
+accepted. 8 and 9 wait on decisions. The profile should be run again on
+mains power before and after each.
