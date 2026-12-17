@@ -399,7 +399,10 @@ static void stop (Mark * k, const char * name, long made)
   }
   /* each rank's owned and held edges at the start and its own count (the
      advection's and the refresh's are not ones), checked against the
-     total */
+     total. hm_remesh () sums its counts inside, its last sum is of the
+     edges left: no count a rank, "-" */
+  int counted = strcmp (name, "advect") && strcmp (name, "refresh") &&
+    strncmp (name, "remesh", 6);
   long mine[3] = { k->edges, k->held, last_sum }, * all = NULL;
   if (rank == 0)
     all = malloc ((size_t) 3 * npe * sizeof (long));
@@ -410,12 +413,15 @@ static void stop (Mark * k, const char * name, long made)
       printf ("npe=%d op=%s per_rank=%s ", npe, name,
               i == 0 ? "edges" : i == 1 ? "held" : "made");
       for (int r = 0; r < npe; r++)
-        printf ("%s%ld", r ? "," : "", all[3 * r + i]);
+        if (i < 2 || counted)
+          printf ("%s%ld", r ? "," : "", all[3 * r + i]);
+        else
+          printf ("%s-", r ? "," : "");
       printf ("\n");
     }
     for (int r = 0; r < npe; r++)
       sum += all[3 * r + 2];
-    if (strcmp (name, "advect") && strcmp (name, "refresh") && sum != made)
+    if (counted && sum != made)
       printf ("npe=%d op=%s per_rank_check=FAILED (%ld, not %ld)\n", npe,
               name, sum, made);
     free (all);

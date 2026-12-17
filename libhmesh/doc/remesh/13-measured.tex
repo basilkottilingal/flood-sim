@@ -2003,6 +2003,8 @@ against its own one-process time; dotted, ideal.}
   volume, 2026-12-17}
 \label{pr:sec:remesh-scaling}
 
+The runs: \fn{doc/scaling-runs.sh}; the tables: \fn{doc/scaling-model.py}.
+
 \fn{hm\_remesh ()} on a partitioned mesh (README, ``\fn{hm\_remesh ()} on
 a partitioned mesh''), one iteration at $L' = 0.6\,L$: splits, collapses
 (band $[0.8 L', 4L'/3]$, \fn{-DHM\_REMESH\_LMIN=0.8}), flips (up to 10
@@ -2136,6 +2138,10 @@ $npe$); dotted, ideal.}
 \section{Predicted against measured, 2026-12-17}
 \label{pr:sec:predicted}
 
+The runs: \fn{doc/scaling-runs.sh} (the four sets of
+section~\ref{pr:sec:remesh-scaling} and the control runs, about 90
+minutes); the tables: \fn{doc/scaling-model.py} on its outputs.
+
 The runs of section~\ref{pr:sec:remesh-scaling} against the cost model
 (\ref{sc:eq:cost}) of chapter~\ref{ch:scalability}, term by term: what the
 partition (imbalance, cut), the machine and the messages explain, and what
@@ -2187,14 +2193,14 @@ each term added to the one above:
   & \multicolumn{3}{c}{\fn{remesh}} & \multicolumn{3}{c}{\fn{remeshvol}} \\
   $p$ & 2 & 4 & 8 & 2 & 4 & 8 \\
   \midrule
-  ideal $T(1)/p$ & 8.83 & 4.42 & 2.21 & 14.13 & 7.07 & 3.53 \\
+  ideal $T(1)/p$ & 8.83 & 4.42 & 2.21 & 14.14 & 7.07 & 3.53 \\
   $+$ imbalance ($\iota = 1.002, 1.088, 1.173$) & 8.85 & 4.80 & 2.59 &
     14.16 & 7.69 & 4.15 \\
-  $+$ the machine ($s(p)$) & 9.00 & 5.44 & 3.44 & 14.47 & 8.74 & 5.54 \\
-  $+$ time in MPI & 9.09 & 5.97 & 4.01 & 14.57 & 9.57 & 6.46 \\
+  $+$ the machine ($s(p)$) & 9.00 & 5.44 & 3.44 & 14.48 & 8.74 & 5.55 \\
+  $+$ time in MPI & 9.10 & 5.97 & 4.01 & 14.57 & 9.56 & 6.47 \\
   measured & 11.62 & 7.04 & 4.54 & 17.62 & 10.68 & 7.03 \\
   \midrule
-  left, $\kappa\, s\, \iota\, \gamma M/p$ & 2.53 & 1.07 & 0.53 & 3.05 & 1.11
+  left, $\kappa\, s\, \iota\, \gamma M/p$ & 2.52 & 1.07 & 0.53 & 3.05 & 1.12
     & 0.57 \\
   $\kappa$ & 0.28 & 0.20 & 0.15 & 0.21 & 0.13 & 0.10 \\
   \bottomrule
@@ -2226,7 +2232,7 @@ each term added to the one above:
   \addplot[fill=green!35, draw=green!50!black] coordinates {(2,0.09)
     (4,0.53) (8,0.57)};
   \addlegendentry{in MPI}
-  \addplot[fill=red!35, draw=red!60!black] coordinates {(2,2.53)
+  \addplot[fill=red!35, draw=red!60!black] coordinates {(2,2.52)
     (4,1.07) (8,0.53)};
   \addlegendentry{left ($\kappa$)}
   \nextgroupplot[title={\small \fn{remeshvol}}, ymax=19]
@@ -2239,7 +2245,7 @@ each term added to the one above:
   \addplot[fill=green!35, draw=green!50!black] coordinates {(2,0.10)
     (4,0.83) (8,0.92)};
   \addplot[fill=red!35, draw=red!60!black] coordinates {(2,3.05)
-    (4,1.11) (8,0.57)};
+    (4,1.12) (8,0.57)};
 \end{groupplot}
 \end{tikzpicture}
 \caption{The strong run's time (section~\ref{pr:sec:remesh-scaling}) split
@@ -2266,7 +2272,7 @@ the measured times.}
     maps, the held set's lookups, the colouring), $\kappa = 0.28$ to
     0.15 of the work, 0.21 to 0.10 with the volume. Its fall with $p$ may
     be the cache: one process's 1.94\,M edges run 4\,\% slower an
-    operation than 0.5\,M (8.22 against 7.92\,$\mu$s), and $\gamma$ is
+    operation than 0.5\,M (8.22 against 7.93\,$\mu$s), and $\gamma$ is
     taken from the largest.
   \item \emph{The time in MPI} grows with the messages (645, 3619,
     15\,363 on 2, 4, 8) more than with the bytes (46, 109, 185\,MB): the
@@ -2275,7 +2281,7 @@ the measured times.}
 \end{itemize}
 
 \textbf{The weak run, predicted.} The same model with the weak run's own
-$\gamma$ (7.92\,$\mu$s an operation, its one-process run), its per-rank
+$\gamma$ (7.93\,$\mu$s an operation, its one-process run), its per-rank
 edges and operations, its time in MPI, and $\kappa$ taken from the strong
 run at the same $p$:
 
@@ -2286,10 +2292,10 @@ run at the same $p$:
   & \multicolumn{3}{c}{\fn{remesh}} & \multicolumn{3}{c}{\fn{remeshvol}} \\
   $p$ & 2 & 4 & 8 & 2 & 4 & 8 \\
   \midrule
-  ideal $T(1)/p$ (the operations a process) & 4.90 & 4.26 & 4.68 & 7.88 &
+  ideal $T(1)/p$ (the operations a process) & 4.91 & 4.26 & 4.69 & 7.89 &
     6.89 & 7.66 \\
-  $+$ imbalance, machine, MPI & 5.04 & 5.76 & 8.48 & 8.17 & 9.32 & 13.87 \\
-  predicted, with $\kappa$ & 6.45 & 6.79 & 9.60 & 9.88 & 10.40 & 15.09 \\
+  $+$ imbalance, machine, MPI & 5.05 & 5.77 & 8.49 & 8.17 & 9.32 & 13.88 \\
+  predicted, with $\kappa$ & 6.45 & 6.80 & 9.60 & 9.88 & 10.41 & 15.10 \\
   measured & 5.46 & 7.10 & 9.23 & 8.65 & 10.79 & 14.51 \\
   \midrule
   error, with $\kappa$ & $+18$\,\% & $-4$\,\% & $+4$\,\% & $+14$\,\% &
