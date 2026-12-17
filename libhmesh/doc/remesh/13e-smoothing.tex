@@ -1,0 +1,408 @@
+% remesh.tex, 13e-smoothing (read by remesh.tex)
+
+\chapter{Smoothing}
+\label{ch:smoothing}
+
+The splits, collapses and flips of the loop set the edges' lengths and
+the points' valences; they leave the points where they were, unevenly
+spread over the surface. Smoothing moves each point a fraction of the way
+to the middle of its neighbours, in the surface, so that the triangles
+get rounder and the next pass of splits and collapses has less to do
+(Botsch and Kobbelt \cite{botsch}, \cite[chapter~6]{pmp}). It is one call,
+\fn{hm\_smooth (M, lambda, keep)}, made once an iteration with $\lambda =
+\frac12$, after the flips and before the projection
+(chapter~\ref{ch:projection}).
+
+This chapter defines the map (section~\ref{sm:sec:map}), proves what it
+keeps and how far it moves a point (section~\ref{sm:sec:props}), says
+what is known of its limit (section~\ref{sm:sec:limit}), how it runs on a
+partitioned mesh (section~\ref{sm:sec:part}), what is tested and
+measured (section~\ref{sm:sec:tests}), and how others smooth
+(section~\ref{sm:sec:lit}). Proposition~\ref{prop:smooth} of
+chapter~\ref{sec:math} (the volume kept) is the starting point; the rest
+is new here.
+
+% ======================================================================
+\section{The map}
+\label{sm:sec:map}
+
+\textbf{Notation.} A surface ($m = 2$, $D = 3$) or a curve ($m = 1$, $D =
+2$; also $m = 1$ in 3D, where no volume is kept). For a point $v$ at
+$\mathbf{x} = \mathbf{x}_v$ whose star is closed (no boundary, junction
+or domain face: \fn{point\_kind} is 0), its triangles $t = (v, a_t, b_t)$
+in their orientation, with
+\[
+  \mathbf{A}_t = \tfrac12 (\mathbf{a}_t - \mathbf{x}) \times (\mathbf{b}_t
+  - \mathbf{x}), \qquad A_t = |\mathbf{A}_t|, \qquad A = \sum_t A_t,
+\]
+the vector area of $t$, its area, and the star's area;
+$\mathbf{c}_t = \frac13 (\mathbf{x} + \mathbf{a}_t + \mathbf{b}_t)$ its
+centroid; and
+\[
+  \bar{\mathbf{x}}_v = \frac1A \sum_t A_t\, \mathbf{c}_t, \qquad
+  \mathbf{n}_v = \frac{\sum_t \mathbf{A}_t}{|\sum_t \mathbf{A}_t|},
+  \qquad P_v = I - \mathbf{n}_v \mathbf{n}_v^{\mathsf T},
+\]
+the area-weighted centroid of the star, its normal (area-weighted), and
+the projection on its tangent plane. On a curve, $v$ between $u$ and $w$:
+$\bar{\mathbf{x}}_v = \frac12 (\mathbf{u} + \mathbf{w})$ and $P_v$ the
+projection on the chord's direction $\mathbf{w} - \mathbf{u}$. The volume
+$V$ (an area in 2D) and its gradient at $v$, $\mathbf{g}_v$, are those of
+lemma~\ref{lem:affine}.
+
+\textbf{One pass} (\fn{hm\_smooth}, \fn{smooth\_target},
+\fn{smooth\_adjust}):
+\begin{algorithm}[H]
+  \caption{\fn{hm\_smooth (M, $\lambda$, keep)}: one pass}
+  \label{sm:alg:pass}
+  \begin{algorithmic}[1]
+    \For{every point $v$ not kept, its star closed (a curve: two edges)}
+      \Comment{Jacobi: from the old positions}
+      \State $\mathbf{y}_v \gets \mathbf{x}_v + \lambda P_v
+        (\bar{\mathbf{x}}_v - \mathbf{x}_v)$
+      \State $go_v \gets$ no triangle at $v$ turns by $60^\circ$ or more
+        with $v$ at $\mathbf{y}_v$
+    \EndFor
+    \For{every $v$ with $go_v$, in the order of the ids}
+      \Comment{one at a time, on the mesh as it is}
+      \If{the mesh encloses a volume}
+        \State $\mathbf{g} \gets \mathbf{g}_v$ now (its neighbours moved
+          before it)
+        \State $\boldsymbol\delta \gets \mathbf{y}_v - \mathbf{x}_v$;\quad
+          $\mathbf{y}_v \gets \mathbf{x}_v + \boldsymbol\delta -
+          \frac{\boldsymbol\delta \cdot \mathbf{g}}{|\mathbf{g}|^2}
+          \mathbf{g}$
+        \If{a triangle at $v$ turns by $60^\circ$ or more, now}
+          \State \textbf{continue} \Comment{$v$ stays}
+        \EndIf
+      \EndIf
+      \State \fn{hm\_vertex\_move (M, v, $\mathbf{y}_v$)} \Comment{refused
+        off the box, or an edge longer than its cells: $v$ stays}
+    \EndFor
+  \end{algorithmic}
+\end{algorithm}
+\noindent The sums over a star run in a canonical order (its triangles
+sorted by their points' positions, \fn{canonical}), so that a point's
+target does not depend on the ids. A turn is the test
+\fn{turns}: the new normal is zero, or makes an angle with the old one
+whose cosine is below \fn{HM\_REMESH\_TURN} $= \frac12$.
+
+% ======================================================================
+\section{What a move keeps, and how far it goes}
+\label{sm:sec:props}
+
+\begin{proposition}[the normal is the volume's gradient]
+  \label{sm:prop:normal}
+  (a) On a surface, $\sum_t \mathbf{A}_t = 3\, \mathbf{g}_v$, so
+  $\mathbf{n}_v = \mathbf{g}_v / |\mathbf{g}_v|$ and $P_v \mathbf{g}_v =
+  0$. (b) On a curve in the plane, $\mathbf{g}_v = \frac12 J (\mathbf{w} -
+  \mathbf{u})$, $J$ the rotation by $-90^\circ$, so the chord's direction
+  is orthogonal to $\mathbf{g}_v$ and again $P_v \mathbf{g}_v = 0$.
+\end{proposition}
+\begin{proof}
+  (a) Lemma~\ref{lem:affine}: $\mathbf{g}_v = \frac16 \sum_t
+  (\mathbf{a}_t - \mathbf{x}) \times (\mathbf{b}_t - \mathbf{x}) =
+  \frac13 \sum_t \mathbf{A}_t$. (b) The area is $\frac12 \sum_i
+  \mathbf{x}_i \wedge \mathbf{x}_{i+1}$ over the closed curve; the terms
+  with $\mathbf{x}$ are $\frac12 (\mathbf{u} \wedge \mathbf{x} + \mathbf{x}
+  \wedge \mathbf{w})$, whose gradient in $\mathbf{x}$ is $\frac12 (w_y -
+  u_y, u_x - w_x) = \frac12 J (\mathbf{w} - \mathbf{u})$.
+\end{proof}
+
+So the tangent plane of the target is the plane in which a move keeps the
+volume, at the old positions. The code computes $\mathbf{n}_v$ from the
+triangles' normals, $\mathbf{g}_v$ from the same cross products: the two
+agree up to rounding.
+
+\begin{proposition}[a move keeps the volume, exactly]
+  \label{sm:prop:volume}
+  Each move made by algorithm~\ref{sm:alg:pass} on a mesh that encloses a
+  volume changes $V$ by nothing, in exact arithmetic, whatever the moves
+  made before it in the pass; so the pass keeps $V$.
+\end{proposition}
+\begin{proof}
+  $V$ is affine in $\mathbf{x}_v$ with the other points fixed
+  (lemma~\ref{lem:affine}), so a move by $\boldsymbol\delta'$ changes it
+  by $\mathbf{g}_v \cdot \boldsymbol\delta'$, $\mathbf{g}_v$ at the
+  moment of the move. The adjusted step is $\boldsymbol\delta' =
+  \boldsymbol\delta - \frac{\boldsymbol\delta \cdot
+  \mathbf{g}}{|\mathbf{g}|^2} \mathbf{g}$ with that $\mathbf{g}$, and
+  $\mathbf{g} \cdot \boldsymbol\delta' = 0$.
+\end{proof}
+
+Without the adjustment, the target's plane (proposition
+\ref{sm:prop:normal}, at the old positions) would be off by the tilt of
+$\mathbf{g}_v$ from the neighbours moved before $v$; the change would be
+of second order in the moves, but not zero. This is
+proposition~\ref{prop:smooth}~(b); the adjustment is why it holds for
+Jacobi targets made in any order. In floating point the change is a
+rounding error: the tests find $|\Delta V| < 10^{-12}$ relative
+(section~\ref{sm:sec:tests}).
+
+\begin{proposition}[how far a point moves]
+  \label{sm:prop:length}
+  Let $\ell_v$ be the longest edge at $v$. (a) On a surface,
+  $\bar{\mathbf{x}}_v - \mathbf{x}_v = \frac23 (\mathbf{m}_v -
+  \mathbf{x}_v)$ with $\mathbf{m}_v = \frac1A \sum_t A_t \frac{\mathbf{a}_t
+  + \mathbf{b}_t}{2}$, so a move is at most $\frac23 \lambda \ell_v$ long.
+  (b) On a curve, at most $\lambda \ell_v$. (c) If every edge is shorter
+  than its cells (\fn{-DEULERIAN\_LAGRANGIAN}), the move is below $\frac23
+  \lambda h_{\min}$ (a surface) or $\lambda h_{\min}$ (a curve), $h_{\min}$
+  the smallest cell at the edges' points.
+\end{proposition}
+\begin{proof}
+  (a) $\mathbf{c}_t = \frac13 \mathbf{x} + \frac23 \frac{\mathbf{a}_t +
+  \mathbf{b}_t}{2}$; weighted by $A_t / A$ and summed, $\bar{\mathbf{x}}_v
+  = \frac13 \mathbf{x} + \frac23 \mathbf{m}_v$. $\mathbf{m}_v$ is a
+  convex combination of the points $\frac12 (\mathbf{a}_t +
+  \mathbf{b}_t)$, each within $\max (|\mathbf{a}_t - \mathbf{x}|,
+  |\mathbf{b}_t - \mathbf{x}|) \le \ell_v$ of $\mathbf{x}$. The
+  projection $P_v$ and the adjustment are orthogonal projections, which
+  do not lengthen a vector. (b) The same with $\bar{\mathbf{x}}_v =
+  \frac12 (\mathbf{u} + \mathbf{w})$. (c) $\ell_v < h_{\min}$.
+\end{proof}
+
+Part (c) is what keeps a smoothed point in its leaf or the cells beside
+it, within the two ghost layers (proposition ``a smoothed point stays
+within two ghost cells'' of \fn{hmesh.tex}), on which the partitioned
+moves rely (section~\ref{sm:sec:part}).
+
+\begin{proposition}[no shrinking]
+  \label{sm:prop:shrink}
+  Take a circle of radius $R$ with $n$ points evenly spaced, chord
+  $\ell$. (a) The plain step $\mathbf{x} \gets \mathbf{x} + \lambda
+  (\bar{\mathbf{x}}_v - \mathbf{x})$ moves every point inward by $\lambda
+  R (1 - \cos \frac{2\pi}{n}) \approx \lambda \ell^2 / (2R)$ a pass, and
+  the circle shrinks pass after pass. (b) The tangential step does not
+  move them: an evenly spaced circle is a fixed point. (c) Where the
+  points are uneven, a tangential move of length $s$ leaves the curve by
+  about $\frac12 \kappa s^2$, $\kappa = 1/R$, and the volume is kept
+  exactly (proposition~\ref{sm:prop:volume}).
+\end{proposition}
+\begin{proof}
+  (a) The neighbours' midpoint lies at distance $R \cos \frac{2\pi}{n}$
+  from the centre, on the point's radius. (b) That midpoint minus the
+  point is along the radius, the normal, which $P_v$ takes out. (c) A
+  chord's direction stays within $\frac12 \kappa s^2$ of the circle at
+  distance $s$ (proposition~\ref{prop:smooth}~(c)).
+\end{proof}
+
+On a surface the plain step's normal part is the mean curvature
+normal times the star's size squared, the same shrinking (Taubin
+\cite{taubin95}, Desbrun et al.\ \cite{desbrun99}); taking it out leaves
+a drift of second order in the move, which the projection then removes
+(chapter~\ref{ch:projection}).
+
+\begin{proposition}[no move folds a triangle]
+  \label{sm:prop:turn}
+  A move is made only if every triangle at $v$ keeps its normal within
+  $60^\circ$ of the normal it had just before: at the target, against
+  the old positions; at the move, against the positions then. So no
+  single move turns a triangle over or flattens it to zero area.
+\end{proposition}
+\begin{proof}
+  The test is made twice, with the target and the adjusted position, on
+  the triangles at $v$; a triangle not at $v$ does not change. A normal
+  of zero length (zero area) fails it.
+\end{proof}
+
+The bound is a move's, not a pass's: a triangle has three corners, each
+moved once a pass, and each move is tested against the triangle as the
+earlier ones left it. By proposition~\ref{sm:prop:length} a move is a
+fraction of the shortest edge only where the star is even; the test is
+what guards the uneven stars (the test ``smooth turn'',
+section~\ref{sm:sec:tests}).
+
+% ======================================================================
+\section{Where repeated passes go}
+\label{sm:sec:limit}
+
+Smoothing runs once an iteration of the loop, between operations that
+change the mesh, so its limit is never reached; still, what the passes
+tend to says what one pass does. On a flat star $P_v = I$ and the step is
+$\mathbf{x}_v \gets (1 - \lambda) \mathbf{x}_v + \lambda
+\bar{\mathbf{x}}_v$.
+
+\begin{lemma}[the target as a convex combination]
+  \label{sm:lem:weights}
+  On a surface, $\mathbf{m}_v = \sum_j w_{vj} \mathbf{x}_j$ over the
+  points $j$ of $v$'s link, with $w_{vj} = (A_{t_j^-} + A_{t_j^+}) / (2A)$,
+  $t_j^\pm$ the two triangles of the star at the edge $vj$: $w_{vj} > 0$
+  where the areas are, and $\sum_j w_{vj} = 1$. On a curve, $w_{vu} =
+  w_{vw} = \frac12$.
+\end{lemma}
+\begin{proof}
+  Each $j$ is a corner of the two triangles at the edge $vj$ (the star is
+  closed) and enters $\frac{\mathbf{a}_t + \mathbf{b}_t}{2}$ of each with
+  weight $\frac12$; the weights sum to $\sum_t 2 A_t / (2A) = 1$.
+\end{proof}
+
+\begin{proposition}[passes with the weights frozen]
+  \label{sm:prop:frozen}
+  Let a planar mesh be a disc, its boundary points fixed, every inside
+  point joined to the boundary through inside points, and the weights
+  $w_{vj}$ of lemma~\ref{sm:lem:weights} held fixed. Write $W$ for the
+  inside-to-inside block. (a) $W$ has real eigenvalues $\mu$ with $|\mu|
+  < 1$, and Jacobi passes $X \gets (1 - \lambda) X + \lambda (\frac13 X +
+  \frac23 (W X + B))$, $0 < \lambda \le 1$, converge to the unique
+  solution of $\mathbf{x}_v = \sum_j w_{vj} \mathbf{x}_j$; for $\lambda
+  \le \frac34$ every mode decays without changing sign, at the rate $1 -
+  \frac23 \lambda (1 - \mu_{\max})$ a pass. (b) If the boundary
+  is a convex polygon, that solution is an embedding: no triangle turned
+  over (Tutte \cite{tutte63}, Floater \cite{floater03}). (c) Any order of
+  the moves, each made often enough, converges to the same point
+  (chaotic relaxation, section~\ref{lit:sec:col}: Chazan and Miranker
+  \cite{chazan69}).
+\end{proposition}
+\begin{proof}
+  (a) $W = D^{-1} S$ with $S_{vj} = A_{t_j^-} + A_{t_j^+}$ symmetric and
+  $D = \mathrm{diag} (2A_v)$, so $W$ is similar to the symmetric
+  $D^{-1/2} S D^{-1/2}$ and its eigenvalues are real. $W \ge 0$, its rows
+  sum to at most 1 and below 1 at a point beside the boundary, and every
+  inside point reaches such a row: its spectral radius is below 1
+  (substochastic and irreducibly so). The step's matrix is $(1 -
+  \frac23 \lambda) I + \frac23 \lambda W$ (proposition
+  \ref{sm:prop:length}~(a)), eigenvalues $1 - \frac23 \lambda (1 - \mu)
+  \in (1 - \frac43 \lambda, 1)$: inside $(-1, 1)$ for $\lambda \le 1$,
+  and positive for $\lambda \le \frac34$. (b)
+  Floater's theorem: positive weights summing to one, a convex boundary.
+  (c) $\rho (|(1 - \frac23 \lambda) I + \frac23 \lambda W|) < 1$, the
+  condition of Chazan and Miranker.
+\end{proof}
+
+The weights in the code are not frozen: they are the areas of the star
+as it is, so the map is not linear, and the proposition describes the
+passes near a fixed point, not from anywhere. What it shows: the fixed
+points are meshes in which each point is the area-weighted mean of its
+link's edge midpoints, and a flat region converges to one geometrically,
+at a rate set by the slowest mode, $\mu_{\max} = 1 - O(\ell^2 / L^2)$ for
+a region $L$ across: smoothing evens what is near and moves slowly what
+is far. On a straight curve with fixed ends the fixed point is even
+spacing and $\mu_{\max} = \cos (\pi / n)$ (the test ``smooth curve'').
+That repeated passes with the areas as weights converge is not proved
+here.
+
+% ======================================================================
+\section{On a partitioned mesh}
+\label{sm:sec:part}
+
+\fn{part\_smooth} (section~\ref{pr:sec:moves}) computes each owned
+point's target from the positions as they are, as one process does, then
+makes the moves through \fn{part\_moves}: in rounds of points no two of
+which are neighbours, a point moving when its key (a hash of its
+position) is below every candidate neighbour's, each move adjusted by
+\fn{smooth\_adjust} on the mesh as it is then, the new positions sent to
+the peers whose leaves touch the old leaf.
+
+\begin{proposition}[the same pass on any number of processes]
+  \label{sm:prop:part}
+  On a partitioned mesh, a pass gives every point the same position, bit
+  for bit, on any number of processes.
+\end{proposition}
+\begin{proof}
+  The targets read only positions, in a canonical order, so they are the
+  same. The order of the moves is the rounds', set by keys made from
+  positions, so the same; each move's adjustment reads its star, which
+  the earlier rounds left the same; and the peers that need the new
+  position get it (section~\ref{pr:sec:moves}, with
+  proposition~\ref{sm:prop:length}~(c) for the margin).
+\end{proof}
+
+A mesh not partitioned is smoothed in the order of its ids; its targets
+are the same, its moves differ from the partitioned order's only through
+the adjustments, and both keep the volume exactly.
+
+% ======================================================================
+\section{Tested and measured}
+\label{sm:sec:tests}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.2\linewidth}
+    X >{\raggedright\arraybackslash}p{0.3\linewidth}@{}}
+  \toprule
+  test (\fn{test\_remesh.c}) & what & result \\
+  \midrule
+  smooth grid & a $6 \times 6$ grid of triangles, inside points pushed
+    by up to 0.3 of a cell, 40 passes with $\lambda = \frac12$, the
+    border and one point kept & smallest angle $22.1^\circ$ to
+    $39.4^\circ$; area to $10^{-12}$; kept points bit for bit \\
+  smooth turn & a point with a ring point just below it: the full move
+    ($\lambda = 1$) would turn two triangles & not moved, the mesh bit for
+    bit \\
+  smooth curve & a straight curve, points at $i^2$; 400 passes & ends
+    fixed; spacing within 1\,\%; on the line \\
+  smooth arc & an arc of the unit circle, points at uneven angles; 200
+    passes & spacing within 5\,\%; off the circle less than $\ell^2 / 6$
+    (the plain step: 0.17) \\
+  \fn{hm\_remesh}, with volume & the loop, smoothing among the steps &
+    volume to rounding \\
+  partitioned remesh (\fn{test\_part\_remesh.c}) & 1 to 8 processes, 2D
+    and 3D & positions bit for bit against one process \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\noindent In the strong run (section~\ref{pr:sec:rerun-leaves}), the
+smoothing call moves 613\,473 points of 1.3 million triangles in 1.96,
+1.16, 0.70, 0.46\,s on 1, 2, 4, 8 processes: speedup 4.3 on 8. On one
+process that is about 3.2\,$\mu$s a point, of which the target and the
+adjustment are a fraction and the rest the rounds and the refresh.
+
+% ======================================================================
+\section{How others smooth}
+\label{sm:sec:lit}
+
+\textbf{Laplacian smoothing.} Each point to the mean of its neighbours
+(Herrmann \cite{herrmann76}, Field \cite{field88}): cheap, and on a
+surface it shrinks it, since the mean's normal part is the curvature
+(proposition~\ref{sm:prop:shrink}). Taubin \cite{taubin95} undoes the
+shrinking with a second, negative step ($\lambda | \mu$); Vollmer, Mencl
+and Müller \cite{vollmer99} push the points back toward where they were
+(``HC''); Desbrun et al.\ \cite{desbrun99} take implicit steps of the
+mean curvature flow and rescale to keep the volume. These are filters for
+the shape; here the shape must not change, so only the tangential part is
+kept.
+
+\textbf{Tangential relaxation in remeshing.} Botsch and Kobbelt
+\cite{botsch}, \cite[chapter~6]{pmp}: after splits, collapses and flips,
+each point to the area-weighted centroid of its star, projected on the
+tangent plane, then back onto the input surface: the loop of
+\fn{hm\_remesh}. Surazhsky and Gotsman \cite{surazhsky03} weight the move
+by the areas to even them, or by a density for sizes that vary.
+
+\textbf{Keeping the volume.} Kuprat, Khamayseh, George and Larkey
+\cite{kuprat01} smooth curves, surfaces and triple lines with each move
+constrained to keep the enclosed volume, the same idea as
+proposition~\ref{sm:prop:volume}. Front-tracking codes redistribute
+their points along the front and correct the volume afterwards
+(Tryggvason et al.\ \cite{tryggvason01}); Jiao \cite{jiao07} moves the
+points of a front by offsetting its faces, and smooths them in the
+tangent planes as part of it.
+
+\textbf{Valid meshes, and quality.} Tutte \cite{tutte63} and Floater
+\cite{floater03}: the fixed point of a convex-combination smoothing with
+a convex boundary is an embedding (proposition~\ref{sm:prop:frozen}).
+Optimisation-based smoothing moves each point to maximise a quality
+measure of its star (Freitag \cite{freitag97}, Knupp \cite{knupp00}):
+better on poor stars, dearer. Freitag, Jones and Plassmann
+\cite{freitagpar} smooth in parallel by independent sets of points, as
+\fn{part\_moves} does with its rounds.
+
+% ======================================================================
+\section{Not done}
+\label{sm:sec:notdone}
+
+\begin{itemize}
+  \item Sizes that vary: the targets are the areas' centroids, for even
+    edges; a density (Surazhsky and Gotsman) would follow a size field.
+  \item Points on a boundary, a junction or the domain's faces are not
+    smoothed; a boundary curve could be smoothed along itself, a
+    junction along its line (Kuprat et al.\ do triple lines).
+  \item The turn test bounds a move, not a pass
+    (proposition~\ref{sm:prop:turn}).
+  \item The convergence of passes with the areas as weights is not
+    proved (section~\ref{sm:sec:limit}).
+  \item Features (sharp edges, corners) are not detected: a crease would
+    be smoothed toward its neighbours' plane, then projected back.
+\end{itemize}
