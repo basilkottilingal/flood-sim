@@ -40,6 +40,11 @@
 .. valences, the volume). For one process: the quality is of the mesh
 .. held. bench_part_remesh.py quality makes it a table.
 ..
+.. Built with -DBENCH_REMESH, after the advection one hm_remesh (M,
+.. 0.6 L, REMESH_IT, REMESH_VOL) is timed alone (op remesh, or remeshvol
+.. with the volume kept; REMESH_IT iterations, 1 by default), its counts
+.. and unbalanced volume printed.
+..
 .. STEADY_SP=1: the steps' smoothing and projection as one
 .. hm_smooth_project (), the colouring kept and repaired, timed a step
 .. with the points recoloured; STEADY_SP=2 the same, every colour
@@ -524,7 +529,8 @@ int main (int argc, char ** argv)
           PMPI_Allreduce (&t, &tmax, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
           if (rank == 0)
             printf ("step %d smoothproject time=%.4f recoloured=%ld "
-                    "colours=%d\n", s, tmax, P->recoloured, P->ncolour);
+                    "colours=%d rounds=%d\n", s, tmax, P->recoloured,
+                    P->ncolour, P->colour_rounds);
         }
         else {
           hm_smooth (M, 0.5, NULL);
@@ -555,6 +561,30 @@ int main (int argc, char ** argv)
 
   double l2 = 0.6 * L;
   edge_cut (M);                       /* at the start of the splits */
+#ifdef BENCH_REMESH
+  {
+    int its = getenv ("REMESH_IT") ? atoi (getenv ("REMESH_IT")) : 1;
+    int vol = getenv ("REMESH_VOL") ? atoi (getenv ("REMESH_VOL")) : 0;
+    HmRemeshCounts rc;
+    start (&k);
+    n = hm_remesh (M, l2, its, vol, &rc);
+    long ops = rc.split + rc.collapse + rc.flip + rc.smooth + rc.project;
+    if (rank == 0)
+      printf ("npe=%d remesh its=%d volume=%d left=%ld splits=%ld "
+              "collapses=%ld flips=%ld smoothed=%ld projected=%ld "
+              "unbalanced=%g\n", npe, its, vol, n, rc.split, rc.collapse,
+              rc.flip, rc.smooth, rc.project, rc.unbalanced);
+    stop (&k, vol ? "remeshvol" : "remesh", ops);
+    long bad = n < 0 || hm_check (M) != 0;
+    PMPI_Allreduce (&bad, &all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+    if (rank == 0)
+      printf ("npe=%d check=%s\n", npe, all ? "FAILED" : "ok");
+    hm_part_free (P);
+    hmesh_free (M);
+    scalar_free (c);
+    return all != 0;
+  }
+#endif
 #ifdef BENCH_DEFERRED
   P->deferred = 1;
 #endif

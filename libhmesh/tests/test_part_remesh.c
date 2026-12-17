@@ -61,7 +61,7 @@
 #include "tree-mpi.h"
 #include "block-ghosts.h"
 #include "hmesh-mpi.h"
-#include "hmesh-remesh.h"
+#include "hmesh-remesh-impl.h"
 #include "hmesh-mpi-impl.h"         /* P->deferred, P->ncolour */
 #ifdef TEST_DEFERRED
 # define DEFERRED 1
@@ -823,16 +823,15 @@ int main (void)
            "%ld tops straddle", owners_with, cut);
   }
 
-  /* refused until written */
-  CHECK (hm_remesh (M, lmean, 1, 0, NULL) == -1, "hm_remesh refused");
+  /* one edge alone: refused on a partitioned mesh */
   hm_foreach (M, 1, e) {
     CHECK (hm_split (M, e, NULL) == HM_NONE, "one process's split");
     break;
   }
 
-  char ref[9][512];
+  char ref[11][512];
   const char * base = getenv ("HM_REF");
-  for (int i = 0; i < 9; i++)
+  for (int i = 0; i < 11; i++)
     snprintf (ref[i], sizeof (ref[i]), "%s-%d", base ? base : "", i);
   /* shorter by these factors: fewer splits in 3D, for the time */
   const double f1 = 0.6, f2 = D == 2 ? 0.6 : 0.95;
@@ -997,6 +996,7 @@ int main (void)
       printf ("collapses: %ld, %ld edges left below 0.8 L\n", n, ssum);
   }
 
+  double L = 0;
   /* collapses again, heavier: below the mean length, up to 2 L: many
      points move to midpoints, some into another process's leaves */
   {
@@ -1014,7 +1014,7 @@ int main (void)
       }
     MPI_Allreduce (&sl, &all, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
     MPI_Allreduce (&ne, &nall, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
-    double L = all / (double) nall;
+    L = all / (double) nall;
     n = hm_collapse_short (M, L, 2. * L);
     ops += n;
     deferred_refresh (P, "the refresh after the collapses");
@@ -1039,6 +1039,42 @@ int main (void)
               "flips), %d colours\n", P->recoloured, ops, P->ncolour);
   }
   hm_ref_free (R);
+
+  /* the whole loop, twice, at the mean length (no volume): each call
+     the same on any number of processes, so the loop */
+  {
+    HmRemeshCounts rc;
+    n = hm_remesh (M, L, 2, 0, &rc);
+    CHECK (n >= 0, "hm_remesh: %ld", n);
+    check_moves (P, M, rc.split + rc.collapse + rc.flip + rc.smooth +
+                 rc.project, base ? ref[9] : NULL, "remesh");
+    if (rank == 0)
+      printf ("remesh: %ld splits, %ld collapses, %ld flips, %ld "
+              "smoothed, %ld projected, %ld edges left above 4L/3\n",
+              rc.split, rc.collapse, rc.flip, rc.smooth, rc.project, n);
+  }
+
+  /* again, keeping the volume: collapses at the volume's point, each
+     flip's and projection's change given back by moves along the
+     gradients; the volume kept to rounding, but for what no move could
+     give back (rc.unbalanced) */
+  {
+    HmRemeshCounts rc;
+    double va = volume (P, M);
+    n = hm_remesh (M, L, 2, 1, &rc);
+    CHECK (n >= 0, "hm_remesh, volume: %ld", n);
+    double vb = volume (P, M);
+    check_moves (P, M, rc.split + rc.collapse + rc.flip + rc.smooth +
+                 rc.project, base ? ref[10] : NULL, "remesh, volume");
+    double err = fabs (vb - va - rc.unbalanced) / fabs (va);
+    CHECK (err < 1e-12, "remesh, volume: %g -> %g, unbalanced %g "
+           "(relative error %g)", va, vb, rc.unbalanced, err);
+    if (rank == 0)
+      printf ("remesh, volume: %ld splits, %ld collapses, %ld flips, "
+              "%ld projected; the volume %.15g -> %.15g, unbalanced %g "
+              "(%g relative)\n", rc.split, rc.collapse, rc.flip,
+              rc.project, va, vb, rc.unbalanced, err);
+  }
 
   int fa = 0, nc = 0;
   MPI_Allreduce (&fails, &fa, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);

@@ -854,6 +854,53 @@ Table~\ref{cb:tab:repair}.
     differ by under 1\,\%.
 \end{itemize}
 
+\noindent \emph{Rounds} (2026-12-17, the same steady case on one
+process, \fn{P->colour\_rounds}: the rounds of least colour, each one
+exchange and one sum; the repair adds one exchange of the drops and one
+sum before them). The colours and their order are the same on any
+number of processes (proposition~\ref{cb:prop:repair}), so the counts
+are too; measured on one process only. Table~\ref{cb:tab:rounds}.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{rrrr}
+    \toprule
+    step & points recoloured & \multicolumn{2}{c}{rounds} \\
+    \cmidrule(lr){3-4}
+         & (repair) & repair & all again \\
+    \midrule
+    0 & 140\,113 & 19 & 19 \\
+    1 & 4\,462   & 5  & 16 \\
+    2 & 3\,141   & 4  & 18 \\
+    3 & 2\,269   & 4  & 16 \\
+    4 & 1\,776   & 3  & 16 \\
+    5 & 1\,316   & 4  & 20 \\
+    6 & 991      & 3  & 17 \\
+    7 & 815      & 3  & 18 \\
+    8 & 637      & 3  & 17 \\
+    9 & 542      & 3  & 18 \\
+    \midrule
+    mean 1--9 & 1\,772 & 3.6 & 17.3 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Rounds of the colouring a step of the steady case, one
+    process (about $1.4 \times 10^5$ points): the repair against
+    colouring every point again. Step 0 colours everything in both.}
+  \label{cb:tab:rounds}
+\end{table}
+
+\begin{itemize}[nosep]
+  \item A repair takes 3 to 5 rounds, 3.6 on average: with the drops,
+    about 4.6 exchanges and sums against about 17 for all the points.
+  \item The rounds are the longest rising path of keys among the
+    uncoloured (proposition~\ref{cb:prop:repair}). The recoloured points
+    lie in small clusters around the step's splits, collapses and flips,
+    so the paths stay short: 5 rounds with 3\,\% of the points
+    recoloured (step 1), 3 once the mesh settles (0.4\,\%).
+  \item Colouring all again takes 16 to 20 rounds, as the first
+    colouring did (section~\ref{sm:sec:onecol}).
+\end{itemize}
+
 A step's moves then take one exchange, the repair's few rounds, and
 $k$ rounds a pass, $k \le \Delta + 1$: a number that does not depend on
 the size of the mesh.
@@ -910,11 +957,12 @@ every step (every edge checked) and did not drift over 200 steps.
   \item \emph{A fresh colouring costs as much as a pass by keys} (14 to
     20 rounds, the same longest rising path): it is made once, at the
     start, and the repair keeps it.
-  \item \emph{Not built.} The library's moves still find their rounds by
-    keys. Moving colour by colour changes the order of the moves, so the
-    mesh would differ from today's (but be the same on any number of
-    processes). The repair's exchange of colours could ride with the
-    ghosts' refresh after the operations.
+  \item \emph{Built for \fn{hm\_smooth\_project ()}} (below):
+    it moves colour by colour, so its mesh differs from the two calls'
+    (but is the same on any number of processes); \fn{hm\_smooth ()} and
+    \fn{hm\_project ()} alone still find their rounds by keys. The
+    repair's exchange of colours could ride with the ghosts' refresh
+    after the operations.
 \end{itemize}
 
 \textbf{Does the order of the moves matter?} Moving colour by colour

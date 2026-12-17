@@ -1441,6 +1441,19 @@ long hm_part_reduce_max (long x)
 #endif
 }
 
+/* a sum of doubles over the processes: its last bits may depend on
+   their number (for reports, not for the mesh) */
+double hm_part_reduce_sum_double (double x)
+{
+#ifdef _MPI
+  double y = x;
+  MPI_Allreduce (&x, &y, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+  return y;
+#else
+  return x;
+#endif
+}
+
 void hm_part_set_owners (HmPart * P)
 {
   set_owners (P);

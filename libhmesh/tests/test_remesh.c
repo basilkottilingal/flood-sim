@@ -52,7 +52,7 @@
 #include <string.h>
 #include <math.h>
 
-#include "hmesh-remesh.h"
+#include "hmesh-remesh-impl.h"
 
 #define D HM_DIMENSION
 

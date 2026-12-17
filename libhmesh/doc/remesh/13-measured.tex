@@ -1997,3 +1997,137 @@ against its own one-process time; dotted, ideal.}
     did about 10\,\% more work in section~\ref{sm:sec:profile}). Weak
     scaling was not run again.
 \end{itemize}
+
+% ======================================================================
+\section{The whole loop, \fn{hm\_remesh ()}, with and without the
+  volume, 2026-12-17}
+\label{pr:sec:remesh-scaling}
+
+\fn{hm\_remesh ()} on a partitioned mesh (README, ``\fn{hm\_remesh ()} on
+a partitioned mesh''), one iteration at $L' = 0.6\,L$: splits, collapses
+(band $[0.8 L', 4L'/3]$, \fn{-DHM\_REMESH\_LMIN=0.8}), flips (up to 10
+sweeps), smoothing and projection, splits again. Without the volume
+(\fn{remesh}) the smoothing and projection are one
+\fn{hm\_smooth\_project ()}; with it (\fn{remeshvol}) the collapses go to
+the volume's point, and each flip's and projection's change is given
+back by a pass of moves after the flips and after the projection, the
+smoothing alone between them. One call timed after the advection
+(\fn{bench\_part\_remesh.c}, \fn{-DBENCH\_REMESH}, \fn{REMESH\_VOL}),
+the slowest process; real MPI, \fn{-O2}, laptop i9 on mains, the CPU
+otherwise idle; three runs an $npe$, the median (spread under 4\,\%).
+Every run's mesh checked (\fn{hm\_check}); the operations' counts are
+the same on every $npe$ in the strong run (2\,147\,923 without the
+volume, 2\,168\,112 with it), as the result is.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  strong, 1.3\,M triangles (\fn{STRONG=4}) & 1 & 2 & 4 & 8 \\
+  \midrule
+  \fn{remesh} (s) & 17.66 & 11.62 & 7.04 & 4.54 \\
+  \fn{remeshvol} (s) & 28.27 & 17.62 & 10.68 & 7.03 \\
+  speedup, \fn{remesh} / \fn{remeshvol} & 1 / 1 & 1.52 / 1.60 &
+    2.51 / 2.65 & 3.89 / 4.02 \\
+  efficiency, \fn{remesh} / \fn{remeshvol} & 1 / 1 & 0.76 / 0.80 &
+    0.63 / 0.66 & 0.49 / 0.50 \\
+  overhead $T - T(1)/npe$, \fn{remesh} & -- & 2.79 & 2.63 & 2.33 \\
+  overhead $T - T(1)/npe$, \fn{remeshvol} & -- & 3.48 & 3.61 & 3.50 \\
+  in MPI, mean, \fn{remesh} / \fn{remeshvol} & 0 / 0 & 0.09 / 0.10 &
+    0.54 / 0.81 & 0.57 / 0.91 \\
+  \fn{remeshvol} over \fn{remesh} & 1.60 & 1.52 & 1.52 & 1.55 \\
+  \midrule
+  weak, about $5.3$--$6.2 \times 10^5$ operations a process & 1 & 2 & 4
+    & 8 \\
+  \midrule
+  \fn{remesh} (s) & 4.18 & 5.46 & 7.10 & 9.23 \\
+  \fn{remeshvol} (s) & 6.70 & 8.65 & 10.79 & 14.51 \\
+  operations a process, \fn{remesh} ($10^3$) & 528 & 619 & 537 & 591 \\
+  $\mu$s an operation a process, \fn{remesh} & 7.93 & 8.83 & 13.23 &
+    15.61 \\
+  $\mu$s an operation a process, \fn{remeshvol} & 12.71 & 13.95 & 19.91
+    & 24.09 \\
+  efficiency by operations, \fn{remesh} / \fn{remeshvol} & 1 / 1 &
+    0.90 / 0.91 & 0.60 / 0.64 & 0.51 / 0.53 \\
+  in MPI, mean, \fn{remesh} / \fn{remeshvol} & 0 / 0 & 0.04 / 0.08 &
+    0.52 / 0.80 & 1.23 / 1.88 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=1.8cm},
+    width=0.47\linewidth, height=0.40\linewidth,
+    xmode=log, log basis x=2, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xlabel={processes $npe$}, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, fill=white,
+      fill opacity=0.8, text opacity=1}, legend cell align=left]
+  \nextgroupplot[ymode=log, log basis y=2, ylabel={time (s), strong},
+    ymin=2, ymax=32, legend pos=south west]
+  \addplot[very thick, blue!70!black, mark=*] coordinates
+    {(1,17.66) (2,11.62) (4,7.04) (8,4.54)};
+  \addlegendentry{\texttt{remesh}}
+  \addplot[very thick, red!75!black, mark=square*] coordinates
+    {(1,28.27) (2,17.62) (4,10.68) (8,7.03)};
+  \addlegendentry{\texttt{remeshvol}}
+  \addplot[dashed, blue!70!black, domain=1:8, samples=2] {17.66/x};
+  \addplot[dashed, red!75!black, domain=1:8, samples=2] {28.27/x};
+  \nextgroupplot[ylabel={efficiency}, ymin=0, ymax=1.1,
+    legend pos=south west]
+  \addplot[very thick, blue!70!black, mark=*] coordinates
+    {(1,1) (2,0.76) (4,0.63) (8,0.49)};
+  \addlegendentry{strong, \texttt{remesh}}
+  \addplot[very thick, red!75!black, mark=square*] coordinates
+    {(1,1) (2,0.80) (4,0.66) (8,0.50)};
+  \addlegendentry{strong, \texttt{remeshvol}}
+  \addplot[thick, dashed, blue!70!black, mark=o] coordinates
+    {(1,1) (2,0.90) (4,0.60) (8,0.51)};
+  \addlegendentry{weak, \texttt{remesh}}
+  \addplot[thick, dashed, red!75!black, mark=square] coordinates
+    {(1,1) (2,0.91) (4,0.64) (8,0.53)};
+  \addlegendentry{weak, \texttt{remeshvol}}
+  \addplot[dotted, black, domain=1:8, samples=2] {1};
+  \addlegendentry{ideal}
+\end{groupplot}
+\end{tikzpicture}
+\caption{\fn{hm\_remesh ()}, one iteration, with and without the volume
+kept. Left: strong scaling, the time, log scales; dashed, one process's
+time divided. Right: efficiency, strong ($T(1) / (npe\,T)$) and weak (by
+the operations a process, as the weak meshes do not grow exactly with
+$npe$); dotted, ideal.}
+\label{pr:fig:remesh-scaling}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{Keeping the volume costs about half again}: 1.52 to 1.60
+    times the time on every $npe$, strong and weak alike, so it scales
+    as the loop does (speedup 4.02 on 8 against 3.89). It pays for two
+    more passes of moves (the give-backs after the flips and after the
+    projection), the smoothing and projection as two calls with a
+    refresh after each instead of one, and the collapse point; the
+    flips' and projection's shares themselves are one exchange each.
+  \item \emph{Efficiency on 8 is one half} (strong 0.49 and 0.50; weak,
+    by operations, 0.51 and 0.53): the loop's overhead $T - T(1)/npe$
+    stays at 2.3--2.8\,s without the volume and 3.5--3.6\,s with it from
+    2 to 8 processes, a constant cost a call that one process does not
+    pay; the time in MPI is a fifth of it on 8 (0.57 and 0.91\,s, the
+    waits for the slowest peer included), the rest slower work an
+    operation and the imbalance, as for the separate calls
+    (sections~\ref{pr:sec:rerun-leaves} and~\ref{pj:sec:opt}).
+  \item \emph{Weak}: the time an operation a process grows from 7.9 to
+    15.6\,$\mu$s (12.7 to 24.1 with the volume) between 1 and 8
+    processes; most of the loss is between 2 and 4 (0.90 to 0.60),
+    where the time in MPI jumps from 0.04 to 0.52\,s: on 4 and more
+    every process has peers on several sides.
+  \item \emph{The volume}: \fn{unbalanced} $-1.7 \times 10^{-9}$ in the
+    strong run (the same on every $npe$), $-2$ to $-10 \times 10^{-9}$ in
+    the weak ones: a few refused give-backs (a turn); the benchmark does
+    not print the enclosed volume, so its relative size is not measured
+    here (the tests: $|V_1 - V_0 - \mathit{unbalanced}| / V_0$ to
+    $6 \times 10^{-14}$ on 1 to 4 processes, \fn{test\_part\_remesh.c}).
+  \item \emph{Edges left above $4L'/3$}: none in the strong run; 2 and
+    14 on 8 processes in the weak run, 8 on 2 with the volume (splits
+    refused at the end, the returned count).
+\end{itemize}

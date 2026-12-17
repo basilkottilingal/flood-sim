@@ -1,0 +1,647 @@
+% remesh.tex, 12b-scalability (read by remesh.tex)
+
+\chapter{Scalability of an $m$-manifold in $\mathbb{R}^D$}
+\label{ch:scalability}
+
+The partitioned mesh is an $m$-manifold $\Gamma$ (a curve, $m = 1$, or a
+surface, $m = 2$) in a domain $\Omega \subset \mathbb{R}^D$, cut among $p$
+processes by the tree's partition of $\Omega$. This chapter asks how far
+that can scale, against the volume mesh (the tree) it lives in:
+\begin{enumerate}
+  \item how the \emph{fractal dimension} $d$ of $\Gamma$ ($m \le d \le D$)
+    sets how sparse $\Gamma$ is in $\Omega$ and in the tree's blocks
+    (section~\ref{sc:sec:sparse});
+  \item how the \emph{edge cut} is distributed and grows with $p$, in
+    theory and in a model (section~\ref{sc:sec:cut});
+  \item whether \emph{strong scaling} of $\Gamma$ is possible when
+    $d < D$ (section~\ref{sc:sec:strong}).
+\end{enumerate}
+In short: $\Gamma$ fills a fraction $h^{D-d}$ of $\Omega$ at spacing $h$; a
+part of $n$ elements is cut along $n^{(d-1)/d}$ of them, so its ratio cut
+over owned falls as $n^{-1/d}$, \emph{more slowly} the larger $d$; and at
+equal work a process, $\Gamma$'s ratio is the \emph{smaller} one ($n^{-1/d}$
+against the volume's $n^{-1/D}$). What ends $\Gamma$'s strong scaling is
+not its cut but its size, $h^{-d}$ against $h^{-D}$, and the shared
+partition: with the tree balanced by the volume, only about $p^{d/D}$ of the
+$p$ processes hold any of $\Gamma$.
+
+The numbers come from a model, \fn{doc/cut-model.c} (\fn{gcc -O2
+cut-model.c -lm}, 3\,s), which cuts meshes and voxel sets by Morton runs of
+equal count, as the library cuts the tree's leaves; and from the runs of
+chapter~\ref{ch:measured}.
+
+% ======================================================================
+\section{Setting}
+\label{sc:sec:setting}
+
+\begin{definition}[Parts, cut, ratio]
+\label{sc:def:cut}
+$\Gamma$ is meshed with spacing $h$ into $N$ elements (edges, the graph
+the rounds work on). A partition gives each point an owner $\varrho$
+(here, the owner of its leaf, \fn{hm\_part\_point\_owner ()}), and each
+edge the owner of its lower end (the min rule). Process $q$ owns $n_q$
+edges, $\bar n = N/p$. An edge is \emph{cut} if its two ends have two
+owners; $c_q$ counts the cut edges at $q$ (an edge counts at both of its
+processes). The \emph{ratio} at $q$ is $\rho_q = c_q / n_q$; the
+\emph{whole cut} is $W = \frac{1}{N} \cdot \frac12 \sum_q c_q$.
+\end{definition}
+
+\begin{definition}[Cost model]
+\label{sc:def:cost}
+One call costs on $p$ processes
+\begin{equation}
+T(p) = \max_q \bigl( \gamma\, n_q + \beta\, c_q \bigr) + \alpha\, R(p),
+\label{sc:eq:cost}
+\end{equation}
+$\gamma$ the work an edge, $\beta$ the work and bytes a cut edge (its
+copies, messages, refresh), $\alpha$ the cost of one synchronised round,
+$R$ the rounds. The efficiency is $E = T(1)/(p\,T(p))$, with $T(1) =
+\gamma N$:
+\begin{equation}
+E^{-1} = \iota \Bigl( 1 + \frac{\beta}{\gamma}\, \rho_{\max}
+  + \frac{\alpha R}{\gamma\, \bar n\, \iota} \Bigr),
+\qquad \iota = \frac{\max_q n_q}{\bar n} \text{ the imbalance}.
+\label{sc:eq:eff}
+\end{equation}
+\end{definition}
+
+Strong scaling keeps $N$ and raises $p$, so $\bar n$ falls; weak scaling
+keeps $\bar n$ (Gustafson~\cite{gustafson88}). Each term of (\ref{sc:eq:eff})
+depends on $\bar n$, not on $N$, once the parts are small against
+$\Gamma$, but for the rounds $R$, which grow slowly with $p$: the efficiency is a function of the work a
+process (the isoefficiency view of Grama, Gupta and
+Kumar~\cite{grama93}). The questions are then how $\rho$ falls with
+$\bar n$ (section~\ref{sc:sec:cut}), and how $\bar n$ relates to the
+volume's work at one $h$ and one $p$ (section~\ref{sc:sec:strong}).
+
+% ======================================================================
+\section{Fractal dimension and sparseness}
+\label{sc:sec:sparse}
+
+\begin{definition}[Box dimension]
+\label{sc:def:box}
+$N_h(\Gamma)$ is the number of cells of a grid of spacing $h$ that meet
+$\Gamma$. The box-counting dimension is
+\[
+d = \lim_{h \to 0} \frac{\log N_h(\Gamma)}{\log (1/h)},
+\qquad N_h(\Gamma) \simeq A\, h^{-d}.
+\]
+For a smooth compact $m$-manifold $d = m$ and $A$ is about its
+$m$-volume (area, length) times a constant; for a fractal set $m < d \le
+D$ (Mandelbrot~\cite{mandelbrot67}, Falconer~\cite{falconer}, ch.~3). A
+mesh resolving $\Gamma$ at $h$ has about as many elements as cells
+meeting $\Gamma$: $N \simeq N_h(\Gamma)$, up to a constant (edges a cell).
+\end{definition}
+
+For a computed $\Gamma$ the limit is never reached: $d$ is the slope of
+$\log N_h$ over a window of scales, from the mesh spacing $h$ up to the
+size of $\Gamma$. Which window matters is the subject of
+proposition~\ref{sc:prop:window}.
+
+\begin{proposition}[Sparseness]
+\label{sc:prop:sparse}
+At spacing $h$ in $\Omega$ of volume $|\Omega|$, the fraction of cells
+that meet $\Gamma$ is
+\[
+\phi(h) = \frac{N_h(\Gamma)\, h^D}{|\Omega|} \simeq \frac{A}{|\Omega|}\,
+h^{D - d} \;\to\; 0 \quad (h \to 0) \text{ if and only if } d < D.
+\]
+\end{proposition}
+
+\begin{proof}
+Definition~\ref{sc:def:box}, and $|\Omega| / h^D$ cells in all.
+\end{proof}
+
+\begin{proposition}[The fill of a block]
+\label{sc:prop:fill}
+The tree stores cells in blocks of $b^D$ ($b = 16$). Of the blocks of
+side $bh$ that meet $\Gamma$, the mean number of cells meeting $\Gamma$
+is
+\[
+\frac{N_h(\Gamma)}{N_{bh}(\Gamma)} \simeq b^d, \qquad
+\text{a fill of } b^{d - D} \text{ of the block's } b^D \text{ cells}.
+\]
+\end{proposition}
+
+\begin{proof}
+$N_h / N_{bh} = (bh)^d / h^d$ by definition~\ref{sc:def:box} over the
+window $[h, bh]$.
+\end{proof}
+
+\noindent For a smooth surface in 3D, $b^{-1} = 6\,\%$ of a block's cells
+are on $\Gamma$; at $d = 2.5$, $b^{-1/2} = 25\,\%$. This is why $\Gamma$ is
+kept as a mesh and not as block data: a field on $\Gamma$ stored in the
+tree's blocks wastes $1 - b^{d-D}$ of them, and so does any work
+\emph{for} $\Gamma$ swept over the blocks (the \fn{foreach ()} loops over
+cut cells in \fn{manifold\_advect}).
+
+\begin{proposition}[The window]
+\label{sc:prop:window}
+For the parts of a partition of size $\ell$ (a part a region of $\Omega$
+of diameter about $\ell$), the dimension that sets the parts' contents
+and their cut is the slope of $\log N_s(\Gamma)$ over $s \in [h, \ell]$.
+Roughness below $h$ is not meshed; a fold of amplitude much smaller than
+its wavelength $\lambda$ does not raise the slope over $s \ll \lambda$
+nor over $s \gg$ its amplitude.
+\end{proposition}
+
+\begin{proof}[Sketch]
+A part meets $\Gamma$ in about $N_h / N_\ell$ elements, a ratio of counts
+at the two ends of the window. A fold of amplitude $a \ll \lambda$ meets,
+in a box of side $s$ between them, a sheet of slope $a/\lambda$: the box
+holds $(s/h)^2$ cells of it, the count of a plane.
+\end{proof}
+
+\textbf{Measured} (\fn{cut-model.c}). Three kinds of set in the unit cube:
+a cube-sphere (radius 0.3, 393\,218 points, edge about $1.8 \times
+10^{-3}$); the same graph moved along its radii by a Weierstrass-like sum
+of 7 octaves meant to have $d = 2.3$ and $2.6$ (amplitude $2^{(d-3)j}$ at
+wave number $4 \cdot 2^j$, 4\,\% of the radius in all); and the cells of a
+$256^3$ grid met by a graph $z = f(x, y)$, $f$ the same kind of sum with a
+large amplitude (slopes of order 1 on every octave), $H = 3 - d$ for $d =
+2.0, 2.3, 2.6, 2.9$. The box counts at $G' = 16, \ldots, 256$ cells an
+axis, their fitted slope, and the fill of a $16^3$ block:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r r@{}}
+  \toprule
+  set & $N(16)$ & $N(32)$ & $N(64)$ & $N(128)$ & $N(256)$ & $d$ fitted &
+    $\phi(1/256)$ & fill, $b = 16$ \\
+  \midrule
+  sphere & 416 & 1760 & 6680 & 25\,736 & 93\,824 & 1.95 & -- & -- \\
+  rough sphere, ``2.3'' & 416 & 1742 & 6788 & 26\,125 & 95\,395 & 1.96 & --
+    & -- \\
+  rough sphere, ``2.6'' & 416 & 1756 & 6953 & 26\,995 & 98\,714 & 1.97 & --
+    & -- \\
+  \midrule
+  graph, ``2.0'' & 964 & 4194 & 17\,795 & 74\,763 & 309\,439 & 2.08 &
+    1.8\,\% & 7.8\,\% \\
+  graph, ``2.3'' & 1089 & 5165 & 23\,814 & 107\,770 & 472\,294 & 2.19 &
+    2.8\,\% & 10.6\,\% \\
+  graph, ``2.6'' & 1349 & 7053 & 36\,218 & 180\,309 & 851\,026 & 2.33 &
+    5.1\,\% & 15.4\,\% \\
+  graph, ``2.9'' & 1720 & 10\,012 & 56\,493 & 306\,281 & 1\,543\,130 & 2.46
+    & 9.2\,\% & 21.9\,\% \\
+  volume & 4096 & 32\,768 & $2^{18}$ & $2^{21}$ & $2^{24}$ & 3 & 100\,\% &
+    100\,\% \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The sphere's counts are a little low at $G' = 256$ (its points,
+not its triangles, are counted, $1.8 \times 10^{-3}$ apart against cells of
+$3.9 \times 10^{-3}$), hence 1.95. The rough spheres are \emph{not}
+rougher over the window: a wave's amplitude is 0.4 to 4.7\,\% of its
+wavelength, octave by octave (the model prints them), so each box sees a
+gently tilted sheet (proposition~\ref{sc:prop:window}), so they count as the sphere and, in
+the next section, are cut as the sphere. The graphs reach only part of
+their nominal $d$ (seven octaves, and the box count's slope comes from the
+coarse end); the measured $d$ is used below. The fill of a block is
+$N(256)/N(16)/16^3$ and matches $b^{d-3}$ with the fitted $d$
+(proposition~\ref{sc:prop:fill}).
+
+\begin{remark}[Floods]
+A flood's free surface is smooth on most scales ($d \approx 2$), except
+where it breaks. The shoreline of the wet region on a terrain, a curve in
+the plane, is not: in Richardson's measurements of coastlines and land
+frontiers, collected by Mandelbrot~\cite{mandelbrot67}, $d$ ranges from
+1.02 (South Africa's coast) to 1.25 (Britain's west coast) over several
+decades of scale, and a 30\,m DEM resolves about three decades over a
+district.
+\end{remark}
+
+% ======================================================================
+\section{The edge cut against the number of processes}
+\label{sc:sec:cut}
+
+\begin{proposition}[The cut of a part]
+\label{sc:prop:cut}
+Let a part be a region $Q$ of diameter $\ell$ whose boundary has an
+$(D-1)$-volume within a constant of a cube's, $|\partial Q| \le \kappa_Q
+\ell^{D-1}$, and let $\Gamma$ have dimension $d$ over $[h, \ell]$, $d > 1$.
+Then the part owns $n \simeq (\ell/h)^d$ elements and is cut along
+\[
+c \simeq C\, n^{(d-1)/d}, \qquad \rho = \frac{c}{n} \simeq C\, n^{-1/d}.
+\]
+For a curve, $d = m = 1$: $c = O(1)$ crossings a part, $\rho \sim
+n^{-1}$. For the volume, $d = D$: $\rho \sim n^{-1/D}$.
+\end{proposition}
+
+\begin{proof}[Sketch]
+The cut edges are those within $h$ of $\partial Q$, so $c$ is about the box
+count at $h$ of $\Gamma \cap \partial Q$. By Marstrand's slicing theorem a
+set of Hausdorff dimension $d$ meets almost every hyperplane in a set of
+dimension at most $d - 1$, and of exactly $d - 1$ for a set of planes of
+positive measure (\cite{marstrand54}; \cite{falconer}, ch.~7); so $c
+\simeq (\ell/h)^{d-1} |\partial Q|/\ell^{D-1}$. With $n \simeq (\ell/h)^d$,
+$c \simeq \kappa_Q n^{(d-1)/d}$. For a smooth $m$-manifold with a
+well-shaped mesh this is the separator bound $O(n^{(m-1)/m})$ of Miller,
+Teng, Thurston and Vavasis~\cite{mttv97}, which is reached by cuts along
+planes.
+\end{proof}
+
+\noindent Parts cut from a space-filling curve are not boxes: Morton runs
+are unions of whole boxes of several levels, and need not be connected.
+For the Hilbert curve the parts' boundaries are known to be within a
+constant of the optimal (Zumbusch~\cite{zumbusch01}; Bader~\cite{bader13}
+treats both curves); for Morton runs the model measures the exponent
+rather than assumes it.
+
+\begin{corollary}[The cut against $p$]
+\label{sc:cor:cutp}
+For fixed $N$, $\bar n = N/p$, and once the parts are small against
+$\Gamma$:
+\[
+\bar\rho(p) \simeq C \Bigl(\frac{N}{p}\Bigr)^{-1/d},
+\qquad W(p) = \tfrac12 \bar\rho(p) \propto p^{1/d}.
+\]
+Doubling $p$ raises the ratio by $2^{1/d}$: 1.41 for a smooth surface, 1.26
+for a volume in 3D, 2 for a curve. The copies a process holds of the
+others' simplices (the held set, a band of one or two rings along the
+cut) grow as $\bar\rho$.
+\end{corollary}
+
+\textbf{Measured} (\fn{cut-model.c}): each mesh's points (cells' centres)
+sorted by their Morton key and cut into $p$ runs of equal count, $p = 2,
+\ldots, 4096$. For each $p$, the mean and the largest $\rho_q$, the whole
+cut; the exponent $s$ of $\bar\rho \sim \bar n^{-s}$ fitted for $p \ge 16$:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r@{}}
+  \toprule
+  mesh & $N$ (edges) & $d$ & $s$ fitted & $1/d$ & $\bar\rho$ at $\bar n
+    \approx 4000$ \\
+  \midrule
+  curve, (3,2) torus knot & 1\,048\,576 & 1 & 0.929 & 1 & 0.29\,\% \\
+  sphere, cube-sphere $k = 256$ & 1\,179\,648 & 2 & 0.492 & 0.5 &
+    11.6\,\% \\
+  rough sphere ``2.3'' / ``2.6'' & 1\,179\,648 & 1.96 / 1.97 & 0.493 / 0.493
+    & 0.51 & 11.6 / 11.7\,\% \\
+  graph cells, ``2.0'' & 636\,876 & 2.08 & 0.478 & 0.481 & 8.2\,\% \\
+  graph cells, ``2.3'' & 1\,023\,220 & 2.19 & 0.456 & 0.457 & 11.1\,\% \\
+  graph cells, ``2.6'' & 1\,950\,503 & 2.33 & 0.417 & 0.429 & 11.4\,\% \\
+  graph cells, ``2.9'' & 3\,697\,423 & 2.46 & 0.396 & 0.407 & 13.0\,\% \\
+  volume, $128^3$ cells & 6\,242\,304 & 3 & 0.399 & 0.333 & 15.2\,\% \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The exponent follows $1/d$ to 0.003 for the curves and smooth
+surfaces and to 0.012 for the rough graphs, with $d$ the box count's slope
+over the window (the rough spheres are cut as the sphere, as their box
+counts say). The volume's 0.40 is above $1/3$ over this range: at small $p$
+most faces of a part lie on $\partial\Omega$ and are not cut, so its ratio
+starts low and catches up; on $128^3$ cells the parts never get small
+enough for the asymptote. The last column compares the meshes at one work
+a process: \emph{the lower the dimension, the smaller the ratio} (the
+graph cells and the triangle meshes differ in their constant, not their
+exponent).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=1.9cm},
+    width=0.47\linewidth, height=0.42\linewidth,
+    grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, fill=white,
+      fill opacity=0.85, text opacity=1}, legend cell align=left]
+  \nextgroupplot[xmode=log, ymode=log, xlabel={edges a part $\bar n$},
+    ylabel={$\bar\rho$, cut over owned (\%)}, legend pos=south west,
+    ymin=0.01, ymax=80, xmin=100, xmax=5e5]
+  \addplot[thick, green!50!black, mark=diamond*] coordinates {
+    (65536,0.017) (32768,0.038) (16384,0.080) (8192,0.156) (4096,0.289)
+    (2048,0.523) (1024,0.954) (512,1.743) (256,3.164)};
+  \addlegendentry{curve, $d = 1$}
+  \addplot[thick, blue!70!black, mark=*] coordinates {
+    (73728,2.881) (36864,4.070) (18432,5.638) (9216,8.215) (4608,11.602)
+    (2304,16.183) (1152,22.630) (576,31.592) (288,43.585)};
+  \addlegendentry{sphere, $d = 2$}
+  \addplot[thick, orange!80!black, mark=triangle*] coordinates {
+    (39805,2.673) (19902,4.301) (9951,6.037) (4976,8.160) (2488,11.143)
+    (1244,15.442) (622,21.576) (311,29.688) (155,40.965)};
+  \addlegendentry{graph cells, $d = 2.08$}
+  \addplot[thick, red!75!black, mark=square*] coordinates {
+    (231089,3.112) (115544,4.297) (57772,5.788) (28886,7.692)
+    (14443,10.142) (7222,13.028) (3611,17.014) (1805,22.241)
+    (903,28.494)};
+  \addlegendentry{graph cells, $d = 2.46$}
+  \addplot[thick, black, mark=o] coordinates {
+    (390144,2.623) (195072,3.672) (97536,4.721) (48768,6.818)
+    (24384,8.915) (12192,11.013) (6096,15.208) (3048,19.403)
+    (1524,23.600)};
+  \addlegendentry{volume, $d = 3$}
+  \addplot[dotted, gray, domain=300:70000, samples=2] {150 / x};
+  \addplot[dotted, gray, domain=300:70000, samples=2] {150 / sqrt(x)};
+  \nextgroupplot[xmode=log, log basis x=2, xlabel={processes $p$},
+    ylabel={whole cut $W$ (\%)}, legend pos=north west, ymin=0, ymax=25,
+    xtick={2,16,128,1024}, xticklabels={2,16,128,1024}]
+  \addplot[thick, blue!70!black, mark=*] coordinates {
+    (2,0.185) (4,0.381) (8,0.615) (16,1.440) (32,2.035) (64,2.819)
+    (128,4.106) (256,5.799) (512,8.088) (1024,11.303) (2048,15.763)
+    (4096,21.707)};
+  \addlegendentry{sphere}
+  \addplot[thick, red!75!black, mark=square*] coordinates {
+    (2,0.735) (4,0.905) (8,1.124) (16,1.556) (32,2.148) (64,2.896)
+    (128,3.851) (256,5.080) (512,6.526) (1024,8.527) (2048,11.155)
+    (4096,14.291)};
+  \addlegendentry{graph cells, $d = 2.46$}
+  \addplot[thick, black, mark=o] coordinates {
+    (2,0.262) (4,0.525) (8,0.787) (16,1.312) (32,1.837) (64,2.362)
+    (128,3.412) (256,4.462) (512,5.512) (1024,7.612) (2048,9.711)
+    (4096,11.811)};
+  \addlegendentry{volume}
+\end{groupplot}
+\end{tikzpicture}
+\caption{The edge cut of Morton partitions (\fn{cut-model.c}). Left: a
+part's cut over its owned edges against the edges a part, log scales,
+$p \ge 16$; dotted, slopes $-1$ and $-1/2$. Right: the whole cut against
+$p$ for three meshes of 1.2, 3.7 and 6.2\,M edges; each grows as $(N/p)^{-1/d}$.}
+\label{sc:fig:cut}
+\end{figure}
+
+\textbf{The distribution over the processes.} The mean is not the whole
+story: (\ref{sc:eq:eff}) has $\rho_{\max}$. The largest ratio over the
+mean, sphere and volume:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r@{}}
+  \toprule
+  $p$ & 4 & 8 & 16 & 64 & 512 & 4096 \\
+  \midrule
+  sphere: $\bar\rho$ (\%) & 0.76 & 1.23 & 2.88 & 5.64 & 16.2 & 43.6 \\
+  sphere: $\rho_{\max} / \bar\rho$ & 1.09 & 1.10 & 1.59 & 1.68 & 2.32 &
+    2.27 \\
+  volume: $\bar\rho$ (\%) & 1.05 & 1.58 & 2.62 & 4.72 & 11.0 & 23.6 \\
+  volume: $\rho_{\max} / \bar\rho$ & 1.00 & 1.01 & 1.20 & 1.32 & 1.14 &
+    1.06 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The volume's parts are all alike (at $p = 8^j$ they are cubes);
+the surface's are not: a run of the curve meets $\Gamma$ in pieces of
+every shape, a few of them thin slivers cut on both sides, and the worst
+part is cut twice as much as the mean from $p \approx 500$ on. In the
+library on 8 processes (chapter~\ref{ch:measured}, the 1.94\,M-edge
+mesh) the mean was 1.08\,\% and the largest 1.33\,\% ($1.23 \times$), as
+the model's 1.10 at that $p$.
+
+\textbf{What the runs of chapter~\ref{ch:measured} predict.} The mean
+ratio there was 0.32, 0.70, 1.08\,\% on 2, 4, 8. Like the model's sphere
+(0.37, 0.76, 1.23\,\%), these small-$p$ values grow faster than
+corollary~\ref{sc:cor:cutp} says: on so few processes each part is a large
+piece of $\Gamma$ and the cut is the number of Morton faces that cross
+it. With the model's sphere constant ($\bar\rho \approx 7.6\,\bar
+n^{-1/2}$ from $p \ge 16$) and $N = 1.94$\,M edges:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  $p$ & 64 & 512 & 4096 \\
+  \midrule
+  $\bar n$ (edges a process) & 30\,400 & 3800 & 474 \\
+  $\bar\rho$, predicted & 4.4\,\% & 12\,\% & 35\,\% \\
+  copies held over owned (5.4\,\% on 8, scaled by $\bar\rho$) & 20\,\% &
+    60\,\% & 175\,\% \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The held copies overtake the owned simplices at a few thousand
+edges a process: below that the refresh and the box tests
+(chapter~\ref{ch:refresh}) work mostly on others' simplices.
+
+% ======================================================================
+\section{Strong scaling when $d < D$}
+\label{sc:sec:strong}
+
+The claim to test: \emph{for $d < D$, strong scaling of $\Gamma$ is not
+possible, since the ratio of edge cut to owned for a discrete surface is
+less than that of a discrete volume mesh.} Read at equal work a process,
+the premise is right (proposition~\ref{sc:prop:equaln}), but it argues
+for the surface, not against it. The claim holds in a coupled run, for
+the two other reasons of propositions~\ref{sc:prop:equalh}
+and~\ref{sc:prop:shared}.
+
+\begin{proposition}[At equal work a process, $\Gamma$ is cut less]
+\label{sc:prop:equaln}
+At one $\bar n$, $\rho_\Gamma / \rho_{\rm vol} \simeq (C_\Gamma /
+C_{\rm vol})\, \bar n^{1/D - 1/d} \to 0$ for $d < D$.
+\end{proposition}
+
+\begin{proof}
+Proposition~\ref{sc:prop:cut} for both.
+\end{proof}
+
+\noindent Measured at $\bar n \approx 4000$: curve 0.29\,\%, sphere
+11.6\,\%, volume 15.2\,\%. By (\ref{sc:eq:eff}) the surface alone has the
+\emph{better} efficiency at a given work a process: lower-dimensional
+sets have less boundary for their size. Strong scaling of $\Gamma$ on its
+own is possible in the usual sense: $E$ stays above a target as long as
+$\bar n \ge n^*$, with $n^*$ set by $\beta/\gamma$, $\alpha R/\gamma$ and
+$\iota$, independent of $N$.
+
+\begin{proposition}[At equal spacing and equal $p$, $\Gamma$ runs out first]
+\label{sc:prop:equalh}
+At one spacing $h$, $N_\Gamma \simeq A_\Gamma h^{-d}$ and $N_{\rm vol}
+\simeq |\Omega| h^{-D}$. On $p$ processes
+\[
+\frac{\bar n_\Gamma}{\bar n_{\rm vol}} \simeq \frac{A_\Gamma}{|\Omega|}
+h^{D-d}, \qquad
+\frac{\rho_\Gamma}{\rho_{\rm vol}} \simeq \frac{C_\Gamma}{C_{\rm vol}}\,
+\frac{|\Omega|^{1/D}}{A_\Gamma^{1/d}}\; p^{1/d - 1/D},
+\]
+and $\Gamma$ reaches the end of its strong scaling, $\bar n_\Gamma = n^*$,
+at
+\[
+p_\Gamma = \frac{N_\Gamma}{n^*} \simeq \frac{A_\Gamma}{|\Omega|}\, h^{D-d}
+\cdot \frac{n^*_{\rm vol}}{n^*}\; p_{\rm vol}.
+\]
+\end{proposition}
+
+\begin{proof}
+$\bar n = N/p$ for both, and corollary~\ref{sc:cor:cutp}: $\rho \simeq C
+(N/p)^{-1/d} = C A^{-1/d} h\, p^{1/d}$.
+\end{proof}
+
+\noindent At $h = 1/128$ (the sphere at $k = 60$, 64\,800 edges, against
+the $128^3$ volume, 6.2\,M edges) the model gives
+$\rho_\Gamma/\rho_{\rm vol} = 3.7$, 5.0, 5.8 at $p = 8$, 64, 512: a factor
+1.36, then 1.16, for each factor 8 in $p$, against 1.41 from $p^{1/6}$ (the
+second lower as the surface's parts reach a few hundred edges). So in a coupled run, where
+$p$ is chosen for the volume, $\Gamma$ is far down its own curve: with
+$h = 2^{-10}$ the volume has $10^9$ cells ($3 \times 10^9$ faces) and a
+sphere of radius $1/4$, meshed by triangles of side $h$, about $3 \times
+10^6$ edges, a factor near $h^{D-d} \approx 10^{-3}$, and $p_\Gamma$ is a
+thousandth of $p_{\rm vol}$ for comparable $n^*$.
+
+\begin{proposition}[One partition for both]
+\label{sc:prop:shared}
+Let $\Omega$ be cut into $p$ parts of equal volume (the tree balanced by
+its cells) and let $\Gamma$'s points be owned by the part that holds them
+(\fn{hm\_part\_point\_owner ()}). The number of parts that hold any of
+$\Gamma$ is about the box count at the parts' size $\ell \simeq (|\Omega|
+/ p)^{1/D}$:
+\[
+H(p) \simeq N_\ell(\Gamma) \simeq A\, |\Omega|^{-d/D}\, p^{d/D},
+\]
+exactly $N_{2^{-j}}(\Gamma)$ for Morton runs of $p = 2^{Dj}$ in the unit
+cube (they are the cubes of level $j$). The busiest of them holds at least
+$N_\Gamma / H(p)$, and the speedup of $\Gamma$'s calls is at most
+\[
+S_\Gamma(p) \le \frac{N_\Gamma}{\max_q n_q} \le H(p) \simeq p^{d/D}.
+\]
+\end{proposition}
+
+\begin{proof}
+A part of diameter $\ell$ holds $\Gamma$ only if it meets one of the
+$N_\ell(\Gamma)$ boxes of side $\ell$; a Morton run of $2^{-Dj}$ of the
+unit cube is one box of level $j$. The speedup bound is the pigeonhole
+principle.
+\end{proof}
+
+\textbf{Measured} (\fn{cut-model.c}): the cells of the $256^3$ graphs,
+each owned by the run of the full grid's Morton order that holds it
+(equal runs of cells):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{$d = 2.08$} & \multicolumn{3}{c}{$d = 2.46$} \\
+  $p$ & $H(p)$ & $p^{d/3}$ & $N/\max_q n_q$ & $H(p)$ & $p^{d/3}$ &
+    $N/\max_q n_q$ \\
+  \midrule
+  8 & 8 & 4.2 & 7.6 & 8 & 5.5 & 7.6 \\
+  64 & 50 & 17.9 & 18.3 & 51 & 30.3 & 21.5 \\
+  512 & 219 & 75.8 & 76.0 & 295 & 166.5 & 92.0 \\
+  4096 & 964 & 320.9 & 307.0 & 1720 & 915.7 & 529.6 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent From 64 to 4096 processes $H$ grows as $p^{0.71}$ and $p^{0.85}$,
+against $d/3 = 0.69$ and $0.82$; at $p = 4096$, $H = N(16)$ exactly (964 and
+1720, the box counts of the first table). The best speedup of $\Gamma$ on
+4096 volume-balanced processes is 307 to 530, an efficiency of 7 to 13\,\%
+\emph{before} any communication, as the parts holding $\Gamma$ hold it
+unevenly too (the busiest 3 times their mean). A rougher $\Gamma$ is
+spread over more processes: here roughness helps.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.55\linewidth, height=0.42\linewidth,
+    xmode=log, ymode=log, log basis x=2, log basis y=2,
+    xlabel={processes $p$}, ylabel={speedup bound $N/\max_q n_q$},
+    xtick={2,8,64,512,4096}, xticklabels={2,8,64,512,4096},
+    ytick={2,8,64,512,4096}, yticklabels={2,8,64,512,4096},
+    grid=major, grid style={gray!20}, legend pos=north west,
+    legend style={font=\scriptsize, draw=none, fill=white,
+      fill opacity=0.85, text opacity=1}, legend cell align=left]
+  \addplot[thick, orange!80!black, mark=triangle*] coordinates {
+    (2,2.0) (4,3.8) (8,7.6) (16,7.7) (32,13.1) (64,18.3) (128,27.7)
+    (256,45.6) (512,76.0) (1024,104.4) (2048,188.8) (4096,307.0)};
+  \addlegendentry{$d = 2.08$}
+  \addplot[thick, red!75!black, mark=square*] coordinates {
+    (2,2.0) (4,3.8) (8,7.6) (16,7.6) (32,13.6) (64,21.5) (128,25.8)
+    (256,50.3) (512,92.0) (1024,167.2) (2048,296.2) (4096,529.6)};
+  \addlegendentry{$d = 2.46$}
+  \addplot[dotted, black, domain=2:4096, samples=2] {x};
+  \addlegendentry{ideal, $p$}
+  \addplot[dashed, orange!80!black, domain=2:4096, samples=20]
+    {x^(2.08/3)};
+  \addlegendentry{$p^{2.08/3}$}
+  \addplot[dashed, red!75!black, domain=2:4096, samples=20]
+    {x^(2.46/3)};
+  \addlegendentry{$p^{2.46/3}$}
+\end{axis}
+\end{tikzpicture}
+\caption{The surface owned by a volume-balanced partition
+(proposition~\ref{sc:prop:shared}): the bound $N_\Gamma / \max_q n_q$ on
+the speedup of $\Gamma$'s calls against $p$, log scales. It follows
+$p^{d/3}$ with a factor about 3 below $H(p)$ for the uneven shares.}
+\label{sc:fig:shared}
+\end{figure}
+
+\begin{remark}[The library's runs]
+\label{sc:rem:lib}
+The benchmarks of chapter~\ref{ch:measured} avoid
+proposition~\ref{sc:prop:shared} by weighting each leaf by 1 and the mesh
+points in it, which balances $\Gamma$ and leaves the volume unbalanced.
+In a coupled step the two phases are separated by synchronisations, so
+each phase's imbalance costs on its own: no one weight balances both.
+Two ways out:
+\begin{itemize}
+  \item a \emph{multi-constraint} partition, two weights a leaf (cells,
+    points) and parts balanced in both (Karypis and
+    Kumar~\cite{karypis98mc}): one owner map, at the cost of a larger cut
+    and of a partitioner that the Morton cut of libb-amr is not;
+  \item \emph{two partitions}, $\Gamma$ cut by its own Morton runs and the
+    tree by its own: each point then needs the velocity from the volume's
+    owner every step, a transfer of $O(\bar n_\Gamma)$ values a process
+    to $O(p_{\rm vol}/p_\Gamma)$ others, and the advection's exact cut
+    cells and fractions (\fn{hm\_vof}) need $\Gamma$ on the volume's
+    owners, the same transfer back.
+\end{itemize}
+Neither is built; \fn{hm\_part\_point\_owner ()} uses the tree's owners.
+\end{remark}
+
+\begin{remark}[The partition's unit]
+\label{sc:rem:unit}
+The tree is cut between leaves. If $u$ is the heaviest unit that is never
+split (a family of leaves in the runs of chapter~\ref{ch:measured}), some
+process owns it, so $\iota \ge u / \bar n$, and a greedy cut keeps
+$\iota \le 1 + u/\bar n$. There, 1.94\,M edges in 456 leaves, about 4300
+edges a leaf and 34\,000 a family of 8 on average ($u$ is at least
+that): past $N/u \approx 57$ processes a family outweighs the mean, and on
+114 the process owning the heaviest one holds at least twice the mean,
+whatever the cut. A finer tree near $\Gamma$, or cutting families,
+moves this limit; for the volume the unit is a few blocks out of millions
+and the limit does not arise.
+\end{remark}
+
+\textbf{The measured overhead.} Section~\ref{pr:sec:remesh-scaling}
+fits $T(p) = T(1)/p + T_o$ with $T_o$ about constant from 2 to 8
+processes: 2.3 to 2.8\,s for \fn{hm\_remesh ()} on 1.94\,M edges (3.5 to
+3.6\,s with the volume). If $T_o$ stayed constant, the speedup on this mesh
+would tend to $T(1)/T_o \approx 7.6$ (8.1 with the volume), and
+$E = 1/2$ would come at $\bar n = N T_o / T(1) \approx 2.6 \times 10^5$
+edges a process. By (\ref{sc:eq:eff}) the communication part of $T_o$
+should fall as $\bar n^{(d-1)/d}$ and the round part stay; chapters
+\ref{ch:refresh} to \ref{ch:projection} found most of it in slower work
+an operation, the waits for the slowest peer and the refresh, which have
+not been measured beyond 8 processes. Whether $T_o$ falls with $p$ is the
+next measurement to make, on a machine with more cores.
+
+\subsection*{Answers}
+
+\begin{enumerate}
+  \item \emph{Fractal dimension and sparseness.} $\Gamma$ meets
+    $h^{D-d}$ of $\Omega$'s cells and $b^{d-D}$ of a block's
+    (propositions~\ref{sc:prop:sparse} and~\ref{sc:prop:fill}); the $d$
+    that counts is the slope over $[h, \ell]$
+    (proposition~\ref{sc:prop:window}). A larger $d$ makes $\Gamma$ less
+    sparse, raises its cut ratio at a given work ($n^{-1/d}$), and spreads
+    it over more of a volume partition's processes ($p^{d/D}$).
+  \item \emph{The edge cut.} $\bar\rho \simeq C (N/p)^{-1/d}$, the whole
+    cut $\propto p^{1/d}$ (corollary~\ref{sc:cor:cutp}); measured
+    exponents within 0.003 to 0.012 of $1/d$ for curves, surfaces and
+    rough graphs; the worst part about twice the mean from a few hundred
+    processes on; the copies held overtake the owned simplices at a few
+    thousand edges a process.
+  \item \emph{Strong scaling.} At equal work a process the surface's
+    ratio is the smaller one (proposition~\ref{sc:prop:equaln}), so the
+    surface strong-scales on its own as far as $\bar n \ge n^*$. In a
+    coupled run it cannot follow the volume: its work is $h^{D-d}$ of the
+    volume's at one $h$, so it reaches $n^*$ at a thousandth of the
+    processes (proposition~\ref{sc:prop:equalh}); and with one partition
+    balanced by the volume only $p^{d/D}$ processes hold it, which bounds
+    its speedup by about $p^{d/D}$ (proposition~\ref{sc:prop:shared}).
+    The claim is right for the coupled run, for these two reasons rather
+    than the cut.
+\end{enumerate}

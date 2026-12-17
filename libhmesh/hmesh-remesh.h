@@ -9,6 +9,10 @@
   .. surfaces (m = 2), in any D >= m. The design, and what threads, a GPU
   .. and MPI add, in doc/remesh.tex.
   ..
+  .. The single operations (Split, Collapse, Flip below, and
+  .. hm_collapse_point ()) are internal, in hmesh-remesh-impl.h: one edge
+  .. on one process. Their rules are given here, as the loops follow them.
+  ..
   .. Split. hm_split (M, e, x): a new point p at x (the midpoint if x is
   .. NULL); the edge e = (a, b) becomes (a, p) and (p, b); each triangle
   .. (a, b, c) on e becomes (a, p, c) and (p, b, c), in its orientation. A
@@ -175,8 +179,8 @@
   ..
   .. A partitioned mesh (-DEULERIAN_LAGRANGIAN, M->part set by hm_part_new
   .. (), hmesh-mpi.h): the same calls, collective, in rounds (doc/hmesh.tex,
-  .. "Remeshing in rounds"). Written so far: hm_split_long (), hm_smooth (),
-  .. hm_project (). A round of splits: each
+  .. "Remeshing in rounds"): every loop, and hm_remesh (). A round of
+  .. splits: each
   .. process takes the long edges it owns (the min rule); announces those
   .. near the cut to the owners of their regions' points (peers); an edge
   .. wins if no candidate on a triangle of its own comes first, by a key of
@@ -219,9 +223,24 @@
   .. those points, the shorter first; the changes to the owners of those
   .. points and of the midpoint.
   ..
-  .. Not yet on a partitioned mesh (-1, or HM_NONE, nothing changed):
-  .. hm_remesh (), and one process's hm_split (), hm_collapse (),
-  .. hm_flip () (only rounds tell every owner).
+  .. hm_remesh () on a partitioned mesh: the same loop of the partitioned
+  .. calls, the same on any number of processes (not the same as one
+  .. process without a partition: the smoothing and projection are one
+  .. hm_smooth_project (), and the volume is kept another way). With
+  .. volume: collapses at hm_collapse_point () (its sums in a canonical
+  .. order); each flip's change shared among its quad's points inside the
+  .. surface, each projected point's change among it and its neighbours
+  .. off the box's faces; the shares sent to the points' owners and summed
+  .. there in the order of their sources' positions, into a field "hm_remesh
+  .. owe" made for the call; after the flips, and after the projection,
+  .. each owner moves its points along their gradients by what they owe,
+  .. in rounds (a round's points share no triangle, so the changes add
+  .. exactly). A flip is never undone: a give back refused (a turn, the
+  .. box) goes to counts->unbalanced, so V after = V before + unbalanced,
+  .. to rounding. unbalanced is summed over the processes, its last bits
+  .. may depend on their number. The single operations (hm_split (),
+  .. hm_collapse (), hm_flip (), internal) refuse a partitioned mesh
+  .. (HM_NONE, nothing changed): only rounds tell every owner.
   ..
   .. Ids: new simplices take freed ids first (as hm_add ()); compact after
   .. a remeshing (hm_compact (), or the partition's own order). Plain C on
@@ -249,12 +268,8 @@
     #define HM_REMESH_LMIN (2. / 3.)
   #endif
 
-  uint32_t hm_split (Hmesh * M, uint32_t e, const double * x);
-  uint32_t hm_collapse (Hmesh * M, uint32_t e, const double * x,
-                        double lmax);
   long     hm_split_long (Hmesh * M, double lmax);
   long     hm_collapse_short (Hmesh * M, double lmin, double lmax);
-  uint32_t hm_flip (Hmesh * M, uint32_t e);
   long     hm_flip_valence (Hmesh * M, int sweeps);
   long     hm_smooth (Hmesh * M, double lambda, const unsigned char * keep);
 
@@ -274,6 +289,5 @@
   long     hm_remesh (Hmesh * M, double L, int iterations, int volume,
                       HmRemeshCounts * counts);
   int      hm_volume_gradient (const Hmesh * M, uint32_t v, double * g);
-  int      hm_collapse_point (const Hmesh * M, uint32_t e, double * x);
 
 #endif

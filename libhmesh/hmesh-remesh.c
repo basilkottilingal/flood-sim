@@ -13,7 +13,7 @@
 #include <string.h>
 #include <math.h>
 
-#include "hmesh-remesh.h"
+#include "hmesh-remesh-impl.h"
 #include "libutils/heap.h"
 #include "hmesh-utils.h"
 #ifdef EULERIAN_LAGRANGIAN               /* a partitioned mesh: rounds */
@@ -727,14 +727,15 @@ long hm_split_long (Hmesh * M, double lmax)
 }
 
 #ifdef EULERIAN_LAGRANGIAN
-static long part_collapse_short (HmPart * P, double lmin, double lmax);
+static long part_collapse_short (HmPart * P, double lmin, double lmax,
+                                 int volume);
 #endif
 
 long hm_collapse_short (Hmesh * M, double lmin, double lmax)
 {
 #ifdef EULERIAN_LAGRANGIAN
   if (M->part)
-    return part_collapse_short (M->part, lmin, lmax);
+    return part_collapse_short (M->part, lmin, lmax, 0);
 #endif
   return loop (M, 0, lmin, lmax, 0);
 }
@@ -938,14 +939,15 @@ static long flip_sweeps (Hmesh * M, int sweeps, int volume)
 }
 
 #ifdef EULERIAN_LAGRANGIAN
-static long part_flip_valence (HmPart * P, int sweeps);
+static long part_flip_valence (HmPart * P, int sweeps, int owe,
+                               double * unb);
 #endif
 
 long hm_flip_valence (Hmesh * M, int sweeps)
 {
 #ifdef EULERIAN_LAGRANGIAN
   if (M->part)
-    return part_flip_valence (M->part, sweeps);
+    return part_flip_valence (M->part, sweeps, -1, NULL);
 #endif
   return flip_sweeps (M, sweeps, 0);
 }
@@ -1018,12 +1020,12 @@ int hm_volume_gradient (const Hmesh * M, uint32_t v, double * g)
   return 0;
 }
 
-/* v moved along its gradient so that the volume changes by -dv: exact,
-   the volume being linear in one point. -1 (nothing moved) if v has no
-   gradient, a triangle at v would turn, or the move is refused */
-static int give_back (Hmesh * M, uint32_t v, double dv)
+/* where v goes to change the volume by -dv along its gradient, into y:
+   -1 if v has no gradient or a triangle at v would turn */
+static int give_back_target (const Hmesh * M, uint32_t v, double dv,
+                             double * y)
 {
-  double g[3], x[3], y[3];
+  double g[3], x[3];
   if (hm_volume_gradient (M, v, g))
     return -1;
   double gg = dot3 (g, g);
@@ -1050,6 +1052,17 @@ static int give_back (Hmesh * M, uint32_t v, double dv)
     if (!ok)
       return -1;
   }
+  return 0;
+}
+
+/* v moved along its gradient so that the volume changes by -dv: exact,
+   the volume being linear in one point. -1 (nothing moved) if v has no
+   gradient, a triangle at v would turn, or the move is refused */
+static int give_back (Hmesh * M, uint32_t v, double dv)
+{
+  double y[3];
+  if (give_back_target (M, v, dv, y))
+    return -1;
   double pd[D];
   for (int d = 0; d < D; d++)
     pd[d] = y[d];
@@ -1078,6 +1091,7 @@ int hm_collapse_point (const Hmesh * M, uint32_t e, double * x)
       ids_push_new (&U, Ta.v[i]);
     for (uint32_t i = 0; i < Tb.n; i++)
       ids_push_new (&U, Tb.v[i]);
+    canonical (M, 2, &U);              /* the sums' order: not the ids' */
     for (uint32_t i = 0; i < U.n; i++) {
       uint32_t t[3];
       double q[3][3], n[3];
@@ -1113,6 +1127,7 @@ int hm_collapse_point (const Hmesh * M, uint32_t e, double * x)
       free (E.v), free (U.v);
       return -1;
     }
+    canonical (M, 1, &U);
     for (uint32_t i = 0; i < U.n; i++) {
       uint32_t s0 = hm_vertex (M, 1, U.v[i], 0),
         s1 = hm_vertex (M, 1, U.v[i], 1);
@@ -1823,12 +1838,17 @@ static long project_keep_volume (Hmesh * M, const HmRef * R, double * unb)
 
 /* -------- the loop -------- */
 
+#ifdef EULERIAN_LAGRANGIAN
+static long part_remesh (HmPart * P, double L, int iterations, int volume,
+                         HmRemeshCounts * c);
+#endif
+
 long hm_remesh (Hmesh * M, double L, int iterations, int volume,
                 HmRemeshCounts * c)
 {
 #ifdef EULERIAN_LAGRANGIAN
   if (M->part)
-    return -1;                       /* not yet on a partitioned mesh */
+    return part_remesh (M->part, L, iterations, volume, c);
 #endif
   HmRemeshCounts z = { 0, 0, 0, 0, 0, 0 };
   if (!c)
@@ -2509,10 +2529,12 @@ static int part_colour (HmPart * P, long * recoloured)
     if (o0[v] == me && colour[v] == HM_NO_COLOUR)
       ids_push (&own, v);
   long count = hm_part_reduce_sum ((long) own.n), before = -1;
+  P->colour_rounds = 0;
 
   /* the uncoloured, in rounds */
   for (long left = count; left;) {
     win.n = 0;
+    P->colour_rounds++;
     for (uint32_t i = 0; i < own.n; i++) {
       uint32_t v = own.v[i];
       edges_at (M, v, &E, &N);
@@ -2709,6 +2731,326 @@ static long part_smooth_project (HmPart * P, double lambda,
   if (projected)
     *projected = p;
   return s < 0 || p < 0 ? -1 : s;
+}
+
+/* -------- the volume kept on a partitioned mesh (hm_remesh ()) -------- */
+
+/* the volume a flip or a projection changed, owed back by points: shares
+   (a point's global id, the source's key, the amount), each to the point's
+   owner; the owner sums its shares in the order of their keys (the same
+   on any number of processes), into the field owe; then each owner moves
+   its points along their gradients in rounds (part_give_back ()) */
+typedef struct {
+  uint64_t gid;
+  double   key[6];                    /* the source's position(s) */
+  double   amount;
+} Share;
+
+typedef struct {
+  Share * s;
+  int   * rank;                       /* the point's owner */
+  uint32_t n, cap;
+} Shares;
+
+static void shares_push (Shares * S, int rank, uint64_t gid,
+                         const double * key, double amount)
+{
+  if (S->n == S->cap) {
+    S->cap = 2 * S->cap + 64;
+    S->s = grow (S->s, S->cap, sizeof (Share));
+    S->rank = grow (S->rank, S->cap, sizeof (int));
+  }
+  Share * h = &S->s[S->n];
+  h->gid = gid;
+  memcpy (h->key, key, sizeof (h->key));
+  h->amount = amount;
+  S->rank[S->n++] = rank;
+}
+
+static int share_cmp (const void * a, const void * b)
+{
+  const Share * x = a, * y = b;
+  if (x->gid != y->gid)
+    return x->gid < y->gid ? -1 : 1;
+  for (int i = 0; i < 6; i++)
+    if (x->key[i] != y->key[i])
+      return x->key[i] < y->key[i] ? -1 : 1;
+  return x->amount < y->amount ? -1 : x->amount > y->amount;
+}
+
+/* each share to its point's owner (message 770); each owner sums a
+   point's shares in the order of their keys and adds the sum to owe.
+   1 if a point is not held by its owner (a bug) */
+static int shares_settle (HmPart * P, Shares * S, int owe)
+{
+  Hmesh * M = P->M;
+  int me = tree_rank (), bad = 0;
+  const int * peer;
+  int np = hm_part_peers (&peer);
+  HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
+  HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
+  Shares L = { NULL, NULL, 0, 0 };
+  for (uint32_t i = 0; i < S->n; i++) {
+    if (S->rank[i] == me) {
+      shares_push (&L, me, S->s[i].gid, S->s[i].key, S->s[i].amount);
+      continue;
+    }
+    int q = peer_slot (peer, np, S->rank[i]);
+    if (q < 0)
+      bad = 1;
+    else
+      hm_part_put (&send[q], &S->s[i], sizeof (Share));
+  }
+  hm_part_exchange (np, peer, send, recv, 770);
+  for (int q = 0; q < np; q++) {
+    while (recv[q].at < recv[q].n) {
+      Share h;
+      hm_part_get (&recv[q], &h, sizeof (h));
+      shares_push (&L, me, h.gid, h.key, h.amount);
+    }
+    free (send[q].p), free (recv[q].p);
+  }
+  free (send), free (recv);
+  if (L.n)
+    qsort (L.s, L.n, sizeof (Share), share_cmp);
+  double * ow = hm_field (M, owe, 0);
+  for (uint32_t i = 0; i < L.n;) {
+    uint32_t j = i;
+    double acc = 0;
+    while (j < L.n && L.s[j].gid == L.s[i].gid)
+      acc += L.s[j++].amount;
+    uint32_t u = local_point (P, L.s[i].gid);
+    if (u == HM_NONE)
+      bad = 1;
+    else
+      ow[u] += acc;
+    i = j;
+  }
+  free (L.s), free (L.rank);
+  S->n = 0;
+  return bad;
+}
+
+/* the volume a flip of e changes (the new triangles less the old), its
+   quad as (p, q, c, d) into v; -1 if e has not two coherent triangles */
+static int flip_volume (const Hmesh * M, uint32_t e, double * dv,
+                        uint32_t * v)
+{
+  Ids T = { NULL, 0, 0 };
+  triangles_on (M, e, &T);
+  uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1), t1[3],
+    t2[3];
+  int ok = T.n == 2 && oriented (M, T.v[0], a, b, t1) &&
+    oriented (M, T.v[1], a, b, t2);
+  free (T.v);
+  if (!ok)
+    return -1;
+  v[0] = t1[0], v[1] = t1[1], v[2] = t1[2], v[3] = t2[2];
+  double xp[3], xq[3], xc[3], xd[3];
+  point_of (M, v[0], xp), point_of (M, v[1], xq);
+  point_of (M, v[2], xc), point_of (M, v[3], xd);
+  const double * old0[2][3] = { { xp, xq, xc }, { xq, xp, xd } };
+  const double * new0[2][3] = { { xp, xd, xc }, { xq, xc, xd } };
+  *dv = 0;
+  for (int s2 = 0; s2 < 2; s2++)
+    for (int k = 0; k < 2; k++) {
+      double t[3][3], n[3], o0[3] = { 0, 0, 0 };
+      for (int j = 0; j < 3; j++)
+        for (int d = 0; d < 3; d++)
+          t[j][d] = (s2 ? new0 : old0)[k][j][d] - xp[d];
+      normal3 (o0, t[1], t[2], n);
+      *dv += (s2 ? 1 : -1) * dot3 (t[0], n) / 6;
+    }
+  return 0;
+}
+
+/* a flip's change shared among its quad's points inside the surface
+   (kind 0, not on the box's faces), keyed by the new edge's points;
+   *unb the change if none is */
+static void flip_shares (HmPart * P, uint32_t e, const unsigned char * kind,
+                         Shares * S, double * unb)
+{
+  Hmesh * M = P->M;
+  double dv;
+  uint32_t v[4];
+  if (flip_volume (M, e, &dv, v) || dv == 0)
+    return;
+  double key[6], xc[3], xd[3], pos[4][3];
+  point_of (M, v[2], xc), point_of (M, v[3], xd);
+  for (int j = 0; j < 4; j++) {      /* owners by position: the points
+                                         do not move in a flip */
+    double x[3];
+    point_of (M, v[j], x);
+    for (int d = 0; d < 3; d++)
+      pos[j][d] = x[d];
+  }
+  int lo = memcmp (xc, xd, sizeof (xc)) <= 0;   /* any fixed order */
+  memcpy (key, lo ? xc : xd, sizeof (xc));
+  memcpy (key + 3, lo ? xd : xc, sizeof (xc));
+  int k = 0;
+  for (int j = 0; j < 4; j++)
+    k += kind[v[j]] == 0 && !hm_domain_faces (M, 0, v[j]);
+  if (!k) {
+    *unb += dv;
+    return;
+  }
+  for (int j = 0; j < 4; j++)
+    if (kind[v[j]] == 0 && !hm_domain_faces (M, 0, v[j]))
+      shares_push (S, hm_part_point_owner (P, pos[j]), gid_of (P)[v[j]],
+                   key, dv / k);
+}
+
+/* the change of the volume a projected point's move makes, g . delta at
+   the move (its neighbours as moved before it) */
+typedef struct {
+  double * dv;
+} ProjVolume;
+
+static int project_adjust (Hmesh * M, uint32_t v, double * to,
+                           const void * ctx)
+{
+  const ProjVolume * C = ctx;
+  double g[3], x[3];
+  if (hm_volume_gradient (M, v, g))
+    return 1;
+  point_of (M, v, x);
+  double dx[3];
+  for (int d = 0; d < 3; d++)
+    dx[d] = to[d] - x[d];
+  C->dv[v] = dot3 (g, dx);
+  return 0;
+}
+
+/* the projection keeping the volume: each owned point with a gradient
+   moved to the reference in rounds, its exact change shared out to it
+   and its neighbours off the box's faces (as one process's
+   project_keep_volume ()), settled into owe; then a refresh. The moves
+   over every process; *bad 1 on a fault */
+static long part_project_volume (HmPart * P, const HmRef * R, int owe,
+                                 int * bad)
+{
+  Hmesh * M = P->M;
+  hm_part_set_owners (P);
+  uint32_t end = hm_end (M, 0);
+  double (* to)[3] = grow (NULL, end, sizeof (*to));
+  double (* x0)[3] = grow (NULL, end, sizeof (*x0));
+  double * dv = calloc (end ? end : 1, sizeof (double));
+  unsigned char * go = calloc (end ? end : 1, 1);
+  const int32_t * o0 = owner_of (P, 0);
+  int me = tree_rank ();
+  if (R && R->n)
+    hm_foreach (M, 0, v) {
+      double g[3];
+      if (o0[v] != me || hm_domain_faces (M, 0, v) ||
+          hm_volume_gradient (M, v, g))
+        continue;
+      double x[D], q[D];
+      for (int d = 0; d < D; d++)
+        x[d] = M->x[d][v];
+      hm_ref_closest (R, x, q);
+      int same = 1;
+      double dx[3] = { 0, 0, 0 };
+      for (int d = 0; d < 3; d++) {
+        to[v][d] = d < D ? q[d] : 0.;
+        x0[v][d] = d < D ? x[d] : 0.;
+        if (d < D)
+          dx[d] = q[d] - x[d], same &= q[d] == x[d];
+      }
+      go[v] = (unsigned char) !same;
+      dv[v] = dot3 (g, dx);           /* as at the move, unless a
+                                         neighbour moved first */
+    }
+  ProjVolume C = { dv };
+  unsigned char * want = grow (NULL, end ? end : 1, 1);
+  memcpy (want, go, end);             /* part_moves () clears go */
+  long moved = part_moves (P, to, go, project_adjust, &C, NULL, 0, 0);
+  if (moved < 0)
+    *bad = 1;
+  /* the shares of the points that moved (owners as after the moves) */
+  Shares S = { NULL, NULL, 0, 0 };
+  Ids E = { NULL, 0, 0 }, N = { NULL, 0, 0 };
+  const int32_t * o1 = owner_of (P, 0);
+  for (uint32_t v = 0; v < end && moved >= 0; v++) {
+    if (!want[v] || !hm_alive (M, 0, v))
+      continue;
+    double x[3];
+    point_of (M, v, x);
+    if (!memcmp (x, x0[v], sizeof (x)) || dv[v] == 0)
+      continue;                       /* refused: no change */
+    edges_at (M, v, &E, &N);
+    int k = 1;
+    for (uint32_t i = 0; i < N.n; i++)
+      k += !hm_domain_faces (M, 0, N.v[i]);
+    double key[6] = { x0[v][0], x0[v][1], x0[v][2], 0, 0, 0 };
+    shares_push (&S, o1[v], gid_of (P)[v], key, dv[v] / k);
+    for (uint32_t i = 0; i < N.n; i++)
+      if (!hm_domain_faces (M, 0, N.v[i]))
+        shares_push (&S, o1[N.v[i]], gid_of (P)[N.v[i]], key, dv[v] / k);
+  }
+  free (E.v), free (N.v);
+  *bad |= shares_settle (P, &S, owe);
+  free (S.s), free (S.rank);
+  *bad |= hm_part_refresh (P) != 0;
+  free (to), free (x0), free (dv), free (go), free (want);
+  return moved;
+}
+
+/* a give-back's target at the move (give_back_target ()): 1 refuses */
+static int give_back_adjust (Hmesh * M, uint32_t v, double * to,
+                             const void * ctx)
+{
+  const double * ow = ctx;
+  return give_back_target (M, v, ow[v], to) != 0;
+}
+
+/* each owned point owing volume moved along its gradient to give it
+   back, in rounds (exact: the volume is linear in one point, and a
+   round's points share no triangle); what a refusal leaves into *unb
+   (this process's); owe then zero everywhere, and a refresh. 1 on a
+   fault */
+static int part_give_back (HmPart * P, int owe, double * unb)
+{
+  Hmesh * M = P->M;
+  int bad = 0, me = tree_rank ();
+  hm_part_set_owners (P);
+  uint32_t end = hm_end (M, 0);
+  double (* to)[3] = grow (NULL, end, sizeof (*to));
+  double (* x0)[3] = grow (NULL, end, sizeof (*x0));
+  unsigned char * go = calloc (end ? end : 1, 1);
+  const int32_t * o0 = owner_of (P, 0);
+  double * ow = hm_field (M, owe, 0);
+  long any = 0;
+  hm_foreach (M, 0, v) {
+    if (o0[v] != me || ow[v] == 0)
+      continue;
+    point_of (M, v, x0[v]);
+    if (give_back_target (M, v, ow[v], to[v])) {
+      *unb += ow[v];                  /* no gradient, or a turn */
+      continue;
+    }
+    go[v] = 1, any++;
+  }
+  if (hm_part_reduce_sum (any)) {
+    unsigned char * want = grow (NULL, end ? end : 1, 1);
+    memcpy (want, go, end);           /* part_moves () clears go */
+    long moved = part_moves (P, to, go, give_back_adjust, ow, NULL, 0, 0);
+    bad |= moved < 0;
+    for (uint32_t v = 0; v < end; v++) {
+      if (!want[v] || !hm_alive (M, 0, v))
+        continue;
+      double x[3];
+      point_of (M, v, x);
+      if (!memcmp (x, x0[v], sizeof (x)))
+        *unb += ow[v];                /* refused at the move */
+    }
+    free (want);
+  }
+  ow = hm_field (M, owe, 0);
+  hm_foreach (M, 0, v)
+    ow[v] = 0;
+  bad |= hm_part_refresh (P) != 0;
+  free (to), free (x0), free (go);
+  return bad;
 }
 
 /* -------- collapses of short edges, in rounds -------- */
@@ -3336,7 +3678,11 @@ static void short_update (Hmesh * M, double lmin, Ids * S,
 */
 enum { ST_UNKNOWN, ST_FAILED, ST_PASSED };
 
-static long part_collapse_short (HmPart * P, double lmin, double lmax)
+/* volume: each collapse at hm_collapse_point (), the point that keeps
+   the enclosed volume (refused where there is none), as one process's
+   hm_remesh () */
+static long part_collapse_short (HmPart * P, double lmin, double lmax,
+                                 int volume)
 {
   Hmesh * M = P->M;
   int m = M->dim, me = tree_rank (), bad = 0;
@@ -3436,6 +3782,7 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
         point_of (M, a, xa), point_of (M, b, xb);
         for (int d = 0; d < 3; d++)
           xx[d] = 0.5 * (xa[d] + xb[d]);
+        int nopoint = volume && hm_collapse_point (M, e, xx);
         for (int d = 0; d < D; d++)
           pd[d] = xx[d];
         /* a star pushed here: not kept (its changes are not seen here) */
@@ -3450,7 +3797,8 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
         }
         for (uint32_t j = 0; j < nr && keep; j++)
           keep = o0[rv[j]] == me || near_enough (M, uo, rv[j]);
-        if (!hm_inside (M, pd) || !collapse_allowed (M, e, a, b, xx, lmax)) {
+        if (nopoint || !hm_inside (M, pd) ||
+            !collapse_allowed (M, e, a, b, xx, lmax)) {
           st[e] = keep ? ST_FAILED : ST_UNKNOWN;
           continue;
         }
@@ -3557,7 +3905,11 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax)
           nu++;
         }
       }
-      uint32_t s = collapse_core (M, e, NULL, lmax);
+      double xv[3];                   /* the volume's point: its stars, the
+                                         region's, are as tested */
+      int vbad = volume && hm_collapse_point (M, e, xv);
+      uint32_t s = vbad ? HM_NONE :
+        collapse_core (M, e, volume ? xv : NULL, lmax);
       if (s == HM_NONE) {             /* refused: not tried again */
         if (e >= rcap) {
           uint32_t cap = hm_end (M, 1) > e + 1 ? hm_end (M, 1) : e + 1;
@@ -3769,7 +4121,11 @@ static void own_changed (HmPart * P, const Ids * pts, uint32_t from,
 .. this call. At most 4 sweeps rounds; then the refresh. The flips over
 .. every process, or -1 (a bug)
 */
-static long part_flip_valence (HmPart * P, int sweeps)
+/* owe >= 0 (hm_remesh () keeping the volume): each flip's change shared
+   among its quad's points (flip_shares ()), settled into the field owe
+   at the end; *unb what no point can take */
+static long part_flip_valence (HmPart * P, int sweeps, int owe,
+                               double * unb)
 {
   Hmesh * M = P->M;
   int m = M->dim, me = tree_rank (), bad = 0;
@@ -3798,6 +4154,8 @@ static long part_flip_valence (HmPart * P, int sweeps)
   Pushes PS = { 0 };
   Ids T = { NULL, 0, 0 }, changed = { NULL, 0, 0 },
     pushed = { NULL, 0, 0 };
+  Shares VS = { NULL, NULL, 0, 0 };
+  double vunb = 0;
   long made = 0;
   for (int round = 0; round < 4 * sweeps; round++) {
     const int32_t * o0 = owner_of (P, 0), * o1 = owner_of (P, 1);
@@ -3973,8 +4331,13 @@ static long part_flip_valence (HmPart * P, int sweeps)
       EdgeKey ke = K[e];
       uint32_t pts[4];
       memcpy (pts, v, sizeof (pts));
+      uint32_t nvs = VS.n;
+      double vunb0 = vunb;
+      if (owe >= 0)                   /* before: it reads e's triangles */
+        flip_shares (P, e, kind, &VS, &vunb);
       uint32_t f = flip_core (M, e, val, kind);
       if (f == HM_NONE) {             /* refused: not tried again */
+        VS.n = nvs, vunb = vunb0;
         mine.n = ntops;
         free (out.p);
         if (e >= rcap) {
@@ -4035,6 +4398,11 @@ static long part_flip_valence (HmPart * P, int sweeps)
     if (!left)
       break;
   }
+  if (owe >= 0) {
+    bad |= shares_settle (P, &VS, owe);
+    *unb += vunb;
+  }
+  free (VS.s), free (VS.rank);
   hm_part_set_owners (P);
   bad |= (P->deferred ? hm_part_compact (P) : hm_part_refresh (P)) != 0;
   free (val), free (kind), free (tag), free (tagged), free (K), free (st),
@@ -4392,6 +4760,83 @@ static long part_split_long (HmPart * P, double lmax)
     return -1;
   }
   return hm_part_reduce_sum (made);
+}
+
+
+/* -------- the loop on a partitioned mesh -------- */
+
+/* hm_remesh () in rounds: the loops of one process in the same order,
+   each the same on any number of processes, so the loop is too; the
+   smoothing and the projection as one call (hm_smooth_project (): one
+   colouring, no refresh between) where the volume is not kept. The
+   counts summed over the processes; the edges left above 4L/3 too; -1
+   if a call went wrong */
+static long part_remesh (HmPart * P, double L, int iterations, int volume,
+                         HmRemeshCounts * c)
+{
+  Hmesh * M = P->M;
+  HmRemeshCounts z = { 0, 0, 0, 0, 0, 0 };
+  if (!c)
+    c = &z;
+  *c = z;
+  if (M->dim < 1 || M->dim > 2 || !(L > 0))
+    return -1;
+  int keep = volume && encloses (M);
+  double lmax = 4 * L / 3, lmin = HM_REMESH_LMIN * L, unb = 0;
+  HmRef * R = hm_ref_new (M);
+  /* the volume owed back by each point, a field so that it is carried
+     and renumbered with the point (zero between the calls) */
+  int owe = keep ? hm_field_new (M, 0, "hm_remesh owe", 1,
+                                 sizeof (double)) : -1;
+  long n, bad = keep && owe < 0;
+  for (int it = 0; it < iterations && !bad; it++) {
+    bad |= (n = part_split_long (P, lmax)) < 0, c->split += n;
+    if (!bad)
+      bad |= (n = part_collapse_short (P, lmin, lmax, keep)) < 0,
+        c->collapse += n;
+    if (!bad && M->dim == 2)
+      bad |= (n = part_flip_valence (P, 10, owe, &unb)) < 0, c->flip += n;
+    if (!bad && P->deferred) {       /* the calls above ended with the
+                                        compaction alone: the moves need
+                                        the held sets */
+      hm_part_set_owners (P);
+      bad |= hm_part_refresh (P) != 0;
+    }
+    if (!bad && keep && M->dim == 2)
+      bad |= part_give_back (P, owe, &unb);
+    if (!bad && !keep) {
+      long projected = 0;
+      bad |= (n = part_smooth_project (P, 0.5, R, NULL, &projected)) < 0;
+      c->smooth += n, c->project += projected;
+    }
+    else if (!bad) {                 /* the smoothing keeps the volume */
+      int pb = 0;
+      bad |= (n = part_smooth (P, 0.5, NULL)) < 0, c->smooth += n;
+      if (!bad)
+        n = part_project_volume (P, R, owe, &pb), c->project += n;
+      bad |= pb || n < 0;
+      if (!bad)
+        bad |= part_give_back (P, owe, &unb);
+    }
+  }
+  if (keep) {
+    if (owe >= 0)
+      hm_field_free (M, owe);
+    c->unbalanced = hm_part_reduce_sum_double (unb);
+  }
+  if (!bad)                          /* the bound again */
+    bad |= (n = part_split_long (P, lmax)) < 0, c->split += n;
+  if (!bad && P->deferred) {
+    hm_part_set_owners (P);
+    bad |= hm_part_refresh (P) != 0;
+  }
+  hm_ref_free (R);
+  if (bad)
+    return -1;
+  long over = 0;
+  hm_foreach (M, 1, e)
+    over += hm_part_owner (P, 1, e) == tree_rank () && edge_length (M, e) > lmax;
+  return hm_part_reduce_sum (over);
 }
 
 #endif

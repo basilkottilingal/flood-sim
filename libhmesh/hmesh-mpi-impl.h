@@ -38,7 +38,7 @@
     int        deferred;
     /* the last hm_smooth_project (): the colours and the points coloured
        (repaired), over every process; for tests and benchmarks */
-    int        ncolour;
+    int        ncolour, colour_rounds;  /* rounds of the least colour */
     long       recoloured;
   };
 
@@ -64,6 +64,7 @@
                          HmBuf * recv, int tag);
   long hm_part_reduce_sum (long x);
   long hm_part_reduce_max (long x);
+  double hm_part_reduce_sum_double (double x);
   void hm_part_set_owners (HmPart * P);
   void hm_part_put_closure (const HmPart * P, HmBuf * b, int k,
                             uint32_t s);

@@ -130,15 +130,14 @@ top simplices alone.
 | `hm_morton_key (x, origin, size)`, `hm_morton_cell (ijk, level)` | a point's Morton key, a node's first key |
 | `hm_shape (M, k, s, &q)` | a k-simplex's measure, edges, edge ratio, aspect ratio, radius ratio, smallest and largest angle (`hmesh-quality.h`) |
 | `hm_quality (M, &Q)`, `hm_quality_print (fp, &Q)` | min, mean, max and their ids of every measure over the mesh, and a table of them |
-| `hm_split (M, e, x)` | the edge `e` split at `x` (the midpoint if `NULL`), every triangle on it; the new point, or `HM_NONE` (nothing changed) (`hmesh-remesh.h`) |
-| `hm_collapse (M, e, x, lmax)` | `e = (a, b)` to one point at `x`: `b` goes, `a` stays with its id; `HM_NONE` (nothing changed) unless inside the surface, the link condition, no turn, no edge above `lmax`, edges fitting their cells |
-| `hm_split_long (M, lmax)`, `hm_collapse_short (M, lmin, lmax)` | every edge above `lmax` split, the longest first; every edge below `lmin` collapsed where allowed, the shortest first; the number made |
-| `hm_flip (M, e)`, `hm_flip_valence (M, sweeps)` | an inside edge of a flat convex quad flipped; sweeps flipping toward valence 6 (4 on a boundary) |
+| `hm_split_long (M, lmax)`, `hm_collapse_short (M, lmin, lmax)` | every edge above `lmax` split, the longest first; every edge below `lmin` collapsed where allowed, the shortest first; the number made (`hmesh-remesh.h`) |
+| `hm_flip_valence (M, sweeps)` | sweeps flipping inside edges of flat convex quads toward valence 6 (4 on a boundary) |
 | `hm_smooth (M, lambda, keep)` | one Jacobi pass of tangential smoothing; the points moved |
 | `hm_ref_new (S)`, `hm_ref_free (R)`, `hm_ref_closest (R, x, q)`, `hm_project (M, R, keep)` | a reference surface (a copy of `S`'s top simplices, binned), the closest point on it, every point of `M` moved there |
 | `hm_smooth_project (M, lambda, R, keep, projected)` | `hm_smooth ()` then `hm_project ()`; partitioned: one colouring for both and one refresh, at the end (`lambda <= 3/4` on a surface, `1/2` on a curve; else the two calls) |
-| `hm_remesh (M, L, iterations, volume, counts)` | split, collapse, flip, smooth, project, `iterations` times, then split: every edge within `4L/3`; the edges left above; with `volume`, every step keeping the enclosed volume |
-| `hm_volume_gradient (M, v, g)`, `hm_collapse_point (M, e, x)` | the volume's change for a move of `v`, exactly `g . delta`; the collapse point that keeps the volume |
+| `hm_remesh (M, L, iterations, volume, counts)` | split, collapse, flip, smooth, project, `iterations` times, then split: every edge within `4L/3`; the edges left above; with `volume`, every step keeping the enclosed volume; partitioned too (collective, the same on any number of processes) |
+| `hm_volume_gradient (M, v, g)` | the volume's change for a move of `v`, exactly `g . delta` |
+| internal (`hmesh-remesh-impl.h`): `hm_split (M, e, x)`, `hm_collapse (M, e, x, lmax)`, `hm_flip (M, e)`, `hm_collapse_point (M, e, x)` | one edge on one process: split at `x`, collapsed to `x`, flipped (`HM_NONE`: nothing changed; refused on a partitioned mesh); the collapse point that keeps the volume. The loops are made of them; the tests call them alone |
 | `hm_part_new (M)`, `hm_part_distribute (P)` | the partitioned mesh: global ids, owners, each process's held set (`hmesh-mpi.h`, `-DEULERIAN_LAGRANGIAN`, `-D_MPI`) |
 | `hm_part_advect (P, uf, c, dt, uf_prev, dt_prev)` | a step on the partitioned mesh: owned points moved, positions exchanged, owners, migration, refresh, c |
 | `hm_part_tree_changed (P)` | after an adaptation (a refresh) or a repartition (carriers, stars, refresh) |
@@ -712,8 +711,6 @@ count of owned simplices with a point in no leaf here, `hm_part_distribute
 
 **Waiting for decisions:**
 
-- **Remeshing in rounds** needs edge split and collapse, which libhmesh has
-  not got on one process yet.
 - **c from scratch** on several processes (the distributed flood fill) is
   not done.
 
@@ -1033,6 +1030,42 @@ colour from the round its position arrived in. With
 point's star held by its owner. Measured with the smoothing's rounds as
 colours (the first version, 20 rounds): 2.63 to 2.21 s on 1 process,
 0.70 to 0.53 s on 8, 43 to 23 sums, 88.9 to 82.4 MB on 8.
+
+**`hm_remesh ()` on a partitioned mesh.** The loop of the partitioned
+calls: splits, collapses, flips, then `hm_smooth_project ()` (one
+colouring), `iterations` times, then splits; the same on any number of
+processes, bit for bit. With `volume`:
+
+- collapses at `hm_collapse_point ()`, its sums now in a canonical
+  order (by positions);
+- each flip's change (the tetrahedron of its quad) shared among the
+  quad's points inside the surface, each projected point's change
+  (`g . delta` at its move) among it and its neighbours off the box's
+  faces;
+- the shares sent to the points' owners (message 770) and summed there in
+  the order of their sources' positions, into a field `hm_remesh owe`
+  made for the call (so it moves and is renumbered with the point);
+- after the flips, and after the projection, each owner moves its points
+  along their gradients by what they owe, in rounds (`part_moves ()`: a
+  round's points share no triangle, so the changes add exactly); the
+  smoothing keeps the volume itself, so it runs alone between them.
+
+A flip is never undone, unlike one process's `hm_remesh ()`: the flip's
+give back is made later, and if it is refused (a turn, the box) the
+volume goes to `counts->unbalanced`; then `V after = V before +
+unbalanced` to rounding (its last bits may depend on the number of
+processes). The debt never crosses a smoothing: a smoothed point may
+change owner, and the new owner's copy would be stale.
+
+| tested (`test_part_remesh.c`, 2D and 3D, 1-4 processes) | result |
+|---|---|
+| `hm_remesh (M, L, 2, 0)`: the mesh against one process's | bit for bit |
+| `hm_remesh (M, L, 2, 1)`: the mesh against one process's | bit for bit |
+| the volume, `|V after - V before - unbalanced| / V` | 3.7e-16 (2D), 5e-14 (3D) |
+
+The single operations (`hm_split`, `hm_collapse`, `hm_flip`,
+`hm_collapse_point`) are internal now (`hmesh-remesh-impl.h`): one edge
+on one process; on a partitioned mesh they refuse.
 
 **The colouring kept** (`M->colour`, `doc/remesh.tex` propositions
 "damage" and "repair"). A point's colour is one byte beside its
@@ -1705,8 +1738,6 @@ else in memory.
     coface counts at faces whose points were all touched change; their
     owners could send those alone (`doc/remesh.tex`, "When the rounds
     keep the held sets"), not every held simplex;
-  - `hm_remesh ()` on a partitioned mesh, with the volume option (the
-    projection's give-backs summed in the order of global ids);
   - a test where a split's new point lands in a coarser leaf than its
     triangle's points (closures; never met so far).
 - **A restart's reads.** `hm_restart ()` of a partitioned mesh reads the points of whole
@@ -1803,8 +1834,8 @@ else in memory.
   Under MPI it is the same whole-mesh path as above until the parallel
   version exists; after `hm_part_distribute` the distributed remeshing
   of doc/remesh.tex ("Collapses across processes: other ways") would take over.
-- **The partitioned mesh.** The distributed flood fill for c, remeshing
-  in rounds (see "Waiting for decisions").
+- **The partitioned mesh.** The distributed flood fill for c (see
+  "Waiting for decisions").
 - **A cell the interface left** (`manifold_advect ()`, hmesh-vof.c): the
   state of a face shared with a cut cell can come out wrong, a cell set to
   0 where `hm_vof ()` gives 1 (one cell in `test_part.c`'s oblique 3D
@@ -1812,9 +1843,9 @@ else in memory.
 - **Order.** The halves' vertices, twins and facets could be interleaved
   into one record, if cycle walks are where the time goes.
 - **Topological operations.** Split, collapse, flip, smoothing,
-  projection, the loop and the volume kept locally are done, one thread
-  ("Remeshing"); next the rounds of `doc/remesh.tex` for threads, a GPU
-  and MPI.
+  projection, the loop and the volume kept are done, on one process and
+  in rounds on a partitioned mesh ("Remeshing"); next the rounds of
+  `doc/remesh.tex` for threads and a GPU.
 - **Quality under MPI.** The statistics of the owned simplices, reduced
   over the processes (min, max, sums and counts; argmin and argmax as
   global ids).
