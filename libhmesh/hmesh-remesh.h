@@ -114,6 +114,15 @@
   ..                              moved to its closest point of R, through
   ..                              hm_vertex_move () (refused off the box or
   ..                              past a cell: it stays). The points moved
+  ..   hm_smooth_project (M, lambda, R, keep, projected)
+  ..                              hm_smooth (), then hm_project (): the
+  ..                              smoothing's moves, *projected (if not
+  ..                              NULL) the projection's. On a partitioned
+  ..                              mesh one colouring for both (the
+  ..                              smoothing's rounds, replayed) and no
+  ..                              refresh between them, for lambda <= 3/4
+  ..                              (a surface) or 1/2 (a curve); else the two
+  ..                              calls
   ..
   .. The volume. A surface in 3D, or a curve in 2D (m = D - 1), encloses a
   .. volume (an area): V = 1/6 sum det [x0, x1, x2] over the triangles
@@ -255,6 +264,8 @@
   int      hm_ref_closest (const HmRef * R, const double * x, double * q);
   long     hm_project (Hmesh * M, const HmRef * R,
                        const unsigned char * keep);
+  long     hm_smooth_project (Hmesh * M, double lambda, const HmRef * R,
+                              const unsigned char * keep, long * projected);
 
   typedef struct {
     long   split, collapse, flip, smooth, project;

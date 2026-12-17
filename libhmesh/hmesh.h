@@ -99,6 +99,12 @@
   ..   hm_remove_closure (M, k, s)   s, and every face of it no other simplex
   ..                                 has left, points included
   ..
+  .. Colours: M->colour[v], one byte a point, HM_NO_COLOUR for a new point;
+  .. kept through compaction and, on a partitioned mesh, sent with the
+  .. point. hm_smooth_project () keeps it a colouring of the point graph
+  .. (no two neighbours share a colour), repaired where the remeshing
+  .. changed the graph; nothing else reads it.
+  ..
   .. Fields: hm_field_new (M, k, name, ncomp, esize) gives an id, for ncomp
   .. arrays of elements of esize bytes, one element per k-simplex,
   .. hm_field (M, f, c) the array of component c. hm_scalar_new () and
@@ -166,10 +172,16 @@
     void  ** data;        /* ncomp arrays of level's cap elements */
   } HmField;
 
+  #define HM_NO_COLOUR 255
+
   typedef struct {
     int       dim;                     /* m */
     HmLevel   level[HM_LEVELS];
     double  * x[HM_DIMENSION];         /* the points' coordinates */
+    uint8_t * colour;                  /* the points' colours: a colouring
+                                          of the point graph, the moves'
+                                          schedule (hmesh-remesh.h);
+                                          HM_NO_COLOUR none */
     HmField * field;
     int       nfield, capfield;
     /* the box the points must stay in: hm_set_domain () */

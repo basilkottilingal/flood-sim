@@ -36,6 +36,10 @@
        end with hm_part_compact, not the refresh; their caller refreshes
        once after them */
     int        deferred;
+    /* the last hm_smooth_project (): the colours and the points coloured
+       (repaired), over every process; for tests and benchmarks */
+    int        ncolour;
+    long       recoloured;
   };
 
   void hm_part_hash_build (HmPart * P);
@@ -59,6 +63,7 @@
   void hm_part_exchange (int np, const int * peers, HmBuf * send,
                          HmBuf * recv, int tag);
   long hm_part_reduce_sum (long x);
+  long hm_part_reduce_max (long x);
   void hm_part_set_owners (HmPart * P);
   void hm_part_put_closure (const HmPart * P, HmBuf * b, int k,
                             uint32_t s);

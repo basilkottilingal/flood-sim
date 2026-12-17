@@ -793,9 +793,11 @@ static void put_entry (const HmPart * P, Buf * b, int k, uint32_t s)
   put (b, &k, sizeof (int));
   for (int j = 0; j <= k; j++)
     put (b, &gids (P)[hm_vertex (M, k, s, j)], sizeof (uint64_t));
-  if (k == 0)
+  if (k == 0) {
     for (int d = 0; d < D; d++)
       put (b, &M->x[d][s], sizeof (double));
+    put (b, &M->colour[s], 1);
+  }
   if (k < M->dim)
     put (b, &cofaces (P, k)[s], sizeof (uint32_t));
   put_fields (P, k, s, b);
@@ -804,7 +806,7 @@ static void put_entry (const HmPart * P, Buf * b, int k, uint32_t s)
 static size_t entry_bytes (const HmPart * P, int k)
 {
   return sizeof (int) + (size_t) (k + 1) * sizeof (uint64_t) +
-    (k == 0 ? D * sizeof (double) : 0) +
+    (k == 0 ? D * sizeof (double) + 1 : 0) +
     (k < P->M->dim ? sizeof (uint32_t) : 0) + field_bytes (P, k);
 }
 
@@ -898,6 +900,7 @@ static int insert_entries (HmPart * P, int nb, Buf * recv, Ids * seen)
               sizeof (uint64_t) - D * sizeof (double);
             continue;
           }
+          get (b, &M->colour[s], 1);
         }
         else {
           int ok = 1;
@@ -1425,6 +1428,17 @@ void hm_part_exchange (int np, const int * peers, HmBuf * send,
 long hm_part_reduce_sum (long x)
 {
   return reduce_sum (x);
+}
+
+long hm_part_reduce_max (long x)
+{
+#ifdef _MPI
+  long y = x;
+  MPI_Allreduce (&x, &y, 1, MPI_LONG, MPI_MAX, MPI_COMM_WORLD);
+  return y;
+#else
+  return x;
+#endif
 }
 
 void hm_part_set_owners (HmPart * P)

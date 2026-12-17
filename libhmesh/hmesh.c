@@ -104,6 +104,7 @@ void hmesh_free (Hmesh * M)
   }
   for (int c = 0; c < HM_DIMENSION; c++)
     free (M->x[c]);
+  free (M->colour);
   for (int f = 0; f < M->nfield; f++)
     hm_field_free (M, f);
   free (M->field);
@@ -149,9 +150,11 @@ static void level_grow (Hmesh * M, int k, uint32_t need)
   }
   if (k < M->dim)
     l->use = xrealloc (l->use, (size_t) cap * sizeof (uint32_t));
-  if (k == 0)
+  if (k == 0) {
     for (int d = 0; d < HM_DIMENSION; d++)
       M->x[d] = xrealloc (M->x[d], (size_t) cap * sizeof (double));
+    M->colour = xrealloc (M->colour, (size_t) cap);
+  }
   for (int f = 0; f < M->nfield; f++)
     if (M->field[f].level == k)
       for (int i = 0; i < M->field[f].ncomp; i++)
@@ -258,6 +261,7 @@ uint32_t hm_vertex_add (Hmesh * M, const double * x)
     return HM_NONE;
   for (int d = 0; d < HM_DIMENSION; d++)
     M->x[d][s] = x[d];
+  M->colour[s] = HM_NO_COLOUR;
   if (M->dim > 0)
     M->level[0].use[s] = HM_NONE;
   M->generation++;
@@ -570,9 +574,11 @@ int hm_compact_order (Hmesh * M, uint32_t * const * order, uint32_t ** remap)
       default: relink_uses (l, 2, map, inv[2]); break;
       }
     if (!same[k]) {
-      if (k == 0)
+      if (k == 0) {
         for (int d = 0; d < HM_DIMENSION; d++)
           M->x[d] = permuted (M->x[d], sizeof (double), cap, inv[k], n);
+        M->colour = permuted (M->colour, 1, cap, inv[k], n);
+      }
       for (int f = 0; f < M->nfield; f++)
         if (M->field[f].level == k)
           for (int c = 0; c < M->field[f].ncomp; c++)

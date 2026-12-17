@@ -1884,3 +1884,116 @@ efficiency: the split, collapse and flip calls together (a refresh in
 each), the collapses, the step; dotted, $E = 1$.}
 \label{pr:fig:rerun-leaves}
 \end{figure}
+
+% ======================================================================
+\section{Smoothing and projection, then and now, 2026-12-17}
+\label{pr:sec:smoothproject-scaling}
+
+The strong run of section~\ref{pr:sec:rerun-leaves} (2026-12-16, the
+``then'' column) against the same benchmark after the work of
+chapter~\ref{ch:smoothing}'s sections~\ref{sm:sec:s12}
+and~\ref{sm:sec:onecol} (2026-12-17, ``now''): the adjustment only where a
+neighbour moved, the star gathered once and kept from the targets
+(S1 to S3), and \fn{hm\_smooth\_project ()}: one least-colour colouring
+(7 colours) for both passes and one refresh, at the end. The same
+machine on mains power, the same 1.3\,M triangles, \fn{-O2}, three runs
+an $npe$, the median, seconds, the slowest process; no timers. The mesh
+the two passes start from differs by 90 of 1.23\,M triangles: the
+benchmark evens its mesh with the serial smoothing, which skips
+adjustments too.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & 1 & 2 & 4 & 8 \\
+  \midrule
+  then: \fn{hm\_smooth ()} & 1.956 & 1.164 & 0.704 & 0.460 \\
+  then: \fn{hm\_project ()} & 1.120 & 0.734 & 0.455 & 0.313 \\
+  then: the two & 3.076 & 1.898 & 1.159 & 0.773 \\
+  \midrule
+  now: \fn{hm\_smooth ()} (S1 to S3) & 1.487 & 0.922 & 0.569 & 0.380 \\
+  now: \fn{hm\_project ()} & 1.142 & 0.746 & 0.481 & 0.318 \\
+  now: the two & 2.629 & 1.668 & 1.050 & 0.699 \\
+  now: \fn{hm\_smooth\_project ()} & 2.106 & 1.248 & 0.758 & 0.506 \\
+  \midrule
+  speedup, then (the two) & 1 & 1.62 & 2.65 & 3.98 \\
+  speedup, now (the one call) & 1 & 1.69 & 2.78 & 4.16 \\
+  efficiency, then / now & 1 / 1 & 0.81 / 0.84 & 0.66 / 0.69 & 0.50 /
+    0.52 \\
+  overhead $T - T(1)/npe$, then & -- & 0.360 & 0.390 & 0.389 \\
+  overhead $T - T(1)/npe$, now & -- & 0.195 & 0.232 & 0.243 \\
+  now against then & 0.68 & 0.66 & 0.65 & 0.65 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=1.8cm},
+    width=0.47\linewidth, height=0.40\linewidth,
+    xmode=log, log basis x=2, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xlabel={processes $npe$}, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, fill=white,
+      fill opacity=0.8, text opacity=1}, legend cell align=left]
+  \nextgroupplot[ymode=log, log basis y=2, ylabel={time (s)},
+    ymin=0.2, ymax=4, legend pos=south west]
+  \addplot[very thick, gray!70!black, mark=square*] coordinates
+    {(1,3.076) (2,1.898) (4,1.159) (8,0.773)};
+  \addlegendentry{then: the two calls}
+  \addplot[thick, blue!60, mark=triangle*] coordinates
+    {(1,2.629) (2,1.668) (4,1.050) (8,0.699)};
+  \addlegendentry{now: the two calls}
+  \addplot[very thick, red!75!black, mark=*] coordinates
+    {(1,2.106) (2,1.248) (4,0.758) (8,0.506)};
+  \addlegendentry{now: one call}
+  \addplot[dashed, gray!70!black, domain=1:8, samples=2] {3.076/x};
+  \addlegendentry{$T(1)/npe$, then}
+  \addplot[dashed, red!75!black, domain=1:8, samples=2] {2.106/x};
+  \addlegendentry{$T(1)/npe$, now}
+  \nextgroupplot[ylabel={speedup $T(1)/T(npe)$}, ymin=0.8, ymax=8.5,
+    ytick={1,2,4,6,8}, legend pos=north west]
+  \addplot[very thick, gray!70!black, mark=square*] coordinates
+    {(1,1) (2,1.621) (4,2.654) (8,3.979)};
+  \addlegendentry{then: the two calls}
+  \addplot[thick, blue!60, mark=triangle*] coordinates
+    {(1,1) (2,1.576) (4,2.504) (8,3.761)};
+  \addlegendentry{now: the two calls}
+  \addplot[very thick, red!75!black, mark=*] coordinates
+    {(1,1) (2,1.688) (4,2.778) (8,4.162)};
+  \addlegendentry{now: one call}
+  \addplot[dotted, black, domain=1:8, samples=2] {x};
+  \addlegendentry{ideal}
+\end{groupplot}
+\end{tikzpicture}
+\caption{Smoothing and projection, strong scaling, then (2026-12-16,
+section~\ref{pr:sec:rerun-leaves}) and now (2026-12-17). Left: the time,
+log scales; dashed, one process's time divided. Right: the speedup, each
+against its own one-process time; dotted, ideal.}
+\label{pr:fig:smoothproject-scaling}
+\end{figure}
+
+\begin{itemize}
+  \item \emph{A third less time on every $npe$}: 3.08 to 2.11\,s on one
+    process, 0.77 to 0.51\,s on 8 (0.65 to 0.68 of the old time).
+    Against the old one-process time, 8 processes are now 6.1 times
+    faster.
+  \item \emph{Two kinds of gain.} S1 to S3 cut work (the smoothing 1.96
+    to 1.49\,s on one process), which every process shares: alone they
+    lower the speedup (3.76 on 8 for the two calls now, 3.98 then), the
+    overhead staying. The one call cuts the overhead itself: one
+    colouring instead of two rounds by keys, 14 position exchanges
+    instead of 40, one refresh instead of two (the second one's box
+    masks are most of what one process does not pay): the overhead
+    $T - T(1)/npe$ falls from 0.36--0.39\,s to 0.20--0.24\,s, and the
+    speedup rises to 4.16 on 8.
+  \item \emph{The projection alone did not change} (1.12 to 1.14\,s on
+    one process, 0.31 to 0.32 on 8, within the runs' spread and the
+    small change of mesh); its gain is all in the one call.
+  \item \emph{What is left} on 8, about 0.24\,s over the ideal: the
+    remaining refresh's box masks (0.05\,s), the slower work per
+    operation on 8 processes, and the imbalance (the busiest process
+    did about 10\,\% more work in section~\ref{sm:sec:profile}). Weak
+    scaling was not run again.
+\end{itemize}

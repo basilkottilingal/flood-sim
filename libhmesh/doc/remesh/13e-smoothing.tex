@@ -15,8 +15,11 @@ get rounder and the next pass of splits and collapses has less to do
 
 This chapter defines the map (section~\ref{sm:sec:map}), proves what it
 keeps and how far it moves a point (section~\ref{sm:sec:props}), says
-what is known of its limit (section~\ref{sm:sec:limit}), how it runs on a
-partitioned mesh (section~\ref{sm:sec:part}), what is tested and
+what is known of its limit (section~\ref{sm:sec:limit}), the passes as
+pseudo-time steps, their rates and how many are needed
+(section~\ref{sm:sec:pseudo}), how it runs on a
+partitioned mesh (section~\ref{sm:sec:part}), where its time goes
+(section~\ref{sm:sec:profile}), what is tested and
 measured (section~\ref{sm:sec:tests}), and how others smooth
 (section~\ref{sm:sec:lit}). Proposition~\ref{prop:smooth} of
 chapter~\ref{sec:math} (the volume kept) is the starting point; the rest
@@ -49,6 +52,60 @@ $\bar{\mathbf{x}}_v = \frac12 (\mathbf{u} + \mathbf{w})$ and $P_v$ the
 projection on the chord's direction $\mathbf{w} - \mathbf{u}$. The volume
 $V$ (an area in 2D) and its gradient at $v$, $\mathbf{g}_v$, are those of
 lemma~\ref{lem:affine}.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=1.7, every node/.style={font=\small}]
+  \fill[blue!11] (0.850,0.550) -- (2.300,0.600) -- (1.200,1.900) -- cycle;
+  \fill[blue!12] (0.850,0.550) -- (1.200,1.900) -- (-0.700,1.400) -- cycle;
+  \fill[blue!14] (0.850,0.550) -- (-0.700,1.400) -- (-2.100,0.200) -- cycle;
+  \fill[blue!19] (0.850,0.550) -- (-2.100,0.200) -- (-1.300,-1.500) -- cycle;
+  \fill[blue!16] (0.850,0.550) -- (-1.300,-1.500) -- (0.900,-1.300) -- cycle;
+  \fill[blue!13] (0.850,0.550) -- (0.900,-1.300) -- (2.300,0.600) -- cycle;
+  \draw[gray] (0.850,0.550) -- (2.300,0.600);
+  \draw[gray] (0.850,0.550) -- (1.200,1.900);
+  \draw[gray] (0.850,0.550) -- (-0.700,1.400);
+  \draw[gray] (0.850,0.550) -- (-2.100,0.200);
+  \draw[gray] (0.850,0.550) -- (-1.300,-1.500);
+  \draw[gray] (0.850,0.550) -- (0.900,-1.300);
+  \draw[black, thick] (2.300,0.600) -- (1.200,1.900) -- (-0.700,1.400) -- (-2.100,0.200) -- (-1.300,-1.500) -- (0.900,-1.300) -- cycle;
+  \fill[gray!70!black] (1.450,1.017) circle (0.9pt);
+  \draw[green!50!black] (1.750,1.250) circle (1.3pt);
+  \fill[gray!70!black] (0.450,1.283) circle (0.9pt);
+  \draw[green!50!black] (0.250,1.650) circle (1.3pt);
+  \fill[gray!70!black] (-0.650,0.717) circle (0.9pt);
+  \draw[green!50!black] (-1.400,0.800) circle (1.3pt);
+  \fill[gray!70!black] (-0.850,-0.250) circle (0.9pt);
+  \draw[green!50!black] (-1.700,-0.650) circle (1.3pt);
+  \fill[gray!70!black] (0.150,-0.750) circle (0.9pt);
+  \draw[green!50!black] (-0.200,-1.400) circle (1.3pt);
+  \fill[gray!70!black] (1.350,-0.050) circle (0.9pt);
+  \draw[green!50!black] (1.600,-0.350) circle (1.3pt);
+  \fill (2.300,0.600) circle (1.4pt);
+  \fill (1.200,1.900) circle (1.4pt);
+  \fill (-0.700,1.400) circle (1.4pt);
+  \fill (-2.100,0.200) circle (1.4pt);
+  \fill (-1.300,-1.500) circle (1.4pt);
+  \fill (0.900,-1.300) circle (1.4pt);
+  \draw[dashed, orange!80!black, thick] (0.850,0.550) -- (-0.298,-0.066);
+  \draw[-{Stealth}, red!80!black, very thick] (0.850,0.550) -- (0.467,0.345);
+  \fill (0.850,0.550) circle (1.8pt) node[right=2pt] {$\mathbf{x}_v$};
+  \fill[red!80!black] (0.467,0.345) circle (1.6pt) node[above=2pt] {$\mathbf{y}_v$};
+  \fill[orange!80!black] (0.084,0.139) circle (1.6pt) node[below right=-1pt] {$\bar{\mathbf{x}}_v$};
+  \fill[green!50!black] (-0.298,-0.066) circle (1.6pt) node[left=1pt] {$\mathbf{m}_v$};
+  \node[above right] at (2.300,0.600) {$\mathbf{a}_t$};
+  \node[above] at (1.200,1.900) {$\mathbf{b}_t$};
+  \node[gray!70!black, font=\scriptsize, below] at (1.450,1.017) {$\mathbf{c}_t$};
+\end{tikzpicture}
+\caption{A flat star (computed, not sketched). The triangles shaded by
+their areas; their centroids $\mathbf{c}_t$ (grey dots); the midpoints of
+the link's edges (green circles). The area-weighted centroid
+$\bar{\mathbf{x}}_v$ lies two thirds of the way from $\mathbf{x}_v$ to
+$\mathbf{m}_v$, the area-weighted mean of those midpoints (dashed;
+proposition~\ref{sm:prop:length}); the move (red) goes $\lambda = \frac12$
+of the way to $\bar{\mathbf{x}}_v$, here in the plane, so $P_v = I$.}
+\label{sm:fig:star}
+\end{figure}
 
 \textbf{One pass} (\fn{hm\_smooth}, \fn{smooth\_target},
 \fn{smooth\_adjust}):
@@ -135,7 +192,35 @@ Without the adjustment, the target's plane (proposition
 $\mathbf{g}_v$ from the neighbours moved before $v$; the change would be
 of second order in the moves, but not zero. This is
 proposition~\ref{prop:smooth}~(b); the adjustment is why it holds for
-Jacobi targets made in any order. In floating point the change is a
+Jacobi targets made in any order. Figure~\ref{sm:fig:adjust} draws it on a
+curve.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=1.7, every node/.style={font=\small}]
+  \draw[thick] (-1.600,-0.200) -- (-0.750,0.450) -- (1.700,-0.100);
+  \draw[thick, blue!70!black] (-0.750,0.450) -- (1.500,0.750);
+  \draw[dotted] (-1.600,-0.200) -- (1.700,-0.100);
+  \draw[dotted, blue!70!black] (-1.600,-0.200) -- (1.500,0.750);
+  \draw[-{Stealth}, gray] (1.700,-0.100) -- (1.500,0.750);
+  \draw[-{Stealth}, red!80!black, thick, dashed] (-0.750,0.450) -- (0.031,0.474) node[below right=-2pt] {$\mathbf{y}_v$};
+  \draw[-{Stealth}, red!80!black, very thick] (-0.750,0.450) -- (-0.029,0.671) node[above=1pt] {$\mathbf{y}_v^{\prime}$};
+  \draw[gray, thin] (0.031,0.474) -- (-0.029,0.671);
+  \draw[-{Stealth}, green!50!black, thick] (-0.750,0.450) -- ++(-0.176,0.574) node[above left=-2pt] {$\mathbf{g}_v$ now};
+  \fill (-1.600,-0.200) circle (1.4pt) node[below left] {$\mathbf{u}$};
+  \fill (-0.750,0.450) circle (1.6pt) node[below=2pt] {$\mathbf{x}_v$};
+  \fill[gray] (1.700,-0.100) circle (1.4pt) node[below right] {$\mathbf{w}$ (before)};
+  \fill[blue!70!black] (1.500,0.750) circle (1.4pt) node[right] {$\mathbf{w}^{\prime}$ (moved first)};
+\end{tikzpicture}
+\caption{The adjustment on a curve ($\lambda = 1$ to be seen). The target
+$\mathbf{y}_v$ (dashed) was taken along the chord $\mathbf{u}\mathbf{w}$,
+from the old positions. Then $\mathbf{w}$ moved first, to
+$\mathbf{w}'$: the area's gradient now is $\frac12 J (\mathbf{w}' -
+\mathbf{u})$ (green), normal to the new chord (dotted blue), and the step
+is projected along it onto $\mathbf{y}_v'$, which keeps the area
+exactly.}
+\label{sm:fig:adjust}
+\end{figure} In floating point the change is a
 rounding error: the tests find $|\Delta V| < 10^{-12}$ relative
 (section~\ref{sm:sec:tests}).
 
@@ -186,6 +271,42 @@ moves rely (section~\ref{sm:sec:part}).
   chord's direction stays within $\frac12 \kappa s^2$ of the circle at
   distance $s$ (proposition~\ref{prop:smooth}~(c)).
 \end{proof}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=1.3, every node/.style={font=\small}]
+  \begin{scope}[shift={(0.00,0)}]
+  \draw[gray!60] (0,0) ++(34.5:2.00) arc (34.5:145.5:2.00);
+  \draw[thick] (-1.564,1.247) -- (0.000,2.000) -- (1.564,1.247);
+  \draw[dotted] (-1.564,1.247) -- (1.564,1.247);
+  \fill (-1.564,1.247) circle (1.3pt);
+  \fill (1.564,1.247) circle (1.3pt);
+  \fill[orange!80!black] (0.000,1.247) circle (1.3pt);
+  \fill (0.000,2.000) circle (1.6pt);
+  \draw[-{Stealth}, red!80!black, very thick] (0.000,2.000) -- (0.000,1.623);
+  \node at (0,0.90) {(a) plain: inward};
+  \end{scope}
+  \begin{scope}[shift={(4.60,0)}]
+  \draw[gray!60] (0,0) ++(34.5:2.00) arc (34.5:145.5:2.00);
+  \draw[thick] (-1.564,1.247) -- (0.948,1.761) -- (1.564,1.247);
+  \draw[dotted] (-1.564,1.247) -- (1.564,1.247);
+  \fill (-1.564,1.247) circle (1.3pt);
+  \fill (1.564,1.247) circle (1.3pt);
+  \fill[orange!80!black] (0.000,1.247) circle (1.3pt);
+  \fill (0.948,1.761) circle (1.6pt);
+  \draw[-{Stealth}, red!80!black, very thick] (0.948,1.761) -- (0.474,1.761);
+  \node at (0,0.90) {(b) tangential: along the chord};
+  \end{scope}
+\end{tikzpicture}
+\caption{Seven points on a circle, $\lambda = \frac12$ (computed). (a)
+Evenly spaced, the plain step moves the point to halfway to its
+neighbours' midpoint (orange), inward by $\lambda R (1 - \cos
+\frac{2\pi}{7}) = 0.19\,R$; the tangential step does not move it. (b)
+Unevenly spaced, the tangential step goes along the chord, evening the
+spacing, and leaves the circle by $0.09\,R$ here; the volume is kept by
+the adjustment, and the projection puts it back.}
+\label{sm:fig:circle}
+\end{figure}
 
 On a surface the plain step's normal part is the mean curvature
 normal times the star's size squared, the same shrinking (Taubin
@@ -283,6 +404,184 @@ That repeated passes with the areas as weights converge is not proved
 here.
 
 % ======================================================================
+\section{Passes as pseudo-time steps}
+\label{sm:sec:pseudo}
+
+\textbf{The flow.} Write the plain step on a flat star (or the tangential
+step, which is the same in the tangent plane) as
+\[
+  \mathbf{x}_v^{k+1} = \mathbf{x}_v^k + \lambda\, \mathbf{f}_v (X^k),
+  \qquad \mathbf{f}_v (X) = \bar{\mathbf{x}}_v - \mathbf{x}_v = \tfrac23
+  (\mathbf{m}_v - \mathbf{x}_v) \quad (\tfrac{\mathbf{u} + \mathbf{w}}{2}
+  - \mathbf{x}_v \text{ on a curve}):
+\]
+one explicit Euler step, of size $\lambda$, of the flow $\mathrm{d}X /
+\mathrm{d}\tau = \mathbf{f} (X)$ in a pseudo-time $\tau$; $k$ passes
+reach $\tau = k \lambda$. With the weights frozen (lemma
+\ref{sm:lem:weights}), $\mathbf{f} (X) = \frac23 (W - I) X + \frac23 B$
+on the inside points, $W - I$ a graph Laplacian with the weights
+$w_{vj}$. On a mesh of edges about $\ell$, for a displacement that varies
+smoothly over many edges, $(W - I) X \approx c\, \ell^2 \Delta_\Sigma X$,
+$\Delta_\Sigma$ the Laplacian along the surface and $c$ a constant of the
+lattice: $\frac14$ for equilateral triangles (each point's six
+neighbours at $\ell$, $\sum_{\pm e} (1 - \cos \boldsymbol\theta \cdot
+\mathbf{e}) / 6 \approx \frac14 \ell^2 |\boldsymbol\theta|^2$), and
+$0.315$ measured on the right-angled grid below. So the passes march a
+diffusion of the displacement,
+\[
+  \partial_\tau X = \kappa\, \Delta_\Sigma X, \qquad \kappa = \tfrac23\, c\,
+  \ell^2 \quad (c\, \ell^2 \text{ on a curve, } c = \tfrac12),
+\]
+in steps of $\lambda$: unevenness of wavelength $\omega$ edges decays
+like $e^{- \kappa (2\pi / \omega \ell)^2 \tau}$.
+
+\begin{proposition}[steps, rates, passes]
+  \label{sm:prop:pseudo}
+  With the weights frozen, let $\mu \in [\mu_{\min}, \mu_{\max}]$ be the
+  eigenvalues of $W$ ($-1 < \mu_{\min}$, $\mu_{\max} < 1$, proposition
+  \ref{sm:prop:frozen}) and $\gamma = \frac23$ on a surface, $1$ on a
+  curve. A pass multiplies the mode of $\mu$ by $r (\mu) = 1 - \gamma
+  \lambda (1 - \mu)$.
+  \begin{enumerate}
+    \item[(a)] \emph{Stable} (every mode decays) for $0 < \lambda < 2 /
+      (\gamma (1 - \mu_{\min}))$, so for every $\lambda \le 1$ on a
+      surface; \emph{without oscillation} ($r \ge 0$) for $\lambda \le 1
+      / (\gamma (1 - \mu_{\min}))$, so for $\lambda \le \frac34$ on a
+      surface and $\lambda \le \frac12$ on a curve.
+    \item[(b)] \emph{The slowest mode} decays by $\rho = 1 - \gamma
+      \lambda (1 - \mu_{\max})$ a pass, and $1 - \mu_{\max} \approx c\,
+      \ell^2 \lambda_1$, $\lambda_1$ the first Dirichlet eigenvalue of
+      $-\Delta_\Sigma$ on the region the points move in. To cut every
+      error by $\varepsilon$ takes
+      \[
+        k \approx \frac{\ln (1 / \varepsilon)}{\gamma\, \lambda\, c\,
+        \ell^2 \lambda_1}
+      \]
+      passes: for a square of $n$ edges a side ($\lambda_1 = 2 \pi^2 /
+      (n \ell)^2$), $k \approx \frac{3 n^2 \ln (1/\varepsilon)}{4 \pi^2
+      c\, \lambda}$; for a straight curve of $n$ edges, exactly $\rho = 1
+      - \lambda (1 - \cos \frac{\pi}{n})$, $k \approx \frac{2 n^2 \ln (1
+      / \varepsilon)}{\pi^2 \lambda}$. The passes grow as the square of
+      the region's size in edges.
+    \item[(c)] \emph{Local unevenness decays in a fixed number of passes}:
+      a mode of wavelength $\omega$ edges needs $k \approx \frac{\omega^2
+      \ln (1/\varepsilon)}{4 \pi^2 \gamma c \lambda}$, independent of the
+      region; the shortest, $\omega = 2$ (a checkerboard), decays by
+      $|r (\mu_{\min})|$ a pass, $1 - \frac89 \lambda$ on the grid below.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  The step's matrix on the inside points is $(1 - \gamma \lambda) I +
+  \gamma \lambda W$ (proposition~\ref{sm:prop:length}), with $W$'s
+  eigenvectors and eigenvalues $r (\mu)$; $r$ is increasing in $\mu$, so
+  $|r| < 1$ on $[\mu_{\min}, \mu_{\max}]$ iff $r (\mu_{\min}) > -1$, which
+  is (a) (and $\mu_{\min} > -1$ with $\gamma = \frac23$ gives $\lambda
+  \le 1 < 3/2$; $r (\mu_{\min}) \ge 0$ with $\mu_{\min} \ge -1$ gives
+  $\lambda \le 3/4$, resp.\ $\frac12$). (b) The error after $k$ passes is
+  at most $\rho^k$ times the first, in the norm in which $W$ is
+  symmetric; $\rho^k \le \varepsilon$ for $k \ge \ln (1/\varepsilon) /
+  (- \ln \rho) \approx \ln (1/\varepsilon) / (1 - \rho)$. $1 - \mu
+  \approx c \ell^2 |\boldsymbol\theta|^2$ for slowly varying modes, the
+  lowest Dirichlet mode has $|\boldsymbol\theta|^2 = \lambda_1$; on a
+  path $W$ is the averaging of the two neighbours, eigenvalues $\cos
+  (j \pi / n)$. (c) The same with $|\boldsymbol\theta| = 2\pi / (\omega
+  \ell)$. The checkerboard on the grid: four neighbours of the other sign,
+  two (the diagonal) of the same, so $\mathbf{m}_v - \mathbf{x}_v = -\frac43
+  \mathbf{e}$ and $r = 1 - \frac89 \lambda$.
+\end{proof}
+
+\begin{proposition}[local convergence of the area-weighted passes]
+  \label{sm:prop:local}
+  Let $X^*$ be a fixed point of the pass (every inside point at its star's
+  area-weighted centroid, no triangle of zero area), and $J$ the Jacobian
+  of the pass at $X^*$, the weights' derivatives included. If $\rho (J)
+  < 1$, the passes converge to $X^*$ from every start close enough, and
+  $|X^k - X^*| \le C (\rho (J) + \epsilon)^k |X^0 - X^*|$ for any
+  $\epsilon > 0$ (Ostrowski's theorem). $J = J_0 + J_1$, $J_0$ the
+  frozen-weights step of proposition~\ref{sm:prop:pseudo}; $J_1$, from
+  the areas' change, is of the same order as $J_0$ in general (an area
+  changes by $O (|\delta \mathbf{x}| \ell)$ and multiplies a lever of
+  $O(\ell)$), so the frozen rate is an estimate of $\rho (J)$, not a
+  bound.
+\end{proposition}
+\begin{proof}
+  Where every area is positive, the pass is a rational, so smooth,
+  function of the positions (the areas are the signed ones, of one sign
+  near $X^*$). Ostrowski's theorem on fixed-point iterations: a $C^1$
+  map with $\rho (F'(X^*)) < 1$ converges locally, linearly, at any
+  rate above $\rho (F'(X^*))$.
+\end{proof}
+
+\textbf{The model, measured.} A square of $n \times n$ cells, each cut
+into two right triangles by its diagonal, the boundary points fixed: the
+regular grid is a fixed point (every inside point has six neighbours of
+weight $\frac16$, which cancel). Three starts: every inside point moved
+by up to $10^{-3}$ at random (the local rate); moved by up to $0.3$ of a
+cell by sines of short wavelength (as the test ``smooth grid''); and a
+checkerboard. Passes of the full map (areas as weights), the error the
+largest displacement from the grid; $\rho (J_0)$ by power iteration on
+the frozen map; \fn{doc/smooth-model.c}, written for this, not the library:
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r r r r@{}}
+  \toprule
+  & & \multicolumn{2}{c}{rate a pass} & \multicolumn{2}{c}{random
+    $10^{-3}$, passes to} & \multicolumn{2}{c}{0.3 of a cell, passes to}
+    \\
+  $\lambda$ & $n$ & frozen $\rho (J_0)$ & measured & $10^{-2}$ & $10^{-6}$
+    & $10^{-2}$ & $10^{-6}$ \\
+  \midrule
+  0.5 & 8 & 0.96838 & 0.95765 & 63 & 275 & 32 & 211 \\
+  0.5 & 16 & 0.99195 & 0.98920 & 232 & 1\,060 & 47 & 691 \\
+  0.5 & 32 & 0.99798 & 0.99732 & 743 & 4\,094 & 47 & 1\,763 \\
+  0.5 & 64 & 0.99949 & 0.99929 & 1\,116 & 13\,483 & 51 & 3\,507 \\
+  \midrule
+  0.25 & 32 & 0.99899 & 0.99866 & 1\,486 & 8\,193 & 82 & 3\,281 \\
+  0.75 & 32 & 0.99697 & 0.99597 & 495 & 2\,728 & 39 & 1\,270 \\
+  1.0 & 32 & 0.99595 & 0.99463 & 371 & 2\,045 & 39 & 1\,040 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent What it shows:
+\begin{itemize}
+  \item $(1 - \rho (J_0))\, n^2$ is 2.02, 2.06, 2.07, 2.07 at $\lambda =
+    \frac12$ for $n$ = 8 to 64, and $4.15\, \lambda$ for large $n$ at
+    every $\lambda$ up to 1: proposition~\ref{sm:prop:pseudo}~(b) with $c
+    = 0.315$.
+  \item The full map converges faster than the frozen one: $1 - \rho$
+    measured is 1.33 to 1.40 times $1 - \rho (J_0)$ at every $n$ and
+    $\lambda$. Here the areas' change helps
+    (proposition~\ref{sm:prop:local}).
+  \item The passes to $10^{-6}$ grow as $n^2$ (3.3 to 3.9 times for
+    each doubling of $n$): the slowest mode. The formula of (b) gives
+    27\,000 for $n = 64$, $\lambda = \frac12$; the full map, faster, and
+    a random start with little of the slowest mode, take 13\,483.
+  \item The passes to $10^{-2}$ from 0.3 of a cell do not grow with $n$
+    (47 to 51 at $\lambda = \frac12$ from $n = 16$ on): that
+    displacement is of short wavelength, and local unevenness decays in
+    a fixed number of passes (proposition~\ref{sm:prop:pseudo}~(c)).
+  \item The checkerboard falls by 0.73, 0.52, 0.38 a pass at $\lambda =
+    0.25, 0.5, 0.75$ (predicted $1 - \frac89 \lambda$: 0.78, 0.56,
+    0.33); at $\lambda = 1$ by 0.68, where modes change sign.
+\end{itemize}
+
+\textbf{What it means for the loop.} \fn{hm\_remesh} makes one pass an
+iteration with $\lambda = \frac12$, after operations that disturb the
+points locally (a split puts a point at a midpoint, a collapse joins two):
+unevenness over a few edges. By proposition~\ref{sm:prop:pseudo}~(c) and
+the model, unevenness of wavelength 2 halves each pass, of wavelength 4
+edges falls by about $1 - \frac23 \cdot \frac12 \cdot 0.315\, (2\pi /
+4)^2 \approx 0.75$ a pass, so a handful of iterations removes most of it; what varies over
+the whole surface is not removed, and need not be: smoothing is to round
+the triangles, not to reach the fixed point. $\lambda = \frac12$ sits
+inside the range without oscillation (a), close to its fastest damping of
+the shortest modes. A loop that wanted the fixed point would need $O
+(n^2)$ passes, $n$ the surface's size in edges, or a multilevel method
+(as multigrid does for the same diffusion).
+
+% ======================================================================
 \section{On a partitioned mesh}
 \label{sm:sec:part}
 
@@ -311,6 +610,559 @@ the peers whose leaves touch the old leaf.
 A mesh not partitioned is smoothed in the order of its ids; its targets
 are the same, its moves differ from the partitioned order's only through
 the adjustments, and both keep the volume exactly.
+
+\begin{proposition}[the adjustment where nothing near moved]
+  \label{sm:prop:skip}
+  If no neighbour of $v$ moved since $v$'s target was taken, then in
+  exact arithmetic \fn{smooth\_adjust} leaves $\mathbf{y}_v$ as it is and
+  refuses nothing. So it is called only for a winner with a neighbour
+  moved before it in the call (a flag set by each move made and by each
+  position received), and a pass gives the same positions, in exact
+  arithmetic, as with every move adjusted.
+\end{proposition}
+\begin{proof}
+  The star of $v$ is its triangles, whose points are $v$ and $N(v)$;
+  the call changes no topology and $v$ moves once, so the star is the
+  target's, point for point. On a surface the step is $\lambda P_v
+  (\bar{\mathbf{x}}_v - \mathbf{x}_v)$ with $P_v = I - \mathbf{n}
+  \mathbf{n}^T$ and $\mathbf{n} \parallel \sum_t \mathbf{n}_t \parallel
+  \mathbf{g}_v$ (proposition~\ref{sm:prop:normal}); on a curve it is
+  along $\mathbf{w} - \mathbf{u}$, and $\mathbf{g}_v = \frac12
+  J(\mathbf{w} - \mathbf{u})$. Either way $\boldsymbol\delta \cdot
+  \mathbf{g}_v = 0$, so $\boldsymbol\delta' = \boldsymbol\delta$; the
+  turn test is the target's, on the same triangles with the same
+  $\mathbf{y}_v$, and it passed. The flag is read when the winners are
+  taken; no neighbour of a winner wins in its round, so the flag is
+  still right at the move.
+\end{proof}
+
+In floating point the skipped projection removes a component of
+rounding size, $\mathbf{n}$ and $\mathbf{g}_v$ being summed in different
+orders: $|\Delta V|$ stays at rounding (the tests' bound, $10^{-12}$
+relative, holds). The flag depends only on which neighbours moved in
+earlier rounds, which the keys fix, so proposition~\ref{sm:prop:part}
+holds as before; the bits differ from the code that adjusted every move.
+
+% ======================================================================
+\section{The call, profiled}
+\label{sm:sec:profile}
+
+Profiled as the flips and the collapses were (section
+\ref{pr:sec:flipprof}, chapter~\ref{ch:collapse}), 2026-12-17, on mains
+power: timers in a copy of \fn{part\_smooth}, \fn{part\_moves} and the
+refresh (\fn{-DHM\_COLLAPSE\_PROFILE}, switched on for the smoothing
+call alone), the strong problem (1\,295\,022 triangles, 613\,473 points
+moved on every $npe$), three runs an $npe$ (spread under 1\,\%), the
+median run, the mean process. The call takes 2.04, 1.21, 0.74, 0.48\,s
+on 1, 2, 4, 8 processes against 1.96, 1.16, 0.70, 0.46 unprofiled
+(section~\ref{pr:sec:rerun-leaves}): the timers, five a move, cost about
+4\,\%. Speedup on 8: 4.26.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  phase (s, the mean process) & 1 & 2 & 4 & 8 \\
+  \midrule
+  the targets (Jacobi; with the owners at the start) & 0.569 & 0.292 &
+    0.159 & 0.088 \\
+  the candidates to the neighbours' owners (packing, unpacking) & 0.063 &
+    0.035 & 0.021 & 0.016 \\
+  the winners (keys, below every candidate neighbour) & 0.153 & 0.079 &
+    0.046 & 0.035 \\
+  the moves & 1.035 & 0.524 & 0.281 & 0.153 \\
+  \quad of which the adjustment (the volume's gradient, the turns) &
+    0.687 & 0.348 & 0.186 & 0.102 \\
+  \quad of which \fn{hm\_vertex\_move} & 0.261 & 0.130 & 0.068 & 0.036
+    \\
+  \quad of which the leaf, its peers, the positions packed & 0.043 &
+    0.024 & 0.014 & 0.008 \\
+  unpacking the positions, bookkeeping, the owners at the end & 0.031 &
+    0.024 & 0.019 & 0.017 \\
+  the refresh & 0.186 & 0.250 & 0.161 & 0.113 \\
+  \quad of which the box masks & 0.001 & 0.146 & 0.084 & 0.049 \\
+  \quad of which keeping, dropping and the owned order & 0.132 & 0.070 &
+    0.046 & 0.038 \\
+  waits: the 730 and 740 exchanges, the sums & 0 & 0.006 & 0.048 &
+    0.057 \\
+  \midrule
+  the call & 2.037 & 1.210 & 0.736 & 0.478 \\
+  \quad the busiest process's work (no waits) & 2.037 & 1.207 & 0.733 &
+    0.473 \\
+  \quad MB sent (of which the positions) & 0 & 10.2 (8.4) & 25.2 (21.2)
+    & 44.8 (38.3) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Counts, the same on every $npe$: 19 rounds, the last one empty
+(the round's sum counts the candidates before the winners are taken
+out); 2\,789\,530 candidates over the rounds for 613\,482 winners
+(22\,\% a round win); 9 moves refused by the adjustment's turn test,
+none by \fn{hm\_vertex\_move}. On 8, each moved point's position goes to
+1.95 peers on average (1\,197\,494 sends of 32 bytes): the peers whose
+leaves touch its old leaf.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=2.34, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xlabel={processes $npe$}, ylabel={time (s), the mean process},
+    stack plots=y, area style, enlarge x limits=false,
+    grid=major, grid style={gray!20}, axis on top,
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west}, reverse legend]
+  \addplot[fill=teal!45, draw=teal!70!black] coordinates
+    {(1,0.5691) (2,0.2923) (4,0.1594) (8,0.0879)} \closedcycle;
+  \addlegendentry{the targets}
+  \addplot[fill=cyan!30, draw=cyan!60!black] coordinates
+    {(1,0.2161) (2,0.1139) (4,0.0676) (8,0.0509)} \closedcycle;
+  \addlegendentry{candidates and winners}
+  \addplot[fill=blue!35, draw=blue!70!black] coordinates
+    {(1,1.0349) (2,0.5244) (4,0.2809) (8,0.1527)} \closedcycle;
+  \addlegendentry{the moves}
+  \addplot[fill=gray!45, draw=gray!70!black] coordinates
+    {(1,0.0070) (2,0.0104) (4,0.0113) (8,0.0116)} \closedcycle;
+  \addlegendentry{unpacking, bookkeeping}
+  \addplot[fill=orange!45, draw=orange!70!black] coordinates
+    {(1,0.2099) (2,0.2632) (4,0.1686) (8,0.1176)} \closedcycle;
+  \addlegendentry{owners and the refresh}
+  \addplot[fill=yellow!60, draw=yellow!50!black] coordinates
+    {(1,0.0001) (2,0.0058) (4,0.0475) (8,0.0567)} \closedcycle;
+  \addlegendentry{waits: 730, 740, the sums}
+  \addlegendimage{black, thick, dashed, area legend=false, line legend}
+  \addlegendentry{$T(1)/npe$}
+  \addlegendimage{black, thick, dotted, area legend=false, line legend}
+  \addlegendentry{$T(2)/(npe/2)$}
+\end{axis}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=2.34, hide axis]
+  \addplot[black, thick, dashed, no markers, domain=1:8, samples=20]
+    {2.0371 / x};
+  \addplot[black, thick, dotted, no markers, domain=2:8, samples=20]
+    {1.2100 * 2 / x};
+\end{axis}
+\end{tikzpicture}
+\caption{The smoothing call by phase, stacked (the mean process; the top
+line is the sum, 2.04, 1.21, 0.74, 0.48\,s). The waits (yellow) are
+thin; the refresh (orange) grows from 1 to 2 processes by its box masks,
+then divides. Dashed: $T(1)/npe$; dotted: $T(2)/(npe/2)$.}
+\label{sm:fig:stack}
+\end{figure}
+
+\textbf{What it shows.} On 8 processes the call is $T(8) - T(1)/8 =
+0.478 - 0.255 = 0.22$\,s above one process's time shared perfectly:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r@{}}
+  \toprule
+  part of the overhead on 8 & s & share \\
+  \midrule
+  the refresh above its $1/8$ (the box masks, none on one process) &
+    0.090 & 40\,\% \\
+  the work slower per operation (the targets $+21\,\%$, the moves
+    $+18\,\%$) & 0.075 & 34\,\% \\
+  waits: the imbalance (the busiest process's work 0.473, the mean
+    0.421) & 0.057 & 26\,\% \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \emph{The call is work, not messages.} The busiest process waits
+    0.004\,s on 8; the rounds' other synchronisation (the 730 exchange
+    and the sums) costs about 0.02\,s. Overlapping the messages with the
+    inside points' work (the user's proposal, section
+    \ref{pj:sec:opt}, item~14) can gain at most a few milliseconds on
+    one machine, as for the collapses.
+  \item \emph{The adjustment is a third of the call} (0.69 of 2.04\,s on
+    one process, 1.1\,$\mu$s a move): \fn{smooth\_adjust} gathers the
+    star twice (the volume's gradient, then the turns) and sorts it into
+    the canonical order once more. The targets, 0.54\,s, gather and sort
+    it too, so each star is gathered and sorted three times.
+  \item \emph{The refresh costs one process 0.19\,s}, 0.13 of it in
+    keeping, dropping and the owned order, though nothing is sent: the
+    moves change the points' keys, and the owned order is made again.
+  \item \emph{The positions are 86\,\% of the bytes} on 8, each sent to
+    about two peers: the old leaf's peers, a superset of the holders.
+\end{itemize}
+
+\textbf{Optimisations possible} (the time at stake on one process and on
+8, from the profile above; S1 to S3 built since, section
+\ref{sm:sec:s12}):
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l X p{0.2\linewidth} l@{}}
+  \toprule
+  & what & at stake & positions \\
+  \midrule
+  S1 & (built) the adjustment skipped where no neighbour moved since the targets:
+    the target is then in the plane $\perp \mathbf{g}_v$ already
+    (proposition~\ref{sm:prop:normal}) and the turn test made on the
+    same star; a flag set on the neighbours of each move (and of each
+    received position) & part of 0.69\,s; 0.10 on 8 & to rounding \\
+  S2 & (built) the star gathered and sorted once a move: the gradient and the
+    turns from one list & part of 0.69\,s & same \\
+  S3 & (built) the targets' stars kept for the moves (the topology does not
+    change in the call) & part of 0.54 + 0.69\,s & same \\
+  S4 & a refresh after moves that skips the owned order where no key
+    left its run, or the smoothing's refresh dropped for the
+    projection's (section~\ref{sm:sec:part}; needs the held set one move
+    stale to be proved enough) & 0.13--0.19\,s on 1; 0.11 on 8 & same \\
+  S5 & the colours (the rounds' winners) computed once from the keys,
+    after one exchange of who wants to move: no 730 exchange, no sum a
+    round, no empty last round & 0.02\,s on 8 here; 2 of 3
+    synchronisations a round on a network & same \\
+  S6 & the positions sent to the holders only: a box of the point grown
+    by the longest edge, $\eta/2$ and the move, tested by its corners
+    (under $3h$ wide) & part of 38\,MB on 8 & same \\
+  S7 & overlap (item~14 of section~\ref{pj:sec:opt}) with S5 and S6:
+    the boundary points moved and sent first & $\le$0.004\,s here &
+    same \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\noindent S1 to S3 shorten every process alike (the work is 92\,\% of
+the call on 8); S4 is the one-process overhead; S5 to S7 are for a
+network.
+
+\subsection{S1, S2 and S3, built (2026-12-17)}
+\label{sm:sec:s12}
+
+\fn{smooth\_adjust} now gathers the star once (\fn{triangles\_at},
+\fn{canonical}) and takes the gradient (\fn{star\_gradient}) and the
+turns from that list; \fn{part\_moves} and the serial pass call it only
+for a point with a neighbour moved earlier in the call
+(proposition~\ref{sm:prop:skip}); and (S3) each pass keeps, for each
+point that may move, the triangles its target gathered and sorted
+(\fn{Stars}: a first index and a count a point, one array of triangle
+ids), which \fn{smooth\_adjust} reads instead of gathering them again.
+The call changes no topology and frees no id before its refresh, so the
+list is still the point's star at its move; its order is canonical at
+the targets' time, the same on every number of processes, so
+proposition~\ref{sm:prop:part} holds (the bits differ from S2's: the
+gradient is summed in that order). It costs about 4 bytes a triangle at
+a point, 15\,MB for the 613\,k points here on one process. Profiled as
+above, mains power, three runs each, the median:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  the mean process (s) & 1 & 2 & 4 & 8 \\
+  \midrule
+  the call, before & 2.037 & 1.210 & 0.736 & 0.478 \\
+  the call, with S1 and S2 & 1.887 & 1.123 & 0.688 & 0.448 \\
+  the call, with S1 to S3 & 1.554 & 0.972 & 0.595 & 0.393 \\
+  \quad the adjustments, before & 0.687 & 0.348 & 0.186 & 0.102 \\
+  \quad the adjustments, S1 and S2 & 0.523 & 0.267 & 0.143 & 0.077 \\
+  \quad the adjustments, S1 to S3 & 0.189 & 0.098 & 0.053 & 0.029 \\
+  \quad the targets (unchanged) & 0.553 & 0.285 & 0.152 & 0.083 \\
+  \quad \fn{hm\_vertex\_move} (unchanged) & 0.268 & 0.132 & 0.070 & 0.037
+    \\
+  \quad the refresh (unchanged) & 0.186 & 0.253 & 0.161 & 0.113 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent S1 and S2 made the call 7\,\% shorter on one process, 6\,\% on
+8; S3 then 18\,\% and 12\,\%: 24\,\% and 18\,\% in all (speedup on 8:
+3.95, from 4.26, one process having gained more). Of 613\,438 moves,
+524\,914 (86\,\%) are still adjusted:
+with 19 rounds of about a fifth of the candidates each, nearly every
+point has a neighbour that won a round before its own; only the first
+round's winners and a few others are spared. S2 makes an adjustment
+1.00\,$\mu$s instead of 1.12, S3 0.36: gathering and sorting the star
+was two thirds of it. The input mesh differs from the profile
+above by 90 of 1.23\,M triangles (the bench evens its mesh with the
+serial pass, which skips too); the counts above are this run's.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=2.34, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xlabel={processes $npe$}, ylabel={time (s), the mean process},
+    stack plots=y, area style, enlarge x limits=false,
+    grid=major, grid style={gray!20}, axis on top,
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west}, reverse legend]
+  \addplot[fill=teal!45, draw=teal!70!black] coordinates
+    {(1,0.5790) (2,0.2992) (4,0.1608) (8,0.0885)} \closedcycle;
+  \addlegendentry{the targets}
+  \addplot[fill=cyan!30, draw=cyan!60!black] coordinates
+    {(1,0.2159) (2,0.1158) (4,0.0679) (8,0.0507)} \closedcycle;
+  \addlegendentry{candidates and winners}
+  \addplot[fill=blue!35, draw=blue!70!black] coordinates
+    {(1,0.5418) (2,0.2749) (4,0.1477) (8,0.0805)} \closedcycle;
+  \addlegendentry{the moves}
+  \addplot[fill=gray!45, draw=gray!70!black] coordinates
+    {(1,0.0070) (2,0.0105) (4,0.0115) (8,0.0113)} \closedcycle;
+  \addlegendentry{unpacking, bookkeeping}
+  \addplot[fill=orange!45, draw=orange!70!black] coordinates
+    {(1,0.2101) (2,0.2657) (4,0.1688) (8,0.1179)} \closedcycle;
+  \addlegendentry{owners and the refresh}
+  \addplot[fill=yellow!60, draw=yellow!50!black] coordinates
+    {(1,0.0001) (2,0.0058) (4,0.0380) (8,0.0436)} \closedcycle;
+  \addlegendentry{waits: 730, 740, the sums}
+  \addlegendimage{black, thick, dashed, area legend=false, line legend}
+  \addlegendentry{$T(1)/npe$}
+  \addlegendimage{black, thick, dotted, area legend=false, line legend}
+  \addlegendentry{$T(2)/(npe/2)$}
+\end{axis}
+\begin{axis}[width=0.62\linewidth, height=0.46\linewidth,
+    xmode=log, log basis x=2, xmin=1, xmax=8, ymin=0, ymax=2.34, hide axis]
+  \addplot[black, thick, dashed, no markers, domain=1:8, samples=20]
+    {1.5538 / x};
+  \addplot[black, thick, dotted, no markers, domain=2:8, samples=20]
+    {0.9719 * 2 / x};
+\end{axis}
+\end{tikzpicture}
+\caption{The smoothing call by phase with S1 to S3 (same scale as
+figure~\ref{sm:fig:stack}): 1.55, 0.97, 0.60, 0.39\,s. The moves (blue)
+now take about what the targets take.}
+\label{sm:fig:stack-s3}
+\end{figure}
+
+On one process the call is now the targets 0.55\,s, \fn{hm\_vertex\_move}
+0.27, the adjustments 0.19, the refresh 0.19, the winners 0.15. The
+targets still gather and sort each star (the first time); the refresh
+(S4) and the winners' keys are next in size.
+
+% ======================================================================
+\section{One colouring for smoothing and projection}
+\label{sm:sec:onecol}
+
+A pass of smoothing and a pass of projection move points, make and remove
+no edge, and conflict only through neighbours: two moves commute exactly
+when their points are not joined (lemma~\ref{cb:lem:moveconf}). The
+conflict graph of both is the point graph $G$, so a colouring of $G$ is
+a schedule for both (proposition~\ref{cb:prop:movecol}~(d)): colour
+after colour, every point of a colour at once. Chapter~\ref{cb:sec:lit}
+sets out independent sets and colourings (Luby's rule,
+section~\ref{lit:sec:luby}; Jones and Plassmann's greedy order,
+section~\ref{lit:sec:jp}); chapter~\ref{sec:batch} applies them to
+remeshing (why a colouring goes stale under collapses,
+section~\ref{cb:sec:stale}; the moves in a constant number of rounds,
+section~\ref{cb:sec:movecol}). Here the colouring lives one smoothing and
+one projection, inside one step, where $G$ does not change.
+
+\textbf{The call.} \fn{hm\_smooth\_project (M, lambda, R, keep,
+projected)} is \fn{hm\_smooth ()} then \fn{hm\_project ()}; on a
+partitioned mesh it colours once, moves colour by colour twice, and
+refreshes once, at the end. \fn{hm\_smooth ()} and \fn{hm\_project ()}
+alone are unchanged, each with its refresh.
+
+\textbf{The colours, first version: the smoothing's rounds.} Today's
+rounds (section~\ref{pr:sec:moves}) are Jones and Plassmann's order by
+keys (algorithm~\ref{lit:alg:jp}): a point wins its round when its key,
+a hash of its position, is below every remaining candidate neighbour's;
+its round $r(v)$ is one more than the latest round of a neighbour with a
+smaller key (proposition~\ref{cb:prop:rounds}~(a)). Two neighbours never
+share a round, so $r$ is a proper colouring. The first version recorded
+it: the smoothing ran its rounds over every owned point not kept (a point
+whose smoothing target was refused takes part, takes a round, and does
+not move, so that the projection finds it coloured), and the projection
+replayed them, round $c$ moving the points with $r = c$, with no
+candidates sent, no keys and no sum a round. A point that changed owner
+in the smoothing moved, so its position reached its new owner in round
+$r(v)$ (message 740, to the peers whose leaves touch its old leaf): the
+receiver takes $r(v)$ from the round it arrived in.
+
+\begin{proposition}[a smoothing's held sets serve the projection]
+  \label{sm:prop:stale}
+  Let the held sets be those of a refresh, then one pass of smoothing
+  with $\lambda \le \frac34$ on a surface ($\le \frac12$ on a curve)
+  under \fn{-DEULERIAN\_LAGRANGIAN}, with no refresh after it. Then
+  every process holds the whole star of each point it now owns, and
+  each new position reaches every process that reads it in the
+  projection.
+\end{proposition}
+\begin{proof}
+  Let $v$ move from $\mathbf{x}$ to $\mathbf{y}$, and let $r$ own $v$
+  now: $\mathbf{y}$ is in a leaf of $r$. By
+  proposition~\ref{sm:prop:length}~(c), $|\mathbf{y} - \mathbf{x}| <
+  \frac23 \lambda h_{\min} \le \frac12 h(v)$ on a surface ($\lambda
+  h_{\min} \le \frac12 h(v)$ on a curve), $h(v)$ the cell at
+  $\mathbf{x}$, one of the edges' points. Let $t$ be a top simplex at
+  $v$. Its grown box at the refresh, $B(t) = [\min_i \mathbf{x}_{v_i} -
+  \frac12 \eta(t), \max_i \mathbf{x}_{v_i} + \frac12 \eta(t)]$ with
+  $\eta(t) \ge h(v)$ (equation~\eqref{rf:eq:box}), holds $\mathbf{x}$ and
+  every point within $\frac12 \eta(t)$ of it in each coordinate, so it
+  holds $\mathbf{y}$. So $B(t)$ meets a leaf of $r$, and $r$ held $t$
+  and its faces since that refresh; the call removes nothing. That is
+  $v$'s star: its triangles (edges), their edges and points. The
+  projection's reads are the owned point's own position, the reference
+  $R$ (built by the caller), and the positions of its neighbours (the
+  edge test of \fn{hm\_vertex\_move ()}). The new positions go, in both
+  passes, to the peers whose leaves touch the point's leaf before the
+  move, among them the owners of its neighbours (a neighbour is less
+  than a stretched edge away: section~\ref{pr:sec:moves}); that rests on
+  positions, not on the held sets.
+\end{proof}
+
+With a larger $\lambda$ the call falls back on the two calls. With
+\fn{-DHM\_REMESH\_CHECK} the projection checks the claim for every point
+it moves: the edges held at the point, and the triangles held at each of
+them, against the counts of the whole mesh (\fn{hm\_part\_cofaces ()}).
+It has not fired.
+
+\begin{proposition}[the same on any number of processes]
+  \label{sm:prop:onecol-part}
+  \fn{hm\_smooth\_project ()} gives every point the same position, bit for
+  bit, on any number of processes.
+\end{proposition}
+\begin{proof}
+  The colours are fixed by the keys and $G$ alone, the same everywhere.
+  The smoothing moves colour by colour with the adjustment of
+  proposition~\ref{sm:prop:part}; the projection's targets read only the
+  point and $R$, and its moves, colour by colour, read the neighbours as
+  one process does (lemma~\ref{cb:lem:moveconf}).
+\end{proof}
+
+\textbf{Measured} (the strong problem as in section~\ref{sm:sec:profile},
+S1 to S3 built, no timers; two builds of the benchmark from the same
+sources, the separate calls and \fn{hm\_smooth\_project ()} with
+\fn{-DBENCH\_SMOOTH\_PROJECT}, the same mesh; mains power, three runs,
+the median; seconds, the slowest process):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & 1 & 2 & 4 & 8 \\
+  \midrule
+  \fn{hm\_smooth ()} & 1.487 & 0.922 & 0.569 & 0.380 \\
+  \fn{hm\_project ()} & 1.142 & 0.746 & 0.481 & 0.318 \\
+  the two & 2.629 & 1.668 & 1.050 & 0.699 \\
+  \fn{hm\_smooth\_project ()}, the smoothing's rounds & 2.206 & 1.326 &
+    0.797 & 0.534 \\
+  \quad saved & 0.42 (16\,\%) & 0.34 (21\,\%) & 0.25 (24\,\%) & 0.16
+    (24\,\%) \\
+  \midrule
+  on 8: sums (Allreduce), the two / one call & \multicolumn{4}{r}{43 /
+    23} \\
+  on 8: MB sent / messages, the two & \multicolumn{4}{r}{88.9 / 6\,892}
+    \\
+  on 8: MB sent / messages, one call & \multicolumn{4}{r}{82.4 / 5\,236}
+    \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The saving is the projection's colouring (its keys and
+winners, its candidates' packing and exchange: about 0.2\,s on one
+process) and the smoothing's refresh (0.19\,s on one process, 0.11 on
+8; 6.1\,MB on 8). Speedup on 8: 4.13 for the one call, against 3.76 for
+the two. The projection replays all 20 rounds of the smoothing, the last
+one empty: 20 position exchanges for a pass whose conflicts need far
+fewer colours.
+
+\textbf{The colours, now: the least colour.} The rounds by keys give 17
+to 22 colours, growing slowly with the mesh; the least colour no
+neighbour holds, taken in the same order, gives 7 or 8 at every size
+(section~\ref{cb:sec:movecol}, its table). \fn{part\_colour ()} computes
+it before the smoothing (algorithm~\ref{sm:alg:colour}), and both passes
+replay it.
+
+\begin{algorithm}[ht]
+\caption{\fn{part\_colour (P, colour)}: the least colour, in Jones and
+Plassmann's order}
+\label{sm:alg:colour}
+\begin{algorithmic}[1]
+\State every held point uncoloured; $\kappa(v)$ the key of each (a hash
+  of its position)
+\Repeat
+  \For{every owned uncoloured $v$ with $\kappa(v) < \kappa(u)$ for every
+    uncoloured neighbour $u$}
+    \State $c(v) \gets \min \{ c \ge 0 : c \ne c(u)\ \forall u \sim v \}$
+      \Comment{no two such $v$ are neighbours}
+    \State send $(\mathrm{gid}(v), c(v))$ to the owners of $v$'s
+      neighbours \Comment{message 750}
+  \EndFor
+  \State take in the colours received
+\Until{no point is uncoloured anywhere} \Comment{one sum a round}
+\State $k \gets 1 + \max_v c(v)$ over every process
+\end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[the least colour, distributed]
+  \label{sm:prop:leastcol}
+  Algorithm~\ref{sm:alg:colour} ends, gives every point a colour none
+  of its neighbours has, at most $\Delta + 1$ colours, and the same
+  colours on any number of processes.
+\end{proposition}
+\begin{proof}
+  An owned point's neighbours are held, and every colour taken is sent
+  to the owners of the point's neighbours, so the owner of $v$ knows
+  which neighbours are coloured and their colours. In a round the
+  uncoloured point of least key anywhere wins, so the number left falls
+  every round and the loop ends (the code stops every process with an
+  error if a sum shows no progress). Two winners of a round are not
+  neighbours (the one of larger key would have lost to the other), so
+  each takes its colour against neighbours coloured in earlier rounds,
+  and none of them changes again: the colouring is proper, and a point
+  of $\Delta$ neighbours finds a free colour among $0, \dots, \Delta$
+  (proposition~\ref{cb:prop:movecol}~(b)). Which points win, and what
+  they take, depends on the keys and the colours of the neighbours
+  alone: the same with any number of processes.
+\end{proof}
+
+\noindent A point that changes owner in the smoothing takes its colour
+from the round its position arrives in, as before; the new owner may own
+none of its neighbours, so would not have heard its colour. With
+\fn{-DHM\_REMESH\_CHECK} each owned point's colour is checked against its
+neighbours'.
+
+\textbf{Measured} (as above; mains power, three runs, the median; the
+first version's numbers repeated):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & 1 & 2 & 4 & 8 \\
+  \midrule
+  the two calls & 2.629 & 1.668 & 1.050 & 0.699 \\
+  one call, the smoothing's rounds (20) & 2.206 & 1.326 & 0.797 & 0.534
+    \\
+  one call, the least colour (7) & 2.106 & 1.248 & 0.758 & 0.506 \\
+  \quad saved against the two calls & 20\,\% & 25\,\% & 28\,\% & 28\,\% \\
+  \midrule
+  on 8: sums / messages / MB, the two calls & \multicolumn{4}{r}{43 /
+    6\,892 / 88.9} \\
+  on 8: the same, the smoothing's rounds & \multicolumn{4}{r}{23 /
+    5\,236 / 82.4} \\
+  on 8: the same, the least colour & \multicolumn{4}{r}{24 / 2\,899 /
+    81.9} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Seven colours on every number of processes. The colouring
+takes about as many rounds as a pass by keys did (the sums: 24), but
+each is one small message to the neighbours' owners (750: 0.1\,MB on 8);
+the two passes then exchange positions $2 \times 7 = 14$ times instead
+of 40, and the messages on 8 fall from 5\,236 to 2\,899. The time falls
+by another 0.03 to 0.1\,s: on one machine the passes are work, and the
+work is the same. Speedup on 8: 4.16. Fewer points are projected than in the
+first version (597\,652 against 602\,064). No projection move is refused
+(counted in a copy: as many moves as points with a target), so 4\,412
+more points end the smoothing exactly at their closest point of the
+reference; the smoothing moves in another order, and the adjustments
+depend on the order. Why the order changes that count by 0.7\,\% is not
+traced yet.
+
+The colouring is now kept from step to step (\fn{M->colour}) and repaired
+after the splits, collapses and flips (propositions~\ref{cb:prop:damage}
+and~\ref{cb:prop:repair}, algorithm~\ref{cb:alg:repair}), so that a step
+recolours the points the operations touched, in a few rounds, instead of
+all of them in about 20. In the steady case it colours 1 to 2\,\% of the points a step and saves
+4 to 9\,\% of the call (table~\ref{cb:tab:repair}).
 
 % ======================================================================
 \section{Tested and measured}
@@ -346,8 +1198,8 @@ the adjustments, and both keep the volume exactly.
 \noindent In the strong run (section~\ref{pr:sec:rerun-leaves}), the
 smoothing call moves 613\,473 points of 1.3 million triangles in 1.96,
 1.16, 0.70, 0.46\,s on 1, 2, 4, 8 processes: speedup 4.3 on 8. On one
-process that is about 3.2\,$\mu$s a point, of which the target and the
-adjustment are a fraction and the rest the rounds and the refresh.
+process that is about 3.2\,$\mu$s a point moved, 60\,\% of it the
+targets and the adjustments (section~\ref{sm:sec:profile}).
 
 % ======================================================================
 \section{How others smooth}
@@ -401,8 +1253,10 @@ better on poor stars, dearer. Freitag, Jones and Plassmann
     junction along its line (Kuprat et al.\ do triple lines).
   \item The turn test bounds a move, not a pass
     (proposition~\ref{sm:prop:turn}).
-  \item The convergence of passes with the areas as weights is not
-    proved (section~\ref{sm:sec:limit}).
+  \item With the areas as weights, convergence is local and needs $\rho
+    (J) < 1$ at the fixed point (proposition~\ref{sm:prop:local}); that
+    it holds, and from far, is not proved, only measured on a model
+    (section~\ref{sm:sec:pseudo}).
   \item Features (sharp edges, corners) are not detected: a crease would
     be smoothed toward its neighbours' plane, then projected back.
 \end{itemize}

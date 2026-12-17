@@ -27,7 +27,12 @@
 ..   hm_smooth () after it, three passes: points must change hands; the
 ..   same count, one process's mesh bit for bit, the held sets, the
 ..   enclosed volume (an area in 2D) kept to 1e-12;
-..   hm_project () onto the mesh as before the smoothing: the same checks
+..   hm_project () onto the mesh as before the smoothing: the same checks;
+..   hm_smooth_project () after it (one colouring, no refresh between):
+..   the same checks, the colouring proper (no edge with one colour at
+..   both ends, at most the largest valence + 1 colours), every point
+..   coloured the first time; again after the flips and collapses: at most
+..   one point recoloured a collapse or flip;
 ..   hm_flip_valence () (3D): the same checks, the sum of (valence - 6)^2
 ..   down
 ..   what is refused on a partitioned mesh until it is written: the
@@ -57,8 +62,8 @@
 #include "block-ghosts.h"
 #include "hmesh-mpi.h"
 #include "hmesh-remesh.h"
+#include "hmesh-mpi-impl.h"         /* P->deferred, P->ncolour */
 #ifdef TEST_DEFERRED
-# include "hmesh-mpi-impl.h"       /* P->deferred */
 # define DEFERRED 1
 #else
 # define DEFERRED 0
@@ -688,6 +693,77 @@ static void check_split (HmPart * P, Hmesh * M, int field, double lmax,
   check_held (P, M, when);
 }
 
+/* the colouring hm_smooth_project () left: every owned point coloured,
+   none sharing its colour with a held neighbour (the refresh at the end
+   made the held colours the owners'), fewer colours than P->ncolour, and
+   P->ncolour at most the largest valence + 1 */
+static void check_colours (HmPart * P, Hmesh * M, const char * when)
+{
+  long bad = 0, over = 0, valence = 0, all[3] = { 0 }, mine[3];
+  hm_foreach (M, 0, v) {
+    if (hm_part_owner (P, 0, v) != rank)
+      continue;
+    long nv = hm_part_cofaces (P, 0, v);
+    valence = nv > valence ? nv : valence;
+    over += M->colour[v] == HM_NO_COLOUR || M->colour[v] >= P->ncolour;
+    uint32_t h = hm_use (M, 0, v), g = h;
+    if (h == HM_NONE)
+      continue;
+    do {                                /* the edges at v */
+      uint32_t e = hm_half_simplex (1, g);
+      for (int j = 0; j < 2; j++) {
+        uint32_t u = hm_vertex (M, 1, e, j);
+        bad += u != v && M->colour[u] == M->colour[v];
+      }
+      g = hm_half_twin (M, 1, g);
+    } while (g != h);
+  }
+  mine[0] = bad, mine[1] = over, mine[2] = valence;
+  MPI_Allreduce (mine, all, 2, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+  MPI_Allreduce (&mine[2], &all[2], 1, MPI_LONG, MPI_MAX, MPI_COMM_WORLD);
+  CHECK (all[0] == 0, "%s: %ld edges with one colour at both ends", when,
+         all[0]);
+  CHECK (all[1] == 0, "%s: %ld points without a colour below %d", when,
+         all[1], P->ncolour);
+  CHECK (P->ncolour >= 1 && P->ncolour <= all[2] + 1, "%s: %d colours, "
+         "the largest valence %ld", when, P->ncolour, all[2]);
+
+  /* every point held: its owner's colour (gathered as global id and
+     colour pairs) */
+  int n = 0, * counts = malloc ((size_t) npe * sizeof (int)),
+    * displs = malloc ((size_t) npe * sizeof (int));
+  const uint64_t * gid = hm_field (M, P->gid, 0);
+  hm_foreach (M, 0, v)
+    n += hm_part_owner (P, 0, v) == rank;
+  uint64_t * mine2 = malloc ((size_t) (2 * n + 1) * sizeof (uint64_t));
+  n = 0;
+  hm_foreach (M, 0, v)
+    if (hm_part_owner (P, 0, v) == rank)
+      mine2[2 * n] = gid[v], mine2[2 * n + 1] = M->colour[v], n++;
+  n *= 2;
+  MPI_Allgather (&n, 1, MPI_INT, counts, 1, MPI_INT, MPI_COMM_WORLD);
+  int total = 0;
+  for (int r = 0; r < npe; r++)
+    displs[r] = total, total += counts[r];
+  uint64_t * pairs = malloc ((size_t) (total + 1) * sizeof (uint64_t));
+  MPI_Allgatherv (mine2, n, MPI_LONG_LONG, pairs, counts, displs,
+                  MPI_LONG_LONG, MPI_COMM_WORLD);   /* 8 bytes */
+  qsort (pairs, (size_t) total / 2, 2 * sizeof (uint64_t), cmp_u64);
+  long stale = 0, missing = 0;
+  hm_foreach (M, 0, v) {
+    const uint64_t * hit = bsearch (&gid[v], pairs, (size_t) total / 2,
+                                    2 * sizeof (uint64_t), cmp_u64);
+    if (!hit)
+      missing++;
+    else
+      stale += hit[1] != M->colour[v];
+  }
+  CHECK (missing == 0 && stale == 0, "%s: %ld held points of another "
+         "colour than their owner's, %ld with no owner", when, stale,
+         missing);
+  free (counts), free (displs), free (mine2), free (pairs);
+}
+
 int main (void)
 {
   int depth = D == 2 ? 4 : 2;
@@ -754,9 +830,9 @@ int main (void)
     break;
   }
 
-  char ref[7][512];
+  char ref[9][512];
   const char * base = getenv ("HM_REF");
-  for (int i = 0; i < 7; i++)
+  for (int i = 0; i < 9; i++)
     snprintf (ref[i], sizeof (ref[i]), "%s-%d", base ? base : "", i);
   /* shorter by these factors: fewer splits in 3D, for the time */
   const double f1 = 0.6, f2 = D == 2 ? 0.6 : 0.95;
@@ -825,10 +901,38 @@ int main (void)
   check_moves (P, M, n, base ? ref[3] : NULL, "project");
   hm_ref_free (R);
 
+  /* both in one call: the smoothing's colouring replayed by the
+     projection, no refresh between (the owners' stars checked with
+     -DHM_REMESH_CHECK) */
+  deferred_refresh (P, "the refresh before smooth+project");
+  R = hm_ref_new (M);
+  {
+    long projected = -1, lo = 0, hi = 0;
+    n = hm_smooth_project (M, 0.5, R, NULL, &projected);
+    MPI_Allreduce (&projected, &lo, 1, MPI_LONG, MPI_MIN, MPI_COMM_WORLD);
+    MPI_Allreduce (&projected, &hi, 1, MPI_LONG, MPI_MAX, MPI_COMM_WORLD);
+    CHECK (projected > 0 && lo == hi, "smooth+project: %ld projected "
+           "(%ld to %ld)", projected, lo, hi);
+    check_moves (P, M, n, base ? ref[7] : NULL, "smooth+project");
+    check_colours (P, M, "smooth+project");
+    long points = 0, pall = 0;
+    hm_foreach (M, 0, v)
+      points += hm_part_owner (P, 0, v) == rank;
+    MPI_Allreduce (&points, &pall, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+    CHECK (P->recoloured == pall, "smooth+project: %ld coloured of %ld "
+           "points, the first time", P->recoloured, pall);
+    if (rank == 0)
+      printf ("smooth+project: %ld smoothed, %ld projected, %d colours\n",
+              n, projected, P->ncolour);
+  }
+  hm_ref_free (R);
+  long ops = 0;                       /* collapses and flips since */
+
   /* flips toward valence 6 (surfaces): the energy down */
   if (D == 3) {
     double e0 = energy (P, M);
     n = hm_flip_valence (M, 10);
+    ops += n;
     if (!DEFERRED)
       check_moves (P, M, n, base ? ref[4] : NULL, "flip");
     deferred_refresh (P, "the refresh before the energy");
@@ -869,6 +973,7 @@ int main (void)
     }
     MPI_Allreduce (&before, &bsum, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
     n = hm_collapse_short (M, lmin, lhi);
+    ops += n;
     if (!DEFERRED)
       check_moves (P, M, n, base ? ref[5] : NULL, "collapse");
     long longer = 0, shorter = 0, lsum = 0, ssum = 0;
@@ -911,11 +1016,29 @@ int main (void)
     MPI_Allreduce (&ne, &nall, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
     double L = all / (double) nall;
     n = hm_collapse_short (M, L, 2. * L);
+    ops += n;
     deferred_refresh (P, "the refresh after the collapses");
     check_moves (P, M, n, base ? ref[6] : NULL, "collapse again");
     if (rank == 0)
       printf ("collapses again: %ld\n", n);
   }
+
+  /* smooth+project again: the colouring repaired where the flips and
+     collapses changed the point graph (at most one point a collapse or
+     a flip: no splits since) */
+  R = hm_ref_new (M);
+  {
+    long projected = -1;
+    n = hm_smooth_project (M, 0.5, R, NULL, &projected);
+    check_moves (P, M, n, base ? ref[8] : NULL, "smooth+project again");
+    check_colours (P, M, "smooth+project again");
+    CHECK (P->recoloured <= ops, "smooth+project again: %ld recoloured, "
+           "%ld collapses and flips", P->recoloured, ops);
+    if (rank == 0)
+      printf ("smooth+project again: %ld recoloured (%ld collapses and "
+              "flips), %d colours\n", P->recoloured, ops, P->ncolour);
+  }
+  hm_ref_free (R);
 
   int fa = 0, nc = 0;
   MPI_Allreduce (&fails, &fa, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);

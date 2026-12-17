@@ -16,6 +16,8 @@
 ..   flip      hm_flip_valence (M, 1)
 ..   smooth    hm_smooth (M, 0.5, NULL), one pass
 ..   project   hm_project () onto the mesh before the smoothing
+..   (with -DBENCH_SMOOTH_PROJECT the two as one: smoothproject,
+..   hm_smooth_project ())
 ..
 .. Each call is timed after a barrier, as the slowest process's time; the
 .. MPI calls are intercepted (PMPI) for the time inside them (exchanges
@@ -37,6 +39,11 @@
 .. (Q: the angles, the radius ratio 2r/R, the lengths over L', the
 .. valences, the volume). For one process: the quality is of the mesh
 .. held. bench_part_remesh.py quality makes it a table.
+..
+.. STEADY_SP=1: the steps' smoothing and projection as one
+.. hm_smooth_project (), the colouring kept and repaired, timed a step
+.. with the points recoloured; STEADY_SP=2 the same, every colour
+.. dropped first (all coloured again each step).
 ..
 .. Built with -DBENCH_DEFERRED, the split, collapse and flip calls end
 .. without their refreshes (they keep every held set A), and one refresh
@@ -65,6 +72,7 @@
 #include "hmesh-vof.h"
 #include "hmesh-mpi.h"
 #include "hmesh-remesh.h"
+#include "hmesh-mpi-impl.h"          /* P->recoloured, P->ncolour */
 #ifdef BENCH_DEFERRED
 # include "hmesh-mpi-impl.h"   /* P->deferred: one refresh, timed alone */
 #endif
@@ -483,6 +491,7 @@ int main (int argc, char ** argv)
     double lf = getenv ("LMIN_F") ? atof (getenv ("LMIN_F")) : 0.8;
     double lmin = lf * Lp, lmax = 4. / 3. * Lp, dt = 0.4 * h;
     int remesh = !getenv ("NOREMESH");
+    int sp = getenv ("STEADY_SP") ? atoi (getenv ("STEADY_SP")) : 0;
     face_vector u;
     fill (u);
     for (int it = 0; it < 3; it++) {
@@ -505,8 +514,22 @@ int main (int argc, char ** argv)
         tot[0] += hm_split_long (M, lmax);
         tot[1] += hm_collapse_short (M, lmin, lmax);
         tot[2] += hm_flip_valence (M, 1);
-        hm_smooth (M, 0.5, NULL);
-        hm_project (M, R1, NULL);
+        if (sp) {                     /* one call, the colouring repaired */
+          if (sp == 2)                /* or made again */
+            memset (M->colour, HM_NO_COLOUR, hm_end (M, 0));
+          PMPI_Barrier (MPI_COMM_WORLD);
+          double t0 = now ();
+          hm_smooth_project (M, 0.5, R1, NULL, NULL);
+          double t = now () - t0, tmax;
+          PMPI_Allreduce (&t, &tmax, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+          if (rank == 0)
+            printf ("step %d smoothproject time=%.4f recoloured=%ld "
+                    "colours=%d\n", s, tmax, P->recoloured, P->ncolour);
+        }
+        else {
+          hm_smooth (M, 0.5, NULL);
+          hm_project (M, R1, NULL);
+        }
         hm_ref_free (R1);
       }
       quality (M, Lp, s, lf, remesh);
@@ -555,6 +578,15 @@ int main (int argc, char ** argv)
 #endif
 
   HmRef * R = hm_ref_new (M);
+#ifdef BENCH_SMOOTH_PROJECT
+  long projected = 0;
+  start (&k);
+  n = hm_smooth_project (M, 0.5, R, NULL, &projected);
+  if (rank == 0)
+    printf ("npe=%d smoothproject smoothed=%ld\n", npe, n);
+  stop (&k, "smoothproject", projected);   /* the last sum: the
+                                               projection's */
+#else
   start (&k);
   n = hm_smooth (M, 0.5, NULL);
   stop (&k, "smooth", n);
@@ -562,6 +594,7 @@ int main (int argc, char ** argv)
   start (&k);
   n = hm_project (M, R, NULL);
   stop (&k, "project", n);
+#endif
   hm_ref_free (R);
 
   long bad = hm_check (M) != 0;

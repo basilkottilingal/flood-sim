@@ -136,6 +136,7 @@ top simplices alone.
 | `hm_flip (M, e)`, `hm_flip_valence (M, sweeps)` | an inside edge of a flat convex quad flipped; sweeps flipping toward valence 6 (4 on a boundary) |
 | `hm_smooth (M, lambda, keep)` | one Jacobi pass of tangential smoothing; the points moved |
 | `hm_ref_new (S)`, `hm_ref_free (R)`, `hm_ref_closest (R, x, q)`, `hm_project (M, R, keep)` | a reference surface (a copy of `S`'s top simplices, binned), the closest point on it, every point of `M` moved there |
+| `hm_smooth_project (M, lambda, R, keep, projected)` | `hm_smooth ()` then `hm_project ()`; partitioned: one colouring for both and one refresh, at the end (`lambda <= 3/4` on a surface, `1/2` on a curve; else the two calls) |
 | `hm_remesh (M, L, iterations, volume, counts)` | split, collapse, flip, smooth, project, `iterations` times, then split: every edge within `4L/3`; the edges left above; with `volume`, every step keeping the enclosed volume |
 | `hm_volume_gradient (M, v, g)`, `hm_collapse_point (M, e, x)` | the volume's change for a move of `v`, exactly `g . delta`; the collapse point that keeps the volume |
 | `hm_part_new (M)`, `hm_part_distribute (P)` | the partitioned mesh: global ids, owners, each process's held set (`hmesh-mpi.h`, `-DEULERIAN_LAGRANGIAN`, `-D_MPI`) |
@@ -1007,11 +1008,56 @@ are neighbours: a point moves when its key (a hash of its position) is
 below every candidate neighbour's, the candidates announced to the owners
 of the neighbours. Each move is taken again just before it, as on one
 process (smoothing: in the plane of the volume's gradient at that moment,
-so the volume is kept exactly), then made by `hm_vertex_move ()`; its new
+so the volume is kept exactly; only for a point with a neighbour moved
+earlier in the call, as without one it changes nothing, and on the star
+its target gathered and sorted, kept per point), then made by
+`hm_vertex_move ()`; its new
 position goes to the peers whose leaves touch its old leaf, as in S2: its
 new owner is among them, and so are the owners of its neighbours, who
 move next to it (a neighbour is less than a stretched edge away, so its
 leaf touches the point's: lemma "span"). Then owners and a refresh.
+
+**Smoothing and projection, one colouring** (`hm_smooth_project ()`,
+`doc/remesh.tex` section "One colouring for smoothing and projection").
+The two passes move points and change no edge, so a colouring of the
+point graph schedules both. `part_colour ()` colours every point by
+Jones and Plassmann's order of keys, the least colour no neighbour
+holds, each new colour sent to the owners of the point's neighbours;
+both passes then move colour by colour, with no candidates sent and no
+sum a round. There is no refresh between them: a smoothed point stays
+inside the grown boxes of its triangles as held at the last refresh (a
+move below half a cell, `lambda <= 3/4` on a surface, `1/2` on a curve),
+so its new owner holds its star; a point that changed owner takes its
+colour from the round its position arrived in. With
+`-DHM_REMESH_CHECK` the colouring is checked proper and each projected
+point's star held by its owner. Measured with the smoothing's rounds as
+colours (the first version, 20 rounds): 2.63 to 2.21 s on 1 process,
+0.70 to 0.53 s on 8, 43 to 23 sums, 88.9 to 82.4 MB on 8.
+
+**The colouring kept** (`M->colour`, `doc/remesh.tex` propositions
+"damage" and "repair"). A point's colour is one byte beside its
+position, `HM_NO_COLOUR` (255) for a new point, permuted by the
+compaction and sent with the point in every partition entry; it is not
+a field, so splits do not interpolate it, and a collapse's merged point
+drops it. At the start of `hm_smooth_project ()` `part_colour ()`
+repairs it: a point with a neighbour of its colour and a smaller key
+drops its colour, the drops are sent once to the owners of its
+neighbours (message 760), then the uncoloured points take the least
+free colour in Jones and Plassmann rounds (750). The first call colours
+everything. The result is proper, at most the largest valence + 1
+colours, the same on any number of processes.
+
+| tested (`test_part_remesh.c`, 2D and 3D, 1-4 processes, bit for bit) | result |
+|---|---|
+| first call: every point coloured, no edge with one colour at both ends | 3 colours (2D), 7 (3D) |
+| again after the flips and collapses: at most one point recoloured an operation | 2,422 for 2,464 (2D); 56,709 for 247,205 (3D) |
+| colours at most the largest valence + 1, every time | yes |
+| every held point: its owner's colour, after each call | yes |
+
+Breaks caught: no drop (3D, 4 runs; a curve has no flips), received
+drops ignored (3, not bit for bit), colours not permuted by the
+compaction (8), a received point's colour not read (6, by the held
+colour check only).
 
 - **Canonical sums**: the centroid, normal and volume gradient sum over a
   point's triangles; in the order of its twin cycles they depend on the

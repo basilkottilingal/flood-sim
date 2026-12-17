@@ -544,6 +544,8 @@ static int collapse_map (Hmesh * M, uint32_t a, uint32_t b, const double * x,
     abort ();
   }
   fields_put (M, 0, a, fp);
+  M->colour[a] = HM_NO_COLOUR;        /* merged: coloured again, as a new
+                                         point (hm_smooth_project ()) */
 
   /* add again on a: the edges first (their fields), then the triangles */
   for (uint32_t i = 0; i < ne; i++) {
@@ -956,33 +958,43 @@ static int encloses (const Hmesh * M)
   return M->dim == D - 1 && (M->dim == 1 || M->dim == 2);
 }
 
+/* g_v of a surface's point from its triangles T, in the canonical order
+   (the sum's order: the bits do not depend on the ids) */
+static void star_gradient (const Hmesh * M, uint32_t v, const Ids * T,
+                           double * g)
+{
+  double x[3];
+  point_of (M, v, x);
+  for (int d = 0; d < 3; d++)
+    g[d] = 0;
+  for (uint32_t i = 0; i < T->n; i++) {
+    uint32_t t[3];
+    for (int j = 0; j < 3; j++)
+      t[j] = hm_vertex (M, 2, T->v[i], j);
+    int k = t[0] == v ? 0 : t[1] == v ? 1 : 2;
+    double a[3], b[3], n[3], o[3] = { 0, 0, 0 };
+    point_of (M, t[(k + 1) % 3], a), point_of (M, t[(k + 2) % 3], b);
+    for (int d = 0; d < 3; d++)
+      a[d] -= x[d], b[d] -= x[d];
+    normal3 (o, a, b, n);              /* (a - x) x (b - x) */
+    for (int d = 0; d < 3; d++)
+      g[d] += n[d] / 6;
+  }
+}
+
 int hm_volume_gradient (const Hmesh * M, uint32_t v, double * g)
 {
   for (int d = 0; d < 3; d++)
     g[d] = 0;
   if (!encloses (M) || !hm_alive (M, 0, v))
     return -1;
-  double x[3];
-  point_of (M, v, x);
   if (M->dim == 2) {
     if (point_kind (M, v))
       return -1;                       /* its star not closed */
     Ids T = { NULL, 0, 0 };
     triangles_at (M, v, &T);
     canonical (M, 2, &T);
-    for (uint32_t i = 0; i < T.n; i++) {
-      uint32_t t[3];
-      for (int j = 0; j < 3; j++)
-        t[j] = hm_vertex (M, 2, T.v[i], j);
-      int k = t[0] == v ? 0 : t[1] == v ? 1 : 2;
-      double a[3], b[3], n[3], o[3] = { 0, 0, 0 };
-      point_of (M, t[(k + 1) % 3], a), point_of (M, t[(k + 2) % 3], b);
-      for (int d = 0; d < 3; d++)
-        a[d] -= x[d], b[d] -= x[d];
-      normal3 (o, a, b, n);              /* (a - x) x (b - x) */
-      for (int d = 0; d < 3; d++)
-        g[d] += n[d] / 6;
-    }
+    star_gradient (M, v, &T, g);
     free (T.v);
     return 0;
   }
@@ -1256,15 +1268,66 @@ static int smooth_target (const Hmesh * M, uint32_t v, double lambda,
   return ok;
 }
 
+/* the stars of the targets, kept for the moves (S3): v's triangles in
+   the canonical order of the targets' time, all.v[first[v] ...
+   first[v] + count[v] - 1]; a call changes no topology and frees no id
+   before its refresh, so they stay v's star */
+typedef struct {
+  uint32_t * first, * count;
+  Ids all;
+} Stars;
+
+static Stars stars_new (uint32_t end)
+{
+  Stars S = { calloc (end ? end : 1, sizeof (uint32_t)),
+              calloc (end ? end : 1, sizeof (uint32_t)), { NULL, 0, 0 } };
+  if (!S.first || !S.count) {
+    fprintf (stderr, "hmesh-remesh: out of memory\n");
+    abort ();
+  }
+  return S;
+}
+
+static void stars_keep (Stars * S, uint32_t v, const Ids * T)
+{
+  S->first[v] = S->all.n, S->count[v] = T->n;
+  for (uint32_t i = 0; i < T->n; i++)
+    ids_push (&S->all, T->v[i]);
+}
+
+static void stars_free (Stars * S)
+{
+  free (S->first), free (S->count), free (S->all.v);
+}
+
 /* the target taken again just before the move, on the mesh as it is
    then: what encloses a volume, in the plane of the volume's gradient
    at that moment (its neighbours moved before it), so the move changes
    the volume by nothing, exactly; 0, or -1 if a triangle would then
    turn */
-static int smooth_adjust (Hmesh * M, uint32_t v, double * to)
+static int smooth_adjust (Hmesh * M, uint32_t v, double * to,
+                          const void * stars)
 {
   double g[3], x[3];
-  if (!encloses (M) || hm_volume_gradient (M, v, g))
+  const Stars * S = stars;
+  Ids Tv = { NULL, 0, 0 };              /* the star: kept, or gathered */
+  int own = 0;
+  if (!encloses (M) || !hm_alive (M, 0, v))
+    return 0;
+  if (M->dim == 2) {
+    if (S && S->count[v]) {
+      Tv.v = S->all.v + S->first[v], Tv.n = S->count[v];
+    }
+    else {
+      if (point_kind (M, v))
+        return 0;
+      triangles_at (M, v, &Tv);
+      canonical (M, 2, &Tv);
+      own = 1;
+    }
+    star_gradient (M, v, &Tv, g);
+  }
+  else if (hm_volume_gradient (M, v, g))
     return 0;
   point_of (M, v, x);
   double dx[3], gg = dot3 (g, g);
@@ -1275,9 +1338,7 @@ static int smooth_adjust (Hmesh * M, uint32_t v, double * to)
     to[d] = x[d] + dx[d] - s * g[d];
   if (M->dim != 2)
     return 0;
-  Ids Tv = { NULL, 0, 0 };              /* the turns again, as it is now */
-  triangles_at (M, v, &Tv);
-  int ok = 1;
+  int ok = 1;                           /* the turns again, as it is now */
   for (uint32_t i = 0; i < Tv.n && ok; i++) {
     double q[3][3], r[3][3], nb[3], na[3];
     for (int j = 0; j < 3; j++) {
@@ -1288,7 +1349,8 @@ static int smooth_adjust (Hmesh * M, uint32_t v, double * to)
     normal3 (q[0], q[1], q[2], nb), normal3 (r[0], r[1], r[2], na);
     ok = !turns (nb, na);
   }
-  free (Tv.v);
+  if (own)
+    free (Tv.v);
   return ok ? 0 : -1;
 }
 
@@ -1297,6 +1359,9 @@ static long part_smooth (HmPart * P, double lambda,
                          const unsigned char * keep);
 static long part_project (HmPart * P, const HmRef * R,
                           const unsigned char * keep);
+static long part_smooth_project (HmPart * P, double lambda,
+                                 const HmRef * R, const unsigned char * keep,
+                                 long * projected);
 #endif
 
 long hm_smooth (Hmesh * M, double lambda, const unsigned char * keep)
@@ -1315,21 +1380,37 @@ long hm_smooth (Hmesh * M, double lambda, const unsigned char * keep)
     abort ();
   }
   Ids T = { NULL, 0, 0 }, E = { NULL, 0, 0 }, N = { NULL, 0, 0 };
+  Stars S = stars_new (end);
   hm_foreach (M, 0, v)
-    if (!(keep && keep[v]))
+    if (!(keep && keep[v])) {
       go[v] = (unsigned char) smooth_target (M, v, lambda, to[v], &T, &E,
                                              &N);
+      if (go[v])
+        stars_keep (&S, v, &T);
+    }
   /* in the order of the ids: a move the box or the cells refuse is not
-     made */
+     made. The adjustment only where a neighbour moved since the targets
+     (stirred): else the star is the one of the target, which is in the
+     plane of g_v already and passed the turns */
+  unsigned char * stirred = calloc (end ? end : 1, 1);
   long moved = 0;
-  hm_foreach (M, 0, v)
-    if (go[v] && !smooth_adjust (M, v, to[v])) {
+  hm_foreach (M, 0, v) {
+    if (!go[v])
+      continue;
+    int dirty = 0;
+    edges_at (M, v, &E, &N);
+    for (uint32_t j = 0; j < N.n && !dirty; j++)
+      dirty = stirred[N.v[j]];
+    if (!dirty || !smooth_adjust (M, v, to[v], &S)) {
       double pd[D];
       for (int d = 0; d < D; d++)
         pd[d] = to[v][d];
-      moved += hm_vertex_move (M, v, pd) == 0;
+      if (hm_vertex_move (M, v, pd) == 0)
+        moved++, stirred[v] = 1;
     }
-  free (to), free (go), free (T.v), free (E.v), free (N.v);
+  }
+  free (to), free (go), free (T.v), free (E.v), free (N.v), free (stirred);
+  stars_free (&S);
   return moved;
 }
 
@@ -1641,6 +1722,19 @@ int hm_ref_closest (const HmRef * R, const double * x, double * q)
   for (int d = 0; d < D; d++)
     q[d] = bq[d];
   return 0;
+}
+
+long hm_smooth_project (Hmesh * M, double lambda, const HmRef * R,
+                        const unsigned char * keep, long * projected)
+{
+#ifdef EULERIAN_LAGRANGIAN
+  if (M->part)
+    return part_smooth_project (M->part, lambda, R, keep, projected);
+#endif
+  long s = hm_smooth (M, lambda, keep), p = hm_project (M, R, keep);
+  if (projected)
+    *projected = p;
+  return s;
 }
 
 long hm_project (Hmesh * M, const HmRef * R, const unsigned char * keep)
@@ -2108,14 +2202,23 @@ static int point_key_cmp (const PointKey * u, const PointKey * w)
 /* the owned points with go[v] moved to to[v], in rounds of points no two
    of which are neighbours, the one of smaller key first among
    neighbours: each move taken again just before it by adjust (may be
-   NULL; 0: move), then made through hm_vertex_move (); its new position
+   NULL; ctx passed on to it; 0: move; called only where a neighbour
+   moved since the targets were taken, so a target must be what adjust
+   gives on the star it was taken from), then made through hm_vertex_move (); its new position
    to the peers whose leaves touch its old leaf (as S2: its new owner, and
    the owners of its neighbours, who move next to it); then owners (S3)
-   and a refresh. The moves over every process, or -1 (a bug) */
-typedef int (* Adjust) (Hmesh * M, uint32_t v, double * to);
+   and, if refresh, a refresh. With colour (part_colour ()), round c
+   moves the points of colour c, ncolour rounds: no candidates sent, no
+   keys, no sums; a point whose position came takes the round's colour
+   (its new owner needs it). The moves over every process, or -1 (a
+   bug) */
+#define HM_NO_ROUND 0xffffu
+typedef int (* Adjust) (Hmesh * M, uint32_t v, double * to,
+                        const void * ctx);
 
 static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
-                        Adjust adjust)
+                        Adjust adjust, const void * ctx,
+                        uint8_t * colour, int ncolour, int refresh)
 {
   Hmesh * M = P->M;
   int me = tree_rank (), bad = 0;
@@ -2126,6 +2229,17 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
   unsigned char * cand = grow (NULL, end0, 1);
   PointKey * K = grow (NULL, end0, sizeof (PointKey));
   uint64_t * memo = hm_part_leaf_memo ();   /* each leaf's peers, once */
+  unsigned char * stirred = grow (NULL, end0, 1);  /* moved, here or by a
+                                                     peer, in this call */
+  unsigned char * dirty = grow (NULL, end0, 1);    /* a winner with a
+                                                     neighbour stirred */
+  memset (stirred, 0, end0);
+  int replay = colour != NULL;
+  uint16_t * round_of = replay ? NULL : grow (NULL, end0,
+                                              sizeof (uint16_t));
+  if (!replay)
+    for (uint32_t v = 0; v < end0; v++)
+      round_of[v] = HM_NO_ROUND;
   Ids E = { NULL, 0, 0 }, N = { NULL, 0, 0 };
   const int32_t * o0 = owner_of (P, 0);        /* fixed through the rounds:
                                                   who moves each point */
@@ -2136,13 +2250,51 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
                                          takes its winners out */
     if (go[v] && o0[v] == me)
       ids_push (&own, v);
-  for (;;) {
+  for (int round = 0;; round++) {
+    if (replay && round >= ncolour)
+      break;
+    Ids win = { NULL, 0, 0 };
+    HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
+    HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
+    if (replay) {                     /* the winners: this round's colour */
+      for (uint32_t i = 0; i < own.n; i++) {
+        uint32_t v = own.v[i];
+        if (colour[v] == HM_NO_COLOUR)
+          bad = 1;                    /* a point to move with no colour */
+        else if (colour[v] == round) {
+#ifdef HM_REMESH_CHECK
+          /* the held sets one pass stale: the owner holds v's star */
+          edges_at (M, v, &E, &N);
+          int whole = E.n == hm_part_cofaces (P, 0, v);
+          for (uint32_t j = 0; j < E.n && whole && M->dim == 2; j++) {
+            uint32_t h = hm_use (M, 1, E.v[j]), t = 0;
+            if (h != HM_NONE) {
+              uint32_t g = h;
+              do
+                t++, g = hm_half_twin (M, 2, g);
+              while (g != h);
+            }
+            whole = t == hm_part_cofaces (P, 1, E.v[j]);
+          }
+          if (go[v] && !whole) {
+            fprintf (stderr, "hmesh-remesh: a replayed point's star not "
+                     "held by its owner\n");
+            abort ();
+          }
+#endif
+          ids_push (&win, v);
+          dirty[v] = 0;
+          edges_at (M, v, &E, &N);
+          for (uint32_t j = 0; j < N.n && !dirty[v]; j++)
+            dirty[v] = stirred[N.v[j]];
+        }
+      }
+      goto moves;
+    }
     for (uint32_t i = 0; i < own.n; i++)
       cand[own.v[i]] = 1;
 
     /* A: the candidates to the owners of their neighbours */
-    HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
-    HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
     for (uint32_t i = 0; i < own.n; i++) {
       uint32_t v = own.v[i];
       edges_at (M, v, &E, &N);
@@ -2170,7 +2322,6 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
     }
 
     /* the winners: below every candidate neighbour */
-    Ids win = { NULL, 0, 0 };
     for (uint32_t i = 0; i < own.n; i++) {
       uint32_t v = own.v[i];
       point_key (M, v, &K[v]);
@@ -2183,11 +2334,19 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
         point_key (M, u, &K[u]);
         wins = point_key_cmp (&K[v], &K[u]) < 0;
       }
-      if (wins)
+      if (wins) {
         ids_push (&win, v);
+        round_of[v] = (uint16_t) round;
+        /* no neighbour of a winner moves in its round: the flag holds
+           at its move */
+        dirty[v] = 0;
+        for (uint32_t j = 0; j < N.n && !dirty[v]; j++)
+          dirty[v] = stirred[N.v[j]];
+      }
     }
 
     /* the moves; their new positions out */
+  moves:
     for (uint32_t i = 0; i < win.n; i++) {
       uint32_t v = win.v[i];
       go[v] = 0;
@@ -2205,7 +2364,7 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
         for (int q = 0; q < np; q++)
           mark[q] = (unsigned char) (to >> q & 1);
       }
-      if (adjust && adjust (M, v, to[v]))
+      if (adjust && dirty[v] && adjust (M, v, to[v], ctx))
         continue;
       double pd[D];
       for (int d = 0; d < D; d++)
@@ -2213,6 +2372,7 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
       if (hm_vertex_move (M, v, pd))
         continue;                     /* the box or the cells refused */
       moved++;
+      stirred[v] = 1;
       for (int q = 0; q < np; q++)
         if (mark[q]) {
           hm_part_put (&send[q], &gid_of (P)[v], sizeof (uint64_t));
@@ -2227,14 +2387,23 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
         hm_part_get (&recv[q], &g, sizeof (g));
         hm_part_get (&recv[q], y, D * sizeof (double));
         uint32_t u = hm_part_local (P, g);
-        if (u != HM_NONE)
+        if (u != HM_NONE) {
           for (int d = 0; d < D; d++)
             M->x[d][u] = y[d];
+          stirred[u] = 1;
+          if (replay)
+            colour[u] = (uint8_t) round;      /* its new owner learns its
+                                                 colour */
+        }
       }
       free (send[q].p), free (recv[q].p);
     }
     free (send), free (recv);
     hm_touch (M);
+    if (replay) {
+      free (win.v);
+      continue;
+    }
     long left = hm_part_reduce_sum ((long) own.n);
     /* the marks off; the winners out of the candidates */
     for (uint32_t i = 0; i < own.n; i++)
@@ -2244,17 +2413,21 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
     heard.n = 0;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < own.n; i++)
-      if (go[own.v[i]])
+      if (round_of[own.v[i]] == HM_NO_ROUND)
         own.v[kept++] = own.v[i];
     own.n = kept;
     free (win.v);
     if (!left)
       break;
+    if (round >= (int) HM_NO_ROUND - 1)
+      bad = 1;                        /* more rounds than it counts */
   }
-  free (own.v), free (heard.v);
+  free (own.v), free (heard.v), free (round_of);
   hm_part_set_owners (P);
-  bad |= hm_part_refresh (P) != 0;
+  if (refresh)
+    bad |= hm_part_refresh (P) != 0;
   free (mark), free (cand), free (K), free (E.v), free (N.v), free (memo);
+  free (stirred), free (dirty);
   if (hm_part_reduce_sum (bad)) {
     if (bad)
       fprintf (stderr, "hmesh-remesh: rank %d: the moves went wrong\n", me);
@@ -2263,8 +2436,179 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
   return hm_part_reduce_sum (moved);
 }
 
-static long part_smooth (HmPart * P, double lambda,
-                         const unsigned char * keep)
+/* the colouring of the point graph, M->colour, repaired (doc/remesh.tex,
+   "keeping the colouring"; all of it the first time, every point
+   uncoloured): a point with a neighbour of its colour and a smaller key
+   (a hash of its position) drops it, the drops sent to the owners of
+   its neighbours (message 760); then, in rounds of Jones and Plassmann,
+   an uncoloured owned point whose key is below every uncoloured
+   neighbour's takes the least colour its neighbours do not hold, sent
+   to the owners of its neighbours (750). The same colours on any number
+   of processes. The colours' number over every process, or -1 (a bug);
+   *recoloured (if not NULL) the points coloured, over every process */
+static int part_colour (HmPart * P, long * recoloured)
+{
+  Hmesh * M = P->M;
+  uint8_t * colour = M->colour;
+  int me = tree_rank (), bad = 0, top = -1;
+  const int * peer;
+  int np = hm_part_peers (&peer);
+  uint32_t end = hm_end (M, 0);
+  unsigned char * mark = grow (NULL, (size_t) np + 1, 1);
+  PointKey * K = grow (NULL, end, sizeof (PointKey));
+  const int32_t * o0 = owner_of (P, 0);
+  Ids E = { NULL, 0, 0 }, N = { NULL, 0, 0 }, own = { NULL, 0, 0 },
+    win = { NULL, 0, 0 }, drop = { NULL, 0, 0 };
+  unsigned char * used = NULL;
+  size_t nused = 0;
+  hm_foreach (M, 0, v)
+    point_key (M, v, &K[v]);
+
+  /* the drops: decided on the colours as they are, then made */
+  hm_foreach (M, 0, v) {
+    if (o0[v] != me)
+      continue;
+    if (colour[v] != HM_NO_COLOUR) {
+      edges_at (M, v, &E, &N);
+      for (uint32_t j = 0; j < N.n; j++)
+        if (colour[N.v[j]] == colour[v] &&
+            point_key_cmp (&K[N.v[j]], &K[v]) < 0) {
+          ids_push (&drop, v);
+          break;
+        }
+    }
+  }
+  HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
+  HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
+  for (uint32_t i = 0; i < drop.n; i++) {
+    uint32_t v = drop.v[i];
+    colour[v] = HM_NO_COLOUR;
+    edges_at (M, v, &E, &N);
+    memset (mark, 0, (size_t) np + 1);
+    for (uint32_t j = 0; j < N.n; j++) {
+      int r = o0[N.v[j]];
+      bad |= to_peers (peer, np, me, &r, 1, mark);
+    }
+    for (int q = 0; q < np; q++)
+      if (mark[q])
+        hm_part_put (&send[q], &gid_of (P)[v], sizeof (uint64_t));
+  }
+  hm_part_exchange (np, peer, send, recv, 760);
+  for (int q = 0; q < np; q++) {
+    while (recv[q].at < recv[q].n) {
+      uint64_t g;
+      hm_part_get (&recv[q], &g, sizeof (g));
+      uint32_t u = hm_part_local (P, g);
+      if (u != HM_NONE)
+        colour[u] = HM_NO_COLOUR;
+    }
+    free (send[q].p), free (recv[q].p);
+  }
+  free (send), free (recv);
+  hm_foreach (M, 0, v)
+    if (o0[v] == me && colour[v] == HM_NO_COLOUR)
+      ids_push (&own, v);
+  long count = hm_part_reduce_sum ((long) own.n), before = -1;
+
+  /* the uncoloured, in rounds */
+  for (long left = count; left;) {
+    win.n = 0;
+    for (uint32_t i = 0; i < own.n; i++) {
+      uint32_t v = own.v[i];
+      edges_at (M, v, &E, &N);
+      int wins = 1;
+      for (uint32_t j = 0; j < N.n && wins; j++)
+        if (colour[N.v[j]] == HM_NO_COLOUR)
+          wins = point_key_cmp (&K[v], &K[N.v[j]]) < 0;
+      if (wins)
+        ids_push (&win, v);
+    }
+    send = calloc ((size_t) np + 1, sizeof (HmBuf));
+    recv = calloc ((size_t) np + 1, sizeof (HmBuf));
+    for (uint32_t i = 0; i < win.n; i++) {  /* no two are neighbours */
+      uint32_t v = win.v[i];
+      edges_at (M, v, &E, &N);
+      if (N.n + 1 > nused)
+        nused = N.n + 1, used = grow (used, nused, 1);
+      memset (used, 0, N.n + 1);
+      memset (mark, 0, (size_t) np + 1);
+      for (uint32_t j = 0; j < N.n; j++) {
+        uint32_t u = N.v[j];
+        if (colour[u] <= N.n)
+          used[colour[u]] = 1;
+        int r = o0[u];
+        bad |= to_peers (peer, np, me, &r, 1, mark);
+      }
+      uint32_t c = 0;
+      while (used[c])
+        c++;
+      if (c >= HM_NO_COLOUR)
+        bad = 1, c = HM_NO_COLOUR - 1;      /* more colours than a byte */
+      colour[v] = (uint8_t) c;
+      for (int q = 0; q < np; q++)
+        if (mark[q]) {
+          hm_part_put (&send[q], &gid_of (P)[v], sizeof (uint64_t));
+          hm_part_put (&send[q], &colour[v], 1);
+        }
+    }
+    hm_part_exchange (np, peer, send, recv, 750);
+    for (int q = 0; q < np; q++) {
+      while (recv[q].at < recv[q].n) {
+        uint64_t g;
+        uint8_t c;
+        hm_part_get (&recv[q], &g, sizeof (g));
+        hm_part_get (&recv[q], &c, 1);
+        uint32_t u = hm_part_local (P, g);
+        if (u != HM_NONE)
+          colour[u] = c;
+      }
+      free (send[q].p), free (recv[q].p);
+    }
+    free (send), free (recv);
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < own.n; i++)
+      if (colour[own.v[i]] == HM_NO_COLOUR)
+        own.v[kept++] = own.v[i];
+    own.n = kept;
+    left = hm_part_reduce_sum ((long) own.n + (bad ? 1L << 40 : 0));
+    if (left >= 1L << 40 || left == before)
+      bad = 1;                        /* a bug, or a colour lost (the
+                                         least key left always wins):
+                                         every process stops */
+    if (bad)
+      break;
+    before = left;
+  }
+  hm_foreach (M, 0, v)
+    if (o0[v] == me && colour[v] != HM_NO_COLOUR && colour[v] > top)
+      top = colour[v];
+#ifdef HM_REMESH_CHECK
+  hm_foreach (M, 0, v)                /* proper: no neighbour shares it */
+    if (o0[v] == me && !bad) {
+      edges_at (M, v, &E, &N);
+      for (uint32_t j = 0; j < N.n; j++)
+        if (colour[v] == HM_NO_COLOUR || colour[N.v[j]] == colour[v]) {
+          fprintf (stderr, "hmesh-remesh: a point and its neighbour share "
+                   "a colour (%u)\n", colour[v]);
+          abort ();
+        }
+    }
+#endif
+  free (mark), free (K), free (E.v), free (N.v), free (own.v), free (win.v);
+  free (drop.v), free (used);
+  long n = hm_part_reduce_max (top) + 1;
+  if (recoloured)
+    *recoloured = count;
+  if (hm_part_reduce_sum (bad))
+    return -1;
+  return (int) n;
+}
+
+/* the smoothing pass; with colour (part_colour ()), its moves by colour
+   and no refresh at the end (hm_smooth_project ()) */
+static long part_smooth_moves (HmPart * P, double lambda,
+                               const unsigned char * keep, uint8_t * colour,
+                               int ncolour)
 {
   Hmesh * M = P->M;
   if (M->dim < 1 || M->dim > 2)
@@ -2276,20 +2620,37 @@ static long part_smooth (HmPart * P, double lambda,
   Ids T = { NULL, 0, 0 }, E = { NULL, 0, 0 }, N = { NULL, 0, 0 };
   const int32_t * o0 = owner_of (P, 0);
   int me = tree_rank ();
+  Stars S = stars_new (end);
   hm_foreach (M, 0, v)        /* Jacobi: every target from the old points */
-    if (o0[v] == me && !(keep && keep[v]))
+    if (o0[v] == me && !(keep && keep[v])) {
       go[v] = (unsigned char) smooth_target (M, v, lambda, to[v], &T, &E,
                                              &N);
-  long moved = part_moves (P, to, go, smooth_adjust);
+      if (go[v])
+        stars_keep (&S, v, &T);
+    }
+  long moved = part_moves (P, to, go, smooth_adjust, &S, colour, ncolour,
+                           !colour);
   free (to), free (go), free (T.v), free (E.v), free (N.v);
+  stars_free (&S);
   return moved;
 }
 
-static long part_project (HmPart * P, const HmRef * R,
-                          const unsigned char * keep)
+static long part_smooth (HmPart * P, double lambda,
+                         const unsigned char * keep)
+{
+  return part_smooth_moves (P, lambda, keep, NULL, 0);
+}
+
+/* the projection; with colour, the smoothing's rounds replayed, on the
+   held sets the smoothing left (no refresh after it: hm_smooth_project
+   ()) */
+static long part_project_moves (HmPart * P, const HmRef * R,
+                                const unsigned char * keep,
+                                uint8_t * colour, int ncolour)
 {
   Hmesh * M = P->M;
-  hm_part_set_owners (P);
+  if (!colour)
+    hm_part_set_owners (P);
   uint32_t end = hm_end (M, 0);
   double (* to)[3] = grow (NULL, end, sizeof (*to));
   unsigned char * go = calloc (end ? end : 1, 1);
@@ -2310,9 +2671,44 @@ static long part_project (HmPart * P, const HmRef * R,
       }
       go[v] = (unsigned char) !same;
     }
-  long moved = part_moves (P, to, go, NULL);
+  long moved = part_moves (P, to, go, NULL, NULL, colour, ncolour, 1);
   free (to), free (go);
   return moved;
+}
+
+static long part_project (HmPart * P, const HmRef * R,
+                          const unsigned char * keep)
+{
+  return part_project_moves (P, R, keep, NULL, 0);
+}
+
+/* smoothing then projection with one colouring (part_colour ()) and no
+   refresh between: both move colour by colour. Safe while a
+   smoothed point stays in the grown boxes of its triangles, as held at
+   the last refresh: a move below eta / 2, lambda <= 3/4 (a surface) or
+   1/2 (a curve); else the two calls */
+static long part_smooth_project (HmPart * P, double lambda,
+                                 const HmRef * R, const unsigned char * keep,
+                                 long * projected)
+{
+  Hmesh * M = P->M;
+  long s, p;
+  if (M->dim < 1 || M->dim > 2 ||
+      !(lambda <= (M->dim == 2 ? 0.75 : 0.5))) {
+    s = part_smooth (P, lambda, keep);
+    p = s < 0 ? 0 : part_project (P, R, keep);
+  }
+  else {
+    hm_part_set_owners (P);
+    int ncolour = part_colour (P, &P->recoloured);
+    P->ncolour = ncolour;
+    s = ncolour < 0 ? -1 :
+      part_smooth_moves (P, lambda, keep, M->colour, ncolour);
+    p = s < 0 ? -1 : part_project_moves (P, R, keep, M->colour, ncolour);
+  }
+  if (projected)
+    *projected = p;
+  return s < 0 || p < 0 ? -1 : s;
 }
 
 /* -------- collapses of short edges, in rounds -------- */
@@ -2452,6 +2848,7 @@ static int replay_collapse (HmPart * P, HmBuf * b, const uint64_t * busy,
       for (int d = 0; d < D; d++)
         M->x[d][a] = x[d];
       fields_put (M, 0, a, fp);
+      M->colour[a] = HM_NO_COLOUR;
       hm_touch (M);
       *at = a;
     }

@@ -689,25 +689,170 @@ a pass, growing slowly with the mesh (table below).
 \end{proof}
 
 \textbf{Keeping the colouring.} The step's splits, collapses and flips
-change $G$, but only a little and only where they act. The colours ride
-along with the points (a point field, which the partitioned calls move
-with the points), and after the operations the colouring is repaired:
-\begin{enumerate}[nosep]
-  \item each point compares its colour with its neighbours' (one
-    exchange of colours on the ghosts); on an edge whose two ends hold
-    one colour, the end with the larger key drops it; a new point has
-    none;
-  \item the points without a colour take, in rounds of Jones and
-    Plassmann \cite{jones}, the least colour no neighbour has: a point
-    takes it when its key is below that of every uncoloured neighbour.
-\end{enumerate}
-After step 1 no edge has one colour at both ends among the coloured
-points, and step 2 colours each remaining point against all its
-neighbours, so the colouring is proper again, with at most $\Delta + 1$
-colours by (b). The points dropped are few and scattered, so step 2 is
-the sparse case of section~\ref{cb:sec:nrounds}: a few rounds. The keys
-are hashes of positions and the rule picks by them alone, so the
-colouring is the same on any number of processes.
+change $G$, but only a little and only where they act. What they can
+spoil is fixed by where they make edges.
+
+\begin{proposition}[where an operation spoils a colouring]
+  \label{cb:prop:damage}
+  Let $c$ be a proper colouring of $G$ before a sequence of splits,
+  collapses and flips, each point keeping its colour, a new point taking
+  none. Afterwards every edge whose two ends hold one colour is
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item at a merged point $w$ of a collapse of $(u, v)$ that kept the
+      colour of the end kept, joining $w$ to a former neighbour of the end
+      removed; or
+    \item the new edge $(c, d)$ of a flip of $(a, b)$, if $c(c) = c(d)$.
+  \end{enumerate}
+  Every other new edge has a new, uncoloured end (a split), and removing
+  edges spoils nothing. If a merged point takes no colour, as a new point
+  (the code), (a) does not arise.
+\end{proposition}
+\begin{proof}
+  An edge between two points both coloured before is either old, and
+  then proper, or new. A split of $(a, b)$ removes $(a, b)$ and makes
+  edges from the new point $p$ only ($p a$, $p b$, and $p$ to the
+  opposite points); later splits of edges at $p$ again make edges at new
+  points. A collapse of $(u, v)$ into $w$ removes the triangles at $(u,
+  v)$ and moves every other edge at the removed end to $w$; no edge
+  appears between two other points. A flip removes $(a, b)$ and makes
+  $(c, d)$ alone. So the only new edges between coloured points are
+  those of (a) and (b).
+\end{proof}
+
+\noindent A new point $p$ of a split of $(a, b)$ whose four neighbours
+$a, b, c, d$ keep their colours can take $\min \{ k : k \notin \{c(a),
+c(b), c(c), c(d)\} \}$ at once; but two splits of edges of one triangle
+join their new points, and a neighbour may itself be a merged or flipped
+point that the repair recolours, so the repair colours them all in one
+order (algorithm~\ref{cb:alg:repair}).
+
+\begin{algorithm}[ht]
+\caption{The repair of a colouring after a step's operations}
+\label{cb:alg:repair}
+\begin{algorithmic}[1]
+\State $\kappa(v)$ the key of each point (a hash of its position)
+\For{every owned $v$ with a neighbour $u$, $c(u) = c(v)$, $\kappa(u) <
+  \kappa(v)$}
+  \State $c(v) \gets$ none \Comment{drop}
+\EndFor
+\State send each drop to the owners of the point's neighbours
+\Comment{one exchange}
+\Repeat \Comment{Jones and Plassmann, the least colour}
+  \For{every owned uncoloured $v$, $\kappa(v) < \kappa(u)$ for every
+    uncoloured neighbour $u$}
+    \State $c(v) \gets \min \{ k \ge 0 : k \ne c(u)\ \forall u \sim v \}$;
+      send it to the owners of $v$'s neighbours
+  \EndFor
+\Until{no point is uncoloured anywhere} \Comment{one sum a round}
+\end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[the repair]
+  \label{cb:prop:repair}
+  Algorithm~\ref{cb:alg:repair}, run on the colouring left by
+  proposition~\ref{cb:prop:damage}:
+  \begin{enumerate}[label=(\alph*), nosep]
+    \item ends with a proper colouring of $G$, with at most $\Delta + 1$
+      colours, $\Delta$ the largest valence after the step, or the
+      colours it had if more;
+    \item recolours the new points and the points dropped: at most one
+      end of each conflicting edge, which by
+      proposition~\ref{cb:prop:damage} are at merged points and flip
+      ends;
+    \item takes as many rounds as the most points on a path of
+      uncoloured points whose keys rise
+      (proposition~\ref{cb:prop:rounds}~(a), on the subgraph of the
+      uncoloured points); for $n_u$ uncoloured points of largest valence
+      $\Delta_u$ among them, at least $k$ rounds with probability at most
+      $n_u \Delta_u^{k-1} / k!$ (proposition~\ref{cb:prop:rounds}~(b));
+    \item gives the same colours on any number of processes.
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) After the drops no edge has one colour at both coloured ends: of
+  two ends with one colour, the one with the larger key dropped (keys
+  are distinct). A point coloured in a round takes a colour none of its
+  neighbours holds, and none of them changes after: its uncoloured
+  neighbours have larger keys and are coloured in later rounds against
+  it. Two winners of a round are not neighbours. So the colouring stays
+  proper. A point has at most $\Delta$ neighbours, so a colour in $0,
+  \dots, \Delta$ is free. The loop ends: the uncoloured point of least
+  key wins every round. (b) Only ends of conflicting edges drop. (c) A
+  point wins one round after the latest uncoloured neighbour of smaller
+  key: proposition~\ref{cb:prop:rounds} with the uncoloured points as
+  candidates. (d) The drops, the winners and their colours depend on
+  the keys, the edges and the colours alone. On a partitioned mesh the
+  owner of $v$ holds $v$'s neighbours, their colours and keys, so it
+  decides $v$'s drop; it may not hold a neighbour's whole star, so it
+  learns that neighbour's drop from its owner (the one exchange), and
+  every colour taken from the round's messages, as in
+  proposition~\ref{sm:prop:leastcol}.
+\end{proof}
+
+\noindent \emph{In the code} (2026-12-17). The colour is the mesh's:
+\fn{M->colour[v]}, one byte a point beside its position,
+\fn{HM\_NO\_COLOUR} (255) for a new point (\fn{hm\_vertex\_add ()}),
+permuted by the compaction, sent with the point in every partition entry
+(refresh, migration), and not a field, so the splits' rule for fields
+does not interpolate it. A collapse's merged point drops its colour
+(which end a collapse keeps is not decided alike everywhere, and a
+dropped point costs one recolouring, as the bound (b) allows). The repair
+is \fn{part\_colour ()}, run at the start of \fn{hm\_smooth\_project ()}
+before both passes replay the colours; the first time every point is
+uncoloured and it is the whole colouring of section~\ref{sm:sec:onecol}.
+Messages: 760 the drops, 750 the colours. Tested
+(\fn{test\_part\_remesh.c}, 2D and 3D, 1 to 4 processes, the mesh bit for
+bit against one process): after the first call every point coloured,
+after the flips and collapses the repair recolours at most one point a
+collapse or flip (the test's heavy collapses: 56\,709 points for
+247\,205 operations in 3D, 2\,422 for 2\,464 in 2D), and every time no
+edge has one colour at both ends and there are at most $\Delta + 1$
+colours (7 in 3D, 3 on the curves of 2D).
+
+\noindent \emph{Measured} (2026-12-17, \fn{bench\_part\_remesh.c},
+\fn{STEADY=10}: the steady case, $10^5$ triangles a process (weak), each
+step an advection, splits, collapses, flips and one
+\fn{hm\_smooth\_project ()}, timed alone as the slowest process's
+time; \fn{STEADY\_SP=1} keeps and repairs the colouring, \fn{STEADY\_SP=2}
+drops every colour before the call, so all are coloured again; one run
+each, steps 1 to 9, step 0 colouring everything in both).
+Table~\ref{cb:tab:repair}.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{rrrrrr}
+    \toprule
+    npe & \multicolumn{2}{c}{points coloured a step} &
+      \multicolumn{2}{c}{time a call (s)} & saved \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5}
+      & repaired & all & repaired & all & \\
+    \midrule
+    1 & 1\,772  & 137\,643   & 0.401 & 0.419 & 4\,\% \\
+    2 & 5\,736  & 273\,639   & 0.496 & 0.513 & 3\,\% \\
+    4 & 7\,843  & 549\,371   & 0.601 & 0.634 & 5\,\% \\
+    8 & 22\,984 & 1\,093\,328 & 0.812 & 0.892 & 9\,\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{The colour repair against colouring every point again, a
+    step of the steady case, means over steps 1 to 9.}
+  \label{cb:tab:repair}
+\end{table}
+
+\begin{itemize}[nosep]
+  \item The repair colours 1 to 2\,\% of the points, and fewer as the
+    mesh settles (on 8 processes 60\,181 at step 1, 6\,476 at step 9;
+    on 1, 542 at step 9).
+  \item The time saved is the colouring's, 0.02 to 0.08~s a call: 4 to
+    9\,\% of \fn{hm\_smooth\_project ()}, most on 8 processes, where the
+    full colouring's 20 or so rounds each wait for the slowest peer.
+    The rest is the two passes themselves.
+  \item The repaired colouring holds 7 or 8 colours, the full one 7: a
+    repair picks the least colour free at a point, not the colours of a
+    fresh order, and stays within $\Delta + 1$.
+  \item The meshes differ between the modes after step 1 (the colours
+    order the moves), so the counts of splits, collapses and flips
+    differ by under 1\,\%.
+\end{itemize}
 
 A step's moves then take one exchange, the repair's few rounds, and
 $k$ rounds a pass, $k \le \Delta + 1$: a number that does not depend on
