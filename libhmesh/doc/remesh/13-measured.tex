@@ -2131,3 +2131,194 @@ $npe$); dotted, ideal.}
     14 on 8 processes in the weak run, 8 on 2 with the volume (splits
     refused at the end, the returned count).
 \end{itemize}
+
+% ======================================================================
+\section{Predicted against measured, 2026-12-17}
+\label{pr:sec:predicted}
+
+The runs of section~\ref{pr:sec:remesh-scaling} against the cost model
+(\ref{sc:eq:cost}) of chapter~\ref{ch:scalability}, term by term: what the
+partition (imbalance, cut), the machine and the messages explain, and what
+is left. Fitted on the strong run, then used to predict the weak run.
+
+\textbf{The machine alone} (\fn{CONTROL=1}: $p$ independent one-process
+copies at once, each pinned to a core, nothing exchanged; the weak run's
+mesh, 0.5\,M edges a copy; three runs, the median of the copies' mean
+time). The slowdown $s(p)$ against one copy:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  copies at once & 1 & 2 & 4 & 8 \\
+  \midrule
+  \fn{remesh}, 0.5\,M edges (s) & 4.22 & 4.30 & 4.78 & 5.62 \\
+  $s(p)$, \fn{remesh} / \fn{remeshvol} & 1 / 1 & 1.017 / 1.022 &
+    1.132 / 1.137 & 1.329 / 1.337 \\
+  strong mesh, 1.94\,M edges a copy: $s(p)$ & 1 / 1 & 1.022 / 1.034 &
+    1.123 / 1.139 & -- \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The laptop's clock falls and its memory is shared as cores are
+busied: a third on 8. The strong mesh's copies (1.5\,GB each; eight do not
+fit in 14\,GB) agree within 1\,\% on 2 and 4; the weak copies, about the
+strong run's own share a process on 4 and 8, are used throughout.
+
+\textbf{The decomposition.} With $\gamma$ the time an operation on one
+process (strong: 8.22\,$\mu$s, 17.66\,s for 2\,147\,923 operations), the
+operations of the busiest process taken as its share of the edges times
+the operations an edge, $w_{\max} = n_{\max} M / N$:
+\[
+T(p) = \underbrace{\gamma \frac{M}{p}}_{\text{ideal}}
+  \cdot \iota \cdot s(p) \cdot (1 + \kappa) + T_{\rm MPI},
+\]
+$\iota = p\, n_{\max} / N$ the imbalance (the per-rank edges),
+$T_{\rm MPI}$ the time in MPI calls (the mean over the processes, waits
+included), and $\kappa$ what is left: work outside MPI that the
+partitioned calls do and one process does not. Strong run, seconds,
+each term added to the one above:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{\fn{remesh}} & \multicolumn{3}{c}{\fn{remeshvol}} \\
+  $p$ & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  ideal $T(1)/p$ & 8.83 & 4.42 & 2.21 & 14.13 & 7.07 & 3.53 \\
+  $+$ imbalance ($\iota = 1.002, 1.088, 1.173$) & 8.85 & 4.80 & 2.59 &
+    14.16 & 7.69 & 4.15 \\
+  $+$ the machine ($s(p)$) & 9.00 & 5.44 & 3.44 & 14.47 & 8.74 & 5.54 \\
+  $+$ time in MPI & 9.09 & 5.97 & 4.01 & 14.57 & 9.57 & 6.46 \\
+  measured & 11.62 & 7.04 & 4.54 & 17.62 & 10.68 & 7.03 \\
+  \midrule
+  left, $\kappa\, s\, \iota\, \gamma M/p$ & 2.53 & 1.07 & 0.53 & 3.05 & 1.11
+    & 0.57 \\
+  $\kappa$ & 0.28 & 0.20 & 0.15 & 0.21 & 0.13 & 0.10 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=1.6cm},
+    width=0.46\linewidth, height=0.42\linewidth, ybar stacked,
+    /pgf/bar width=14pt, symbolic x coords={2,4,8}, xtick=data,
+    xlabel={processes $p$}, ylabel={time (s)}, ymin=0,
+    enlarge x limits=0.25, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, fill=white,
+      fill opacity=0.85, text opacity=1}, legend cell align=left,
+    reverse legend]
+  \nextgroupplot[title={\small \fn{remesh}}, ymax=12.5,
+    legend pos=north east]
+  \addplot[fill=gray!35, draw=gray!70] coordinates {(2,8.83) (4,4.42)
+    (8,2.21)};
+  \addlegendentry{ideal $T(1)/p$}
+  \addplot[fill=orange!45, draw=orange!70!black] coordinates {(2,0.02)
+    (4,0.38) (8,0.38)};
+  \addlegendentry{imbalance}
+  \addplot[fill=blue!25, draw=blue!60!black] coordinates {(2,0.15)
+    (4,0.64) (8,0.85)};
+  \addlegendentry{the machine}
+  \addplot[fill=green!35, draw=green!50!black] coordinates {(2,0.09)
+    (4,0.53) (8,0.57)};
+  \addlegendentry{in MPI}
+  \addplot[fill=red!35, draw=red!60!black] coordinates {(2,2.53)
+    (4,1.07) (8,0.53)};
+  \addlegendentry{left ($\kappa$)}
+  \nextgroupplot[title={\small \fn{remeshvol}}, ymax=19]
+  \addplot[fill=gray!35, draw=gray!70] coordinates {(2,14.13) (4,7.07)
+    (8,3.53)};
+  \addplot[fill=orange!45, draw=orange!70!black] coordinates {(2,0.03)
+    (4,0.62) (8,0.62)};
+  \addplot[fill=blue!25, draw=blue!60!black] coordinates {(2,0.31)
+    (4,1.05) (8,1.39)};
+  \addplot[fill=green!35, draw=green!50!black] coordinates {(2,0.10)
+    (4,0.83) (8,0.92)};
+  \addplot[fill=red!35, draw=red!60!black] coordinates {(2,3.05)
+    (4,1.11) (8,0.57)};
+\end{groupplot}
+\end{tikzpicture}
+\caption{The strong run's time (section~\ref{pr:sec:remesh-scaling}) split
+by the cost model: the ideal share, then what the imbalance, the machine
+(the control runs), the time in MPI and the rest add. The bars' tops are
+the measured times.}
+\label{pr:fig:predicted}
+\end{figure}
+
+\textbf{What it says.}
+\begin{itemize}
+  \item \emph{On 8 processes} the 2.33\,s over the ideal (\fn{remesh})
+    are: the machine 0.85\,s, the imbalance 0.38, the time in MPI 0.57,
+    the rest 0.53. Only the time in MPI, a quarter, is communication;
+    the partition's imbalance is a sixth; the laptop itself the largest
+    part, which a cluster node would not pay in the same way.
+  \item \emph{The cut does not show yet.} Chapter~\ref{ch:scalability}'s
+    term $\beta c_{\max}$ needs a cost growing with the copies a process
+    holds. The busiest process's copies are flat over 2 to 8 (17\,200,
+    19\,400, 18\,700 edges: corollary~\ref{sc:cor:cutp} is not reached
+    while each part is a large piece of $\Gamma$), and the rest falls by
+    half for each doubling of $p$, as the work does, not the cut: it is
+    work an operation the partitioned path adds (ownership tests, the id
+    maps, the held set's lookups, the colouring), $\kappa = 0.28$ to
+    0.15 of the work, 0.21 to 0.10 with the volume. Its fall with $p$ may
+    be the cache: one process's 1.94\,M edges run 4\,\% slower an
+    operation than 0.5\,M (8.22 against 7.92\,$\mu$s), and $\gamma$ is
+    taken from the largest.
+  \item \emph{The time in MPI} grows with the messages (645, 3619,
+    15\,363 on 2, 4, 8) more than with the bytes (46, 109, 185\,MB): the
+    peers a process has, and the waits for the slowest (the mean over
+    the processes; the most loaded waits least).
+\end{itemize}
+
+\textbf{The weak run, predicted.} The same model with the weak run's own
+$\gamma$ (7.92\,$\mu$s an operation, its one-process run), its per-rank
+edges and operations, its time in MPI, and $\kappa$ taken from the strong
+run at the same $p$:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{\fn{remesh}} & \multicolumn{3}{c}{\fn{remeshvol}} \\
+  $p$ & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  ideal $T(1)/p$ (the operations a process) & 4.90 & 4.26 & 4.68 & 7.88 &
+    6.89 & 7.66 \\
+  $+$ imbalance, machine, MPI & 5.04 & 5.76 & 8.48 & 8.17 & 9.32 & 13.87 \\
+  predicted, with $\kappa$ & 6.45 & 6.79 & 9.60 & 9.88 & 10.40 & 15.09 \\
+  measured & 5.46 & 7.10 & 9.23 & 8.65 & 10.79 & 14.51 \\
+  \midrule
+  error, with $\kappa$ & $+18$\,\% & $-4$\,\% & $+4$\,\% & $+14$\,\% &
+    $-4$\,\% & $+4$\,\% \\
+  error, without $\kappa$ & $-8$\,\% & $-19$\,\% & $-8$\,\% & $-6$\,\% &
+    $-14$\,\% & $-4$\,\% \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Within 4\,\% on 4 and 8 processes. On 2 the prediction is 14
+to 18\,\% high: that mesh makes 1.54 operations an edge (1.06 to 1.11 for
+the others) and more of them are splits, the cheapest; one $\gamma$ for
+all operations does not hold across meshes of different mixes, and the
+benchmark does not count operations a process by kind.
+
+\textbf{Beyond 8, what the model predicts.} Not measurable on this
+machine; three bounds for the strong mesh (1.94\,M edges), each alone:
+\begin{itemize}
+  \item the time in MPI: if it stayed at 0.57\,s (\fn{remesh}), the
+    speedup could not pass $17.66/0.57 \approx 31$; it grew from 2 to 8
+    with the messages, so the bound is likely lower;
+  \item the partition's unit (remark~\ref{sc:rem:unit}): with families
+    of leaves never cut, about 34\,000 edges each, the speedup cannot
+    pass $N/u \approx 57$;
+  \item the cut (corollary~\ref{sc:cor:cutp}): 4.4\,\% of a process's
+    edges on 64, 12\,\% on 512; with the copies at 5.4\,\% costing
+    little on 8, this is not the first limit.
+\end{itemize}
+The first limits are thus the messages and the waits (the rounds), then
+the tree's granularity near $\Gamma$; the edge cut itself comes later.
+These are predictions from runs on at most 8 cores.
