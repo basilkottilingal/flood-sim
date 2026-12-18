@@ -126,6 +126,9 @@ int MPI_Waitall (int n, MPI_Request * req, MPI_Status * st)
 /* the input of the last sum of one long: a call's own count, as every
    partitioned remeshing call ends with hm_part_reduce_sum (made) */
 static long last_sum = 0;
+static long mine_count = -1;          /* a call's own count when the call
+                                         gives it (hm_remesh ()), else the
+                                         last sum's input */
 
 int MPI_Allreduce (const void * a, void * b, int n, MPI_Datatype type,
                    MPI_Op op, MPI_Comm comm)
@@ -399,11 +402,11 @@ static void stop (Mark * k, const char * name, long made)
   }
   /* each rank's owned and held edges at the start and its own count (the
      advection's and the refresh's are not ones), checked against the
-     total. hm_remesh () sums its counts inside, its last sum is of the
-     edges left: no count a rank, "-" */
-  int counted = strcmp (name, "advect") && strcmp (name, "refresh") &&
-    strncmp (name, "remesh", 6);
-  long mine[3] = { k->edges, k->held, last_sum }, * all = NULL;
+     total */
+  int counted = strcmp (name, "advect") && strcmp (name, "refresh");
+  long mine[3] = { k->edges, k->held,
+                   mine_count >= 0 ? mine_count : last_sum }, * all = NULL;
+  mine_count = -1;
   if (rank == 0)
     all = malloc ((size_t) 3 * npe * sizeof (long));
   PMPI_Gather (mine, 3, MPI_LONG, all, 3, MPI_LONG, 0, MPI_COMM_WORLD);
@@ -575,12 +578,31 @@ int main (int argc, char ** argv)
     start (&k);
     n = hm_remesh (M, l2, its, vol, &rc);
     long ops = rc.split + rc.collapse + rc.flip + rc.smooth + rc.project;
-    if (rank == 0)
+    /* each process's operations by kind (counts->mine) */
+    long km[5] = { rc.mine.split, rc.mine.collapse, rc.mine.flip,
+                   rc.mine.smooth, rc.mine.project }, * ka = NULL;
+    mine_count = km[0] + km[1] + km[2] + km[3] + km[4];
+    stop (&k, vol ? "remeshvol" : "remesh", ops);
+    if (rank == 0)                    /* after the timer */
       printf ("npe=%d remesh its=%d volume=%d left=%ld splits=%ld "
               "collapses=%ld flips=%ld smoothed=%ld projected=%ld "
               "unbalanced=%g\n", npe, its, vol, n, rc.split, rc.collapse,
               rc.flip, rc.smooth, rc.project, rc.unbalanced);
-    stop (&k, vol ? "remeshvol" : "remesh", ops);
+    if (rank == 0)
+      ka = malloc ((size_t) 5 * npe * sizeof (long));
+    PMPI_Gather (km, 5, MPI_LONG, ka, 5, MPI_LONG, 0, MPI_COMM_WORLD);
+    if (rank == 0) {
+      const char * kind[5] = { "split", "collapse", "flip", "smooth",
+                               "project" };
+      for (int i = 0; i < 5; i++) {
+        printf ("npe=%d op=%s per_rank=%s ", npe, vol ? "remeshvol" :
+                "remesh", kind[i]);
+        for (int r = 0; r < npe; r++)
+          printf ("%s%ld", r ? "," : "", ka[5 * r + i]);
+        printf ("\n");
+      }
+      free (ka);
+    }
     long bad = n < 0 || hm_check (M) != 0;
     PMPI_Allreduce (&bad, &all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
     if (rank == 0)

@@ -1850,7 +1850,8 @@ long hm_remesh (Hmesh * M, double L, int iterations, int volume,
   if (M->part)
     return part_remesh (M->part, L, iterations, volume, c);
 #endif
-  HmRemeshCounts z = { 0, 0, 0, 0, 0, 0 };
+  HmRemeshCounts z;
+  memset (&z, 0, sizeof z);
   if (!c)
     c = &z;
   *c = z;
@@ -1870,6 +1871,9 @@ long hm_remesh (Hmesh * M, double L, int iterations, int volume,
      again */
   c->split += hm_split_long (M, lmax);
   hm_ref_free (R);
+  c->mine.split = c->split, c->mine.collapse = c->collapse;
+  c->mine.flip = c->flip, c->mine.smooth = c->smooth;
+  c->mine.project = c->project;
   long over = 0;
   hm_foreach (M, 1, e)
     over += edge_length (M, e) > lmax;
@@ -2453,6 +2457,7 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
       fprintf (stderr, "hmesh-remesh: rank %d: the moves went wrong\n", me);
     return -1;
   }
+  P->mine += moved;
   return hm_part_reduce_sum (moved);
 }
 
@@ -2714,10 +2719,11 @@ static long part_smooth_project (HmPart * P, double lambda,
                                  long * projected)
 {
   Hmesh * M = P->M;
-  long s, p;
+  long s, p, m0 = P->mine;
   if (M->dim < 1 || M->dim > 2 ||
       !(lambda <= (M->dim == 2 ? 0.75 : 0.5))) {
     s = part_smooth (P, lambda, keep);
+    P->mine_smooth = P->mine - m0;
     p = s < 0 ? 0 : part_project (P, R, keep);
   }
   else {
@@ -2726,6 +2732,7 @@ static long part_smooth_project (HmPart * P, double lambda,
     P->ncolour = ncolour;
     s = ncolour < 0 ? -1 :
       part_smooth_moves (P, lambda, keep, M->colour, ncolour);
+    P->mine_smooth = P->mine - m0;
     p = s < 0 ? -1 : part_project_moves (P, R, keep, M->colour, ncolour);
   }
   if (projected)
@@ -4060,6 +4067,7 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax,
                me);
     return -1;
   }
+  P->mine += made;
   return hm_part_reduce_sum (made);
 }
 
@@ -4414,6 +4422,7 @@ static long part_flip_valence (HmPart * P, int sweeps, int owe,
       fprintf (stderr, "hmesh-remesh: rank %d: the flips went wrong\n", me);
     return -1;
   }
+  P->mine += made;
   return hm_part_reduce_sum (made);
 }
 
@@ -4759,6 +4768,7 @@ static long part_split_long (HmPart * P, double lmax)
                me);
     return -1;
   }
+  P->mine += made;
   return hm_part_reduce_sum (made);
 }
 
@@ -4775,7 +4785,8 @@ static long part_remesh (HmPart * P, double L, int iterations, int volume,
                          HmRemeshCounts * c)
 {
   Hmesh * M = P->M;
-  HmRemeshCounts z = { 0, 0, 0, 0, 0, 0 };
+  HmRemeshCounts z;
+  memset (&z, 0, sizeof z);
   if (!c)
     c = &z;
   *c = z;
@@ -4788,14 +4799,20 @@ static long part_remesh (HmPart * P, double L, int iterations, int volume,
      and renumbered with the point (zero between the calls) */
   int owe = keep ? hm_field_new (M, 0, "hm_remesh owe", 1,
                                  sizeof (double)) : -1;
-  long n, bad = keep && owe < 0;
+  long n, bad = keep && owe < 0, m;  /* m: this process's count before a
+                                        call; the give-backs' moves are
+                                        not counted */
   for (int it = 0; it < iterations && !bad; it++) {
+    m = P->mine;
     bad |= (n = part_split_long (P, lmax)) < 0, c->split += n;
+    c->mine.split += P->mine - m, m = P->mine;
     if (!bad)
       bad |= (n = part_collapse_short (P, lmin, lmax, keep)) < 0,
         c->collapse += n;
+    c->mine.collapse += P->mine - m, m = P->mine;
     if (!bad && M->dim == 2)
       bad |= (n = part_flip_valence (P, 10, owe, &unb)) < 0, c->flip += n;
+    c->mine.flip += P->mine - m;
     if (!bad && P->deferred) {       /* the calls above ended with the
                                         compaction alone: the moves need
                                         the held sets */
@@ -4806,14 +4823,20 @@ static long part_remesh (HmPart * P, double L, int iterations, int volume,
       bad |= part_give_back (P, owe, &unb);
     if (!bad && !keep) {
       long projected = 0;
+      m = P->mine;
       bad |= (n = part_smooth_project (P, 0.5, R, NULL, &projected)) < 0;
       c->smooth += n, c->project += projected;
+      c->mine.smooth += P->mine_smooth;
+      c->mine.project += P->mine - m - P->mine_smooth;
     }
     else if (!bad) {                 /* the smoothing keeps the volume */
       int pb = 0;
+      m = P->mine;
       bad |= (n = part_smooth (P, 0.5, NULL)) < 0, c->smooth += n;
+      c->mine.smooth += P->mine - m, m = P->mine;
       if (!bad)
         n = part_project_volume (P, R, owe, &pb), c->project += n;
+      c->mine.project += P->mine - m;
       bad |= pb || n < 0;
       if (!bad)
         bad |= part_give_back (P, owe, &unb);
@@ -4824,8 +4847,10 @@ static long part_remesh (HmPart * P, double L, int iterations, int volume,
       hm_field_free (M, owe);
     c->unbalanced = hm_part_reduce_sum_double (unb);
   }
+  m = P->mine;
   if (!bad)                          /* the bound again */
     bad |= (n = part_split_long (P, lmax)) < 0, c->split += n;
+  c->mine.split += P->mine - m;
   if (!bad && P->deferred) {
     hm_part_set_owners (P);
     bad |= hm_part_refresh (P) != 0;

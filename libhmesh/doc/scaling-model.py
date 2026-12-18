@@ -13,8 +13,10 @@
 #     the processes); what is left is kappa s iota gamma M / p;
 #   - the weak run predicted with kappa from the strong run at the same p.
 # gamma is a set's one-process time over its operations (M, the sum of
-# hm_remesh ()'s counts); the busiest process's operations are taken as
-# n_max M / N (its edges at the start, times the operations an edge).
+# hm_remesh ()'s counts). The busiest process's operations: from the
+# per-rank counts (counts->mine, "per_rank=made") when the outputs have
+# them, else taken as n_max M / N (its edges at the start, times the
+# operations an edge).
 # Standard library only.
 import glob, os, re, statistics, sys
 
@@ -36,11 +38,15 @@ def run (mode, v, p):
         h = [int (x) for x in re.search (rf'op={op} per_rank=held '
                                          rf'([\d,]+)', s)[1].split (',')]
         ok = re.search (r'check=ok', s) is not None
+        mm = re.search (rf'op={op} per_rank=made ([\d,]+)\n', s)
+        mine = [int (x) for x in mm[1].split (',')] if mm else []
+        total = int (re.search (rf'op={op} time=.* made=(\d+)', s)[1])
+        wmax = max (mine) if mine and sum (mine) == total else None
         rows.append (dict (T = float (m[1]), mpi = float (m[2]),
                            M = int (m[4]), bytes = int (m[6]),
                            msgs = int (m[7]), N = sum (e), nmax = max (e),
                            copies = max (a - b for a, b in zip (h, e)),
-                           ok = ok))
+                           wmax = wmax, ok = ok))
     if not rows:
         return None
     rows.sort (key = lambda r: r['T'])
@@ -100,7 +106,8 @@ for m in ('strong', 'weak'):
         for p in P[1:]:
             r = d[p]
             ideal = g * r['M'] / p
-            iota = p * r['nmax'] / r['N']
+            iota = p * (r['wmax'] / r['M'] if r['wmax'] is not None
+                        else r['nmax'] / r['N'])
             imb = ideal * iota
             slow = imb * s[v][p]
             mpi = slow + r['mpi']

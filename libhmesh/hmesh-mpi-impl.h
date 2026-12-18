@@ -40,6 +40,9 @@
        (repaired), over every process; for tests and benchmarks */
     int        ncolour, colour_rounds;  /* rounds of the least colour */
     long       recoloured;
+    long       mine, mine_smooth;  /* this process's count so far, added
+                                      to by every loop; the smoothing's
+                                      share of the last smooth+project */
   };
 
   void hm_part_hash_build (HmPart * P);

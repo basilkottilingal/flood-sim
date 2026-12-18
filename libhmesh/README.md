@@ -1057,11 +1057,18 @@ unbalanced` to rounding (its last bits may depend on the number of
 processes). The debt never crosses a smoothing: a smoothed point may
 change owner, and the new owner's copy would be stale.
 
+The counts are summed over the processes; `counts->mine` holds this
+process's share of each kind (`split`, `collapse`, `flip`, `smooth`,
+`project`: the operations its rounds made, the give-backs' moves not
+counted), the totals on one process. Each loop adds its own count to
+`P->mine` before its last sum; `hm_remesh ()` takes the differences.
+
 | tested (`test_part_remesh.c`, 2D and 3D, 1-4 processes) | result |
 |---|---|
 | `hm_remesh (M, L, 2, 0)`: the mesh against one process's | bit for bit |
 | `hm_remesh (M, L, 2, 1)`: the mesh against one process's | bit for bit |
 | the volume, `|V after - V before - unbalanced| / V` | 3.7e-16 (2D), 5e-14 (3D) |
+| `counts->mine`, each kind summed over the processes | the total, none below 0 |
 
 The single operations (`hm_split`, `hm_collapse`, `hm_flip`,
 `hm_collapse_point`) are internal now (`hmesh-remesh-impl.h`): one edge

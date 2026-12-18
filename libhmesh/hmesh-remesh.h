@@ -238,7 +238,10 @@
   .. exactly). A flip is never undone: a give back refused (a turn, the
   .. box) goes to counts->unbalanced, so V after = V before + unbalanced,
   .. to rounding. unbalanced is summed over the processes, its last bits
-  .. may depend on their number. The single operations (hm_split (),
+  .. may depend on their number. The counts are summed over the
+  .. processes; counts->mine holds this process's share of each (the
+  .. operations its rounds made; the give backs' moves not counted), the
+  .. same as the totals on one process. The single operations (hm_split (),
   .. hm_collapse (), hm_flip (), internal) refuse a partitioned mesh
   .. (HM_NONE, nothing changed): only rounds tell every owner.
   ..
@@ -283,8 +286,11 @@
                               const unsigned char * keep, long * projected);
 
   typedef struct {
-    long   split, collapse, flip, smooth, project;
+    long   split, collapse, flip, smooth, project;   /* all processes */
     double unbalanced;                 /* volume not given back */
+    struct {                           /* this process's share: the */
+      long split, collapse, flip, smooth, project;   /* owner's ops */
+    } mine;
   } HmRemeshCounts;
   long     hm_remesh (Hmesh * M, double L, int iterations, int volume,
                       HmRemeshCounts * counts);

@@ -642,6 +642,24 @@ static void deferred_refresh (HmPart * P, const char * when)
 
 /* after moves of points: the count, the invariants, one process's mesh,
    the held sets */
+/* each process's share of hm_remesh ()'s counts: none below 0, summed
+   over the processes each kind's total */
+static void check_mine (const HmRemeshCounts * rc, const char * what)
+{
+  long m[5] = { rc->mine.split, rc->mine.collapse, rc->mine.flip,
+                rc->mine.smooth, rc->mine.project }, t[5],
+    all[5] = { rc->split, rc->collapse, rc->flip, rc->smooth,
+               rc->project };
+  const char * kind[5] = { "splits", "collapses", "flips", "smoothed",
+                           "projected" };
+  MPI_Allreduce (m, t, 5, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+  for (int k = 0; k < 5; k++) {
+    CHECK (m[k] >= 0, "%s: %ld %s on this process", what, m[k], kind[k]);
+    CHECK (t[k] == all[k], "%s: %s summed over the processes %ld, not "
+           "%ld", what, kind[k], t[k], all[k]);
+  }
+}
+
 static void check_moves (HmPart * P, Hmesh * M, long n, const char * ref,
                          const char * when)
 {
@@ -1048,6 +1066,7 @@ int main (void)
     CHECK (n >= 0, "hm_remesh: %ld", n);
     check_moves (P, M, rc.split + rc.collapse + rc.flip + rc.smooth +
                  rc.project, base ? ref[9] : NULL, "remesh");
+    check_mine (&rc, "remesh");
     if (rank == 0)
       printf ("remesh: %ld splits, %ld collapses, %ld flips, %ld "
               "smoothed, %ld projected, %ld edges left above 4L/3\n",
@@ -1066,6 +1085,7 @@ int main (void)
     double vb = volume (P, M);
     check_moves (P, M, rc.split + rc.collapse + rc.flip + rc.smooth +
                  rc.project, base ? ref[10] : NULL, "remesh, volume");
+    check_mine (&rc, "remesh, volume");
     double err = fabs (vb - va - rc.unbalanced) / fabs (va);
     CHECK (err < 1e-12, "remesh, volume: %g -> %g, unbalanced %g "
            "(relative error %g)", va, vb, rc.unbalanced, err);
