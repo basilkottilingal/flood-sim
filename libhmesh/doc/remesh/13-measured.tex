@@ -2328,3 +2328,259 @@ machine; three bounds for the strong mesh (1.94\,M edges), each alone:
 The first limits are thus the messages and the waits (the rounds), then
 the tree's granularity near $\Gamma$; the edge cut itself comes later.
 These are predictions from runs on at most 8 cores.
+
+% ======================================================================
+\section{Two more tests, discussed (2026-12-18)}
+\label{pr:sec:twotests}
+
+Two proposals, weighed before any run: (a) weak scaling by a cloud of
+spheres rather than a finer sphere; (b) the tree cut by the mesh's edges
+(or triangles) a leaf rather than its points. Not run.
+
+\subsection{(a) Weak scaling by the number of manifolds}
+\label{pr:sec:cloud}
+
+\textbf{The test.} $K = k_0\, p$ disjoint spheres of one radius $r$, each
+meshed alike ($n_0$ edges, spacing $h$), their centres on a jittered
+lattice of spacing $\lambda > 2r$ filling a region $\Omega_K$ of volume
+$K\lambda^3$, which grows with $p$ inside the fixed domain; the tree
+weighted by the mesh as now. The front-tracking case of a cloud of
+bubbles or droplets.
+
+\textbf{Against the present weak run}, which refines one sphere
+($N \propto p$ at fixed $r$, so $h \propto p^{-1/2}$):
+\begin{itemize}
+  \item the curvature a spacing, $h/r$, falls with $p$ there, so the
+    operations an edge change (1.06 to 1.54 in
+    section~\ref{pr:sec:predicted}, the cause of the 14 to 18\,\% miss on
+    2): with spheres, $h/r$ is fixed, and so is the mix;
+  \item the tree must refine with $h$ there (edges shorter than their
+    cells), so its depth changes with $p$: with spheres it does not;
+  \item the parts shrink in space there ($\ell \propto p^{-1/3}$ in the
+    fixed domain), and with them the held bands and the tree around
+    them; with spheres a part keeps its size.
+\end{itemize}
+
+\begin{proposition}[the cut of a cloud]
+\label{pr:prop:cloud}
+Let the parts in $\Omega_K$ be regions of diameter about $\ell$ with
+$|\partial Q| \le \kappa_Q \ell^2$, $\ell \gg \lambda$, and the spheres'
+centres uniform at density $\lambda^{-3}$. A sphere is cut iff a part's
+boundary passes within $r$ of its centre, and a cut sphere is cut along
+about $2\pi r/h$ edges, of its $n_0 \simeq c_0 (r/h)^2$. Then
+\[
+\bar\rho \simeq \frac{\kappa_Q\, 2r\, \ell^2}{\ell^3}\cdot
+\frac{2\pi r/h}{c_0 (r/h)^2}
+= \frac{4\pi \kappa_Q}{c_0}\,\frac{h}{\ell},
+\qquad
+\ell \simeq \Bigl(\frac{|\Omega_K|}{p}\Bigr)^{1/3} = (k_0
+\lambda^3)^{1/3}:
+\]
+constant in $p$. Refining one sphere instead, $\bar\rho \simeq C\, \bar
+n^{-1/2}$ at fixed $\bar n$ (corollary~\ref{sc:cor:cutp}) is constant
+too, but the cut edges a process, $\bar\rho\,\bar n$, are spread over a
+part of $\Gamma$ whose boundary is a curve of length $\propto \bar
+n^{1/2} h$, while the cloud's cut is a few great circles a part.
+\end{proposition}
+
+\begin{proof}
+The cut spheres are those whose centres lie in the shell of width $2r$
+around $\partial Q$: $2r\,|\partial Q|$ of volume, $\lambda^{-3}$ a unit,
+against $|Q|/\lambda^3$ spheres in $Q$. A plane through a sphere meets it
+in a circle of length at most $2\pi r$, crossed by about $2\pi r/h$
+edges.
+\end{proof}
+
+\noindent \emph{When $\ell < 2r$} (many processes, few spheres a
+process) every sphere is cut, and the cloud behaves as the refined
+sphere's small-part regime. So the test should keep $k_0$ spheres a
+process with $(k_0 \lambda^3)^{1/3} \gg 2r$, say $k_0 \ge 8$.
+
+\textbf{What it would show}, by (\ref{sc:eq:eff}): with $\bar\rho$,
+$\iota$ and the mix fixed, the efficiency is set by the machine $s(p)$,
+the rounds and the waits, and $\kappa$, the extra work the partitioned
+path does; the rounds a call are those of one sphere (the components are
+independent, so the rounds go by the worst one), so $R$ should not grow.
+It isolates what section~\ref{pr:sec:predicted} could not: the cost of a
+process's peers and the rounds, the cut held fixed.
+
+\textbf{Its limits.} It is the friendly case: a cloud of separate
+components with little cut. It does not replace the refined sphere,
+which stresses a connected interface; the two together bound the
+behaviour. And clouds in earnest coalesce and break up, which
+\fn{hm\_remesh ()} does not do (topology is kept).
+
+\textbf{Is it a good test?} Yes: a weak run with one variable (the count
+of components), no change of resolution, tree depth or mix; prediction,
+by proposition~\ref{pr:prop:cloud} and the model of
+section~\ref{pr:sec:predicted}: $T(p) \approx s(p)\,(1 + \kappa)\,
+\iota\, T(1) + T_{\rm MPI}(p)$ with $T_{\rm MPI}$ growing only with the
+peers (at most 26 in 3D). What it needs: an initial mesh of $K$ spheres
+(\fn{hm\_from\_function} with $f = \min_i (|x - c_i| - r)$, or $K$ copies
+added with \fn{hm\_add}), and the tree refined around each.
+
+\subsection{(b) The tree cut by edges or triangles}
+\label{pr:sec:edgeweight}
+
+\textbf{The proposal.} The benchmark weights a leaf by 1 and the mesh
+points in it (\fn{tree\_mpi\_partition (w)}); weight it instead by the
+edges (or triangles) it owns, as the work is done on edges.
+
+\begin{proposition}[points, edges and triangles a leaf]
+\label{pr:prop:euler}
+On a closed triangulated surface, $V - E + F = \chi$ and $2E = 3F$, so
+$E = 3(V - \chi)$, $F = 2(V - \chi)$. For the points $V_q$ of a leaf
+$q$, with each edge counted at its lower point and each triangle at its
+lowest (a rule of positions, so independent of the partition),
+\[
+E_q = 3 V_q + \delta_q, \qquad |\delta_q| \le c\, (\sqrt{V_q} + d_q),
+\]
+$d_q$ the sum over the leaf's points of $|{\rm val}(v) - 6|$, and $c$ a
+constant: the edges counted at a point are half its edges ($\tfrac12
+{\rm val}(v)$, 3 on average), off by the points along the leaf's boundary
+(a curve of $O(\sqrt{V_q})$ points) where the lower point is outside.
+\end{proposition}
+
+\begin{proof}
+Summing $\tfrac12 {\rm val}(v)$ over the leaf counts each inner edge once;
+the lower-point rule moves edges across the leaf's boundary only, and
+those are $O(\sqrt{V_q})$; ${\rm val}(v) = 6 + ({\rm val}(v) - 6)$.
+\end{proof}
+
+\begin{corollary}[the two partitions]
+\label{pr:cor:euler}
+A process's share of the weight differs between the weights $V$ and $E/3$
+by at most $\sum_{q} |\delta_q| / 3$ over its leaves, a relative
+$O(V_q^{-1/2})$ a leaf and less over many leaves (the boundary terms of
+neighbouring leaves cancel in sign). In the strong run of
+chapter~\ref{ch:measured}, about 1400 points a leaf: a few per cent a
+leaf, under one per cent a process. The partitions by points and by edges
+are the same to the weight of one leaf.
+\end{corollary}
+
+\noindent So weighting by edges would not change the measured imbalance
+($\iota = 1.002, 1.088, 1.173$ on 2, 4, 8). Its cause is elsewhere:
+
+\begin{proposition}[the imbalance is the unit's]
+\label{pr:prop:unit}
+libb-amr cuts the Morton list of leaves into units, a family of sibling
+leaves never split (\fn{unit\_at ()}, \fn{tree-mpi.c}: so that the next
+coarsening stays on one process), each unit to the process whose share
+holds its first leaf. With unit weights at most $u$,
+\[
+1 \le \iota \le 1 + \frac{u}{\bar n}.
+\]
+\end{proposition}
+
+\begin{proof}
+Each cut moves by less than one unit from the ideal prefix sum.
+\end{proof}
+
+\noindent In the strong run a family of 8 leaves holds about 34\,000
+edges on average (remark~\ref{sc:rem:unit}): $u/\bar n$ is 0.035, 0.070,
+0.14 on 2, 4, 8, and the measured $\iota - 1$ is 0.002, 0.088, 0.173: the
+bound's size and trend (the heaviest family is above the mean, and the
+cut can land well, as on 2). The weight does not enter.
+
+\textbf{What would help instead.}
+\begin{enumerate}
+  \item \emph{Smaller units}: leaves rather than families as units
+    ($u$ about 4300 edges: $\iota \le 1.02$ on 8), at the cost of a
+    coarsening that spans processes, a change of libb-amr's partition
+    (its decision); or a tree finer near $\Gamma$, so that a leaf holds
+    fewer edges.
+  \item \emph{The work as the weight}: the operations a leaf will make,
+    not its edges. The work concentrates where edges are outside the
+    band $[0.8L', 4L'/3]$; on a mesh of uneven spacing (after a
+    stretching flow) the operations an edge vary from leaf to leaf, as
+    they varied from mesh to mesh in section~\ref{pr:sec:predicted}. A
+    weight $w_q = a V_q + b\, \#\{e \text{ at } q : \ell_e \notin
+    [0.8L', 4L'/3]\}$, or the operations measured a leaf in the previous
+    call (\fn{counts->mine} gives them a process; a leaf would need a
+    counter), would follow it.
+  \item \emph{The coupled run} (remark~\ref{sc:rem:lib}): there the weight
+    must also carry the cells; a weight by edges or points alone
+    unbalances the volume's work.
+\end{enumerate}
+
+\textbf{A check without timing}: the benchmark could cut the tree with
+both weights (points, and edges by the lower-point rule) and print
+$\iota$ for each, and with families split; no timing, so no need to free
+the machine for it.
+
+% ======================================================================
+\section{The exchange: wait for each peer and decode, discussed
+  (2026-12-18)}
+\label{pr:sec:waitdecode}
+
+The proposal: in place of \fn{MPI\_Waitall ()}, wait for each peer's
+message and decode it at once, \fn{foreach (peer) \{ MPI\_Wait (peer);
+decode; \}}, so that decoding one peer's message overlaps the others'
+arrival. Weighed, not built.
+
+\textbf{As built} (\fn{exchange ()}, \fn{hmesh-mpi.c}): two passes, (1)
+each message's size (8 bytes) to and from every peer, \fn{MPI\_Waitall};
+(2) the payloads, \fn{MPI\_Waitall}. Then the caller decodes the buffers
+in the order of the peers (tags, records, entries:
+\fn{insert\_entries ()} a level at a time over all buffers).
+
+\textbf{What it would gain.} With $t_i$ the arrival of peer $i$'s payload
+and $d_i$ its decode time, the exchange and the decoding end at
+\[
+T_{\rm all} = \max_i t_i + \sum_i d_i \quad\text{(as built)}, \qquad
+T_{\rm seq} = \max_i \Bigl( t_i + \sum_{j \ge i} d_j \Bigr)
+\quad\text{(wait for each in turn)},
+\]
+and $T_{\rm all} - T_{\rm seq} \le \min \bigl( \sum_i d_i, \max_i t_i -
+t_0 \bigr)$: at most the decoding, at most the wait.
+\begin{itemize}
+  \item \emph{In a fixed order} the gain needs the messages to arrive in
+    about that order: if the first peer is the slowest, $T_{\rm seq} =
+    T_{\rm all}$.
+  \item \emph{By \fn{MPI\_Waitany} / \fn{MPI\_Waitsome}} (decode whatever
+    has arrived) the gain is the whole bound, but the order of decoding
+    changes from run to run.
+\end{itemize}
+
+\textbf{The catch: the order of decoding.}
+\begin{itemize}
+  \item A fixed order keeps the run-to-run determinism: the one merit of
+    \fn{MPI\_Wait} in turn over \fn{MPI\_Waitany}.
+  \item \fn{MPI\_Waitany} is safe only if every decoding commutes. The
+    tags' minima, the records of one round (disjoint regions) and the
+    volume's shares (sorted before they are summed) do;
+    \fn{insert\_entries ()} gives local ids in the order of arrival, and
+    later loops walk local ids: to be checked before relying on it.
+  \item Decoding a peer at a time needs each buffer whole in itself:
+    entries go as closures, so a peer's edge brings its points, but the
+    insertion is now a level at a time over all peers, and a point sent
+    by two peers must still be found once.
+\end{itemize}
+
+\textbf{The size of the prize.} On 8 processes (section~\ref{pr:sec:predicted})
+\fn{remesh} spends 0.57\,s in MPI (the mean, waits included); the
+decoding is inside the 0.53\,s of work left over ($\kappa$), with other
+work. Neither is split, so the gain is not bounded yet. The rounds'
+messages are small and bound by latency; decoding would overlap mostly in
+the refresh, whose messages are megabytes.
+
+\textbf{Larger levers in the same function}, to weigh with it:
+\begin{enumerate}
+  \item \emph{No size pass}: \fn{MPI\_Improbe} and \fn{MPI\_Mrecv} (or
+    \fn{MPI\_Probe} and \fn{MPI\_Get\_count}) on the payload, one message
+    a peer an exchange instead of two: half the latencies. The time in MPI
+    grew with the messages (645 to 15\,363 from 2 to 8 processes) far more
+    than with the bytes (46 to 185\,MB).
+  \item \emph{The overlap of work} (the optimisations of
+    chapter~\ref{ch:collapse}): post the receives, do the work near the
+    cut, send, do the interior work, then wait: real work overlapped, not
+    only decoding.
+  \item \emph{Measure first}: the decoding's time after each exchange, by
+    call (refresh, rounds), to see whether its overlap is worth having.
+\end{enumerate}
+
+\textbf{To do, later}, in this order: 1, then 3, then 2 or the decoding a
+peer at a time; the latter by \fn{MPI\_Wait} in turn (deterministic)
+unless the decoding is shown to commute, and only then by
+\fn{MPI\_Waitsome}. Either way the sends end with an \fn{MPI\_Waitall}
+before their buffers are freed.

@@ -1,0 +1,153 @@
+% remesh.tex, 15b-future (read by remesh.tex)
+
+\chapter{Future: tetrahedra, and the libraries on their own}
+\label{ch:future}
+
+Two questions that the flood simulation does not need answered, written
+down for later (2026-12-18): how far the partitioned remeshing is from a
+remesher of tetrahedra in 3D ($m = D = 3$), and what libhmesh and libb-amr
+would need to stand as libraries on their own. Nothing here is built.
+
+% ======================================================================
+\section{A remesher of tetrahedra}
+\label{fu:sec:tets}
+
+\fn{hm\_remesh ()} refuses $m > 2$. A mesh of tetrahedra filling a volume
+would be the case $d = D$ of chapter~\ref{ch:scalability}. About half of
+what is built carries over; the operations are mostly new, and the hard
+part is the tetrahedra's quality, not the parallel work.
+
+\textbf{What carries over.}
+\begin{itemize}
+  \item \emph{The storage.} Level $k$ holds the $k$-simplices, each with
+    $k+1$ halves, twins and a boundary operator, for any $k$: a mesh of
+    tetrahedra is levels 0 to 3, its boundary the halves of level 3
+    that are their own twins.
+  \item \emph{The partition.} Owners by the min rule, the held set and its
+    closures, entries a level at a time, the refresh, global ids, the
+    records: none of it assumes triangles.
+  \item \emph{The rounds.} Keys, tags, Luby's and Jones--Plassmann's
+    winners, the kept colouring and its repair
+    (proposition~\ref{cb:prop:repair}), the replays, the overlap flag. A
+    region grows (a point's star is 20 to 30 tetrahedra, against 6
+    triangles), not the logic.
+  \item \emph{The volume.} Simpler: a move of an interior point keeps the
+    total volume exactly; only the boundary's points change it, and they
+    are a surface, the case built.
+\end{itemize}
+
+\textbf{What is new}, from the least work to the most:
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{0.17\linewidth} p{0.47\linewidth} p{0.28\linewidth}@{}}
+  \toprule
+  operation & in 3D & as against the surface \\
+  \midrule
+  split & bisect every tetrahedron of the edge's shell; the record
+    $(g_a, g_b, g_p)$ unchanged & the triangles on the edge become a
+    shell: moderate \\
+  collapse & the link condition in 3D (Dey, Edelsbrunner, Guha and
+    Nekhayev~\cite{dey}), and no tetrahedron of the two stars turned or
+    flattened; orientation decided exactly near zero volume (robust
+    predicates, Shewchuk~\cite{shewchuk97}) & the region two stars of
+    tetrahedra; the tests the work \\
+  smoothing & an interior point moved by optimising the worst
+    tetrahedron of its star (Freitag~\cite{freitag97},
+    Knupp~\cite{knupp00}); a centroid step can turn one; boundary points
+    on the boundary surface & quality, not the area-weighted centroid \\
+  flips & 2-3 and 3-2 flips, edge removal ($n$ tetrahedra around an edge
+    to $2n - 4$), multi-face removal, chosen by quality (Freitag and
+    Ollivier-Gooch~\cite{freitagog97}); no valence to aim at & a family
+    in place of one flip: the largest new piece \\
+  slivers & tetrahedra with good edges and almost no volume: lengths do
+    not see them; quality-driven flips, smoothing and vertex
+    perturbation remove them (Klingner and Shewchuk~\cite{klingner07}) &
+    no counterpart: where tetrahedral remeshers spend their
+    complexity \\
+  the boundary & its triangles remeshed with the tetrahedra under them:
+    each surface operation also changes and checks the tetrahedra
+    beneath & the surface remesher, constrained \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{What changes for the scaling} (chapter~\ref{ch:scalability}).
+\begin{itemize}
+  \item The cut: $d = D = 3$, so a part's cut over owned falls as
+    $\bar n^{-1/3}$, not $\bar n^{-1/2}$
+    (proposition~\ref{sc:prop:cut}); held sets and the refresh cost more
+    an operation.
+  \item The colouring: about 14 neighbours a point against 6, so more
+    colours and rounds.
+  \item The coupled run's problem goes: the mesh fills the volume, and
+    a partition balanced by the volume balances it
+    (proposition~\ref{sc:prop:shared} with $d = D$).
+\end{itemize}
+
+\textbf{Prior work.} Omega\_h (Ibanez and Shephard~\cite{ibanez16}) adapts
+tetrahedra in parallel by independent sets of cavities, close to the
+rounds here; ParMmg (Cirrottola and Froehly~\cite{parmmg}) remeshes each
+part with Mmg and moves the interfaces between parts. Neither aims at a
+result independent of the number of processes, which this one keeps.
+
+\textbf{For flood-sim}: not needed. The volume is libb-amr's tree;
+libhmesh is there because the interface is a sparse mesh of lower
+dimension. A remesher of tetrahedra would serve a moving Lagrangian volume
+mesh, or the terrain meshed in tetrahedra.
+
+% ======================================================================
+\section{libhmesh and libb-amr on their own}
+\label{fu:sec:standalone}
+
+Together the two libraries cover what few do: a block-structured adaptive
+tree, and on it a sparse mesh of the interface, remeshed in parallel.
+
+\textbf{What sets them apart.}
+\begin{itemize}
+  \item \emph{The same mesh on any number of processes.} \fn{hm\_remesh
+    ()}, with and without the volume, bit for bit on 1 to 4 processes,
+    tested (section~\ref{pr:sec:remesh-scaling} and the README). Omega\_h
+    and ParMmg do not aim at it.
+  \item \emph{An exact coupling to the grid.} Front2VOF's fractions a cell
+    (Pan et al.~\cite{front2vof}), edges shorter than their cells
+    (\fn{-DEULERIAN\_LAGRANGIAN}), an advection that updates $c$ only near
+    the interface: a mesh of the interface made for the tree.
+  \item \emph{Written down and measured.} The rounds, the kept colouring
+    and its repair, the volume by deferred shares, a cost model that
+    predicts the weak run within 4\,\% on 4 and 8 processes
+    (section~\ref{pr:sec:predicted}): propositions, deliberate breaks,
+    scaling runs.
+  \item \emph{libb-amr}: stored ghost layers, 2:1 balance, Morton order,
+    refluxing at level jumps, wavelet adaptation, MPI, and an output
+    byte for byte the same for any number of processes.
+\end{itemize}
+
+\textbf{What a release would need}, in order:
+\begin{enumerate}
+  \item \emph{A build without cwrap}, or cwrap shipped with it: today a
+    user needs the translator to compile anything (the single-file C99
+    export, deferred in libc-pp).
+  \item \emph{A stable, documented interface}: one page a library, what to
+    call, in which order, what is guaranteed. The READMEs are thorough but
+    ordered by the history of the features. The single-edge operations
+    made internal (\fn{hmesh-remesh-impl.h}) were a step.
+  \item \emph{The known gaps}: ties of keys (section~\ref{pr:sec:keys}),
+    periodic boundaries, the coupled run's partition (multi-constraint or
+    two partitions, remark~\ref{sc:rem:lib}), $c$ after the tree adapts.
+  \item \emph{Runs past 8 cores}: chapter~\ref{ch:scalability} and
+    section~\ref{pr:sec:predicted} predict bounds near 31 and 57 processes
+    for the present mesh; a cluster would test them, and a reviewer would
+    ask for that first.
+  \item \emph{Examples}: a few short programs (a sphere advected in a
+    vortex and remeshed, an interface of Rayleigh--Taylor): the benchmarks
+    are close, but read as tests.
+  \item \emph{Packaging}: a licence, a version, an install target, the
+    suites in continuous integration.
+\end{enumerate}
+
+\textbf{A paper.} Partitioned remeshing whose result does not depend on
+the number of processes, with the volume kept by deferred shares, could
+stand as a paper; this document has most of its material (propositions,
+algorithms, the literature of chapter~\ref{cb:sec:lit}, the measurements).
+With Front2VOF it makes one account: front tracking on an adaptive tree.
