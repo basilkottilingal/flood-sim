@@ -123,12 +123,27 @@ AdaptStats adapt_wavelet (int n, const int * s, const double * max,
     minlevel = 0;
 
   /*
-  .. The ghosts of every node, parents too, as the wavelet of a parent
-  .. decides its coarsening; and of every scalar, as refining prolongs them
-  .. all from their ghosts. tree_refine () and tree_coarsen () keep them
-  .. valid from then on.
+  .. The ghosts of every node, parents too, for the scalars adapted on: the
+  .. wavelet of a parent decides its coarsening. The others are not read
+  .. there, only by refining and coarsening: a leaf's interior and ghosts,
+  .. a parent's interior (its restriction), never a parent's ghosts. So
+  .. theirs are the leaves' ghosts, every parent restricted whole
+  .. (ghosts_update_list (.., 2)). tree_refine () and tree_coarsen () keep
+  .. the leaves' valid from then on.
   */
-  ghosts_update_scalars (1);
+  ghosts_update_list (n, s, 1);
+  {
+    int others [NSCALAR_MAX], no = 0;
+    foreach_scalar (t) {
+      int adapted = 0;
+      for (int q = 0; q < n && !adapted; q++)
+        adapted = t == s [q];
+      if (!adapted)
+        others [no++] = t;
+    }
+    if (no)
+      ghosts_update_list (no, others, 2);
+  }
   Real * scratch = scratch_block ();
 
   /*

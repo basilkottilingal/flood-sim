@@ -454,7 +454,18 @@
   ..                                  a stencil on a coarse level (multigrid)
   ..   ghosts_update_scalars (parents) every scalar in use; parents too if
   ..                                  parents is not 0
-  ..   ghosts_update_list (n, s, parents)   the function under them all
+  ..   ghosts_update_list (n, s, parents)   the function under them all;
+  ..                                  parents 2: every parent restricted,
+  ..                                  the leaves' ghosts only (what
+  ..                                  adapt_wavelet () makes for the scalars
+  ..                                  it does not adapt on)
+  ..
+  .. After ghosts_update () a parent's cells are valid only where a leaf of
+  .. its level reads them: the band g cells deep its ghosts copy (cell
+  .. scalars restricted by restriction_mean; any other restriction, the
+  .. whole parent), and nowhere below the coarsest leaf's level. Code that
+  .. reads coarse levels asks for them: ghosts_update_levels (),
+  .. tree_restrict (), ghosts_update_level ().
   ..
   ..   ghosts_update_level (s, l)    the ghosts of the grid at depth l
   ..                        (foreach_level_or_leaf (l), block-loops.h), for

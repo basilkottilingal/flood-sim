@@ -558,8 +558,24 @@ void block_restrict (Index p, int s)
 .. the same level in that direction, rows copied; or, if there is none,
 .. the leaf one level coarser covering it, prolonged.
 */
-static void block_ghosts_cells (Index p, int s);
-static void block_walls (Index p, int s);
+/*
+.. The sources of a block's ghost regions, looked up once for all the
+.. scalars of an update (the level index is read 3^dimension - 1 times a
+.. block, not a block and scalar): for each direction the node of p's
+.. level there, or the coarser leaf covering it, or none (the centre, or
+.. outside the domain: the walls').
+*/
+enum { GHOST_NDIR = dimension == 1 ? 3 : dimension == 2 ? 9 : 27 };
+typedef struct
+{
+  BAMRNode * node [GHOST_NDIR];
+  signed char coarse [GHOST_NDIR];   /* -1 none, 0 same level, 1 coarser */
+} GhostSources;
+
+static void ghost_sources (Index p, GhostSources * g);
+static void block_ghosts_cells (Index p, BAMRNode * self, int s,
+                                const GhostSources * g);
+static void block_walls (Index p, int s, Real * own);
 
 /* the faces along a at X of block b, out to buffer (put 0) or back (put 1):
 .. every transverse interior place */
@@ -649,17 +665,18 @@ static int block_ghosts_located (int s)
   return loc == CWRAP_VERTEX || (loc >= CWRAP_FACE_X && loc <= CWRAP_FACE_Z);
 }
 
-static void block_ghosts_first (Index p, int s)
+static void block_ghosts_first_from (Index p, BAMRNode * self, int s,
+                                     const GhostSources * g)
 {
   int loc = scalar_location (s);
   BlockShape sh = tree_block_shape ();
-  Real * b = block_data (index_node (p)->s, s);
+  Real * b = block_data (self->s, s);
   if (loc == CWRAP_VERTEX)
   {
     int walls = block_upper_walls (p);
     if (!walls)
     {
-      block_ghosts_cells (p, s);
+      block_ghosts_cells (p, self, s, g);
       return;
     }
     long n = 1;
@@ -669,14 +686,14 @@ static void block_ghosts_first (Index p, int s)
     if (!buf)
       BAMR_ABORT ("out of memory");
     vertex_walls_row (sh, b, walls, buf, 0);
-    block_ghosts_cells (p, s);
+    block_ghosts_cells (p, self, s, g);
     vertex_walls_row (sh, b, walls, buf, 1);
     free (buf);
     return;
   }
   if (loc < CWRAP_FACE_X || loc > CWRAP_FACE_Z)
   {
-    block_ghosts_cells (p, s);
+    block_ghosts_cells (p, self, s, g);
     return;
   }
   int a = loc - CWRAP_FACE_X, row = 1;
@@ -684,10 +701,12 @@ static void block_ghosts_first (Index p, int s)
   for (int d = 0; d < dimension; d++)
     row *= d == a ? 1 : sh.m;
   Real saved [row];
-  int keep = !block_neighbour_at_level (p, a, 1);
+  /* the direction +a: the centre's index, 3^a further */
+  int up = GHOST_NDIR / 2 + (a == 0 ? 1 : a == 1 ? 3 : 9);
+  int keep = g->coarse [up] != 0;    /* no node of p's level above */
   if (keep)
     face_row (sh, b, a, sh.m, saved, 0);
-  block_ghosts_cells (p, s);
+  block_ghosts_cells (p, self, s, g);
   if (keep)
     face_row (sh, b, a, sh.m, saved, 1);
 }
@@ -768,6 +787,14 @@ static void block_ghosts_second (Index p, int s)
   }
 }
 
+static void block_ghosts_first (Index p, int s)
+{
+  assert (index_is_allocated (p));
+  GhostSources g;
+  ghost_sources (p, &g);
+  block_ghosts_first_from (p, index_node (p), s, &g);
+}
+
 void block_ghosts (Index p, int s)
 {
   block_ghosts_first (p, s);
@@ -775,12 +802,68 @@ void block_ghosts (Index p, int s)
     block_ghosts_second (p, s);
 }
 
-static void block_ghosts_cells (Index p, int s)
+static void ghost_sources (Index p, GhostSources * g)
+{
+  int l = p.level, nb = 1 << l;
+  int P [3] = { p.i, 0, 0 };
+  #if dimension > 1
+  P [1] = p.j;
+  #endif
+  #if dimension > 2
+  P [2] = p.k;
+  #endif
+  for (int dir = 0; dir < GHOST_NDIR; dir++)
+  {
+    int q [3] = { 0, 0, 0 }, t = dir, centre = 1, outside = 0;
+    for (int a = 0; a < dimension; a++)
+    {
+      int d = t % 3 - 1;
+      t /= 3;
+      centre &= d == 0;
+      q [a] = P [a] + d;
+      outside |= q [a] < 0 || q [a] >= nb;
+    }
+    g->node [dir] = NULL;
+    g->coarse [dir] = -1;
+    if (centre || outside)
+      continue;
+    Index b = { q [0],
+  #if dimension > 1
+                q [1],
+  #endif
+  #if dimension > 2
+                q [2],
+  #endif
+                l };
+    BAMRNode * n = index_node (b);               /* one lookup */
+    if (n)
+    {
+      g->node [dir] = n, g->coarse [dir] = 0;
+      continue;
+    }
+    /* one level coarser, 2:1 balance: the leaf covering b */
+    assert (l > 0);
+    Index C = b;
+    C.level = l - 1;
+    C.i >>= 1;
+  #if dimension > 1
+    C.j >>= 1;
+  #endif
+  #if dimension > 2
+    C.k >>= 1;
+  #endif
+    n = index_node (C);
+    assert (n);
+    g->node [dir] = n, g->coarse [dir] = 1;
+  }
+}
+
+static void block_ghosts_cells (Index p, BAMRNode * self, int s,
+                                const GhostSources * g)
 {
   BlockShape sh = tree_block_shape ();
-  int m = sh.m, g = sh.g, l = p.level, nb = 1 << l;
-  assert (index_is_allocated (p));
-  Real * own = block_data (index_node (p)->s, s);
+  int m = sh.m, gl = sh.g;
+  Real * own = block_data (self->s, s);
   ScalarOps o = scalar_get_ops (s);
 
   int P [3] = { p.i, 0, 0 };
@@ -790,40 +873,30 @@ static void block_ghosts_cells (Index p, int s)
   #if dimension > 2
   P [2] = p.k;
   #endif
-  enum { ndir = dimension == 1 ? 3 : dimension == 2 ? 9 : 27 };   /* 3^dim */
   int prolonged = 0;                  /* a region from a coarser leaf */
 
-  for (int dir = 0; dir < ndir; dir++)
+  for (int dir = 0; dir < GHOST_NDIR; dir++)
   {
-    int d [3] = { 0, 0, 0 }, q [3] = { 0, 0, 0 };
+    if (g->coarse [dir] < 0)
+      continue;
+    int d [3] = { 0, 0, 0 };
     int lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 }, t = dir;
-    int centre = 1, outside = 0;
     for (int a = 0; a < dimension; a++)
     {
       d [a] = t % 3 - 1;
       t /= 3;
-      centre &= d [a] == 0;
-      q [a] = P [a] + d [a];
-      outside |= q [a] < 0 || q [a] >= nb;
-      lo [a] = d [a] < 0 ? -g : d [a] == 0 ? 0 : m;
-      hi [a] = d [a] < 0 ? 0 : d [a] == 0 ? m : m + g;
+      lo [a] = d [a] < 0 ? -gl : d [a] == 0 ? 0 : m;
+      hi [a] = d [a] < 0 ? 0 : d [a] == 0 ? m : m + gl;
     }
-    if (centre || outside)
-      continue;
 
-    Index b = { q [0],
-  #if dimension > 1
-                q [1],
-  #endif
-  #if dimension > 2
-                q [2],
-  #endif
-                l };
-    if (index_is_allocated (b))
+    if (!g->coarse [dir])
     {
-      /* the same level: rows copied, cell x from cell x - d m of b */
-      const Real * src = block_data (index_node (b)->s, s);
-      size_t len = (size_t) (hi [0] - lo [0]) * sizeof (Real);
+      /* the same level: rows copied, cell x from cell x - d m of b; a
+       * row of two (the faces along x, the corners: GHOSTS = 2) by two
+       * assignments, not a call */
+      const Real * src = block_data (g->node [dir]->s, s);
+      int n0 = hi [0] - lo [0];
+      size_t len = (size_t) n0 * sizeof (Real);
       int x [3] = { lo [0], 0, 0 }, y [3] = { lo [0] - d [0] * m, 0, 0 };
   #if dimension > 2
       for (x [2] = lo [2]; x [2] < hi [2]; x [2]++)
@@ -838,7 +911,12 @@ static void block_ghosts_cells (Index p, int s)
   #if dimension > 2
         y [2] = x [2] - d [2] * m;
   #endif
-        memcpy (own + block_at (sh, x), src + block_at (sh, y), len);
+        Real * to = own + block_at (sh, x);
+        const Real * from = src + block_at (sh, y);
+        if (n0 == 2)
+          to [0] = from [0], to [1] = from [1];
+        else
+          memcpy (to, from, len);
       }
       continue;
     }
@@ -847,26 +925,19 @@ static void block_ghosts_cells (Index p, int s)
      * for prolong_none (another's prolongation fills the region) */
     if (o.prolongation == prolong_none)
       continue;
-    assert (l > 0);
-    Index C = b;
-    C.level = l - 1;
-    C.i >>= 1;
+    int Cq [3] = { 0, 0, 0 };
+    for (int a = 0; a < dimension; a++)
+      Cq [a] = (P [a] + d [a]) >> 1;
+    Index C = { Cq [0],
   #if dimension > 1
-    C.j >>= 1;
+                Cq [1],
   #endif
   #if dimension > 2
-    C.k >>= 1;
+                Cq [2],
   #endif
-    assert (index_is_allocated (C));
-    int Cq [3] = { C.i, 0, 0 };
-  #if dimension > 1
-    Cq [1] = C.j;
-  #endif
-  #if dimension > 2
-    Cq [2] = C.k;
-  #endif
+                p.level - 1 };
     Prolongation pr = {
-      .coarse = block_data (index_node (C)->s, s), .fine = own, .shape = sh,
+      .coarse = block_data (g->node [dir]->s, s), .fine = own, .shape = sh,
       .coarse_index = C, .fine_index = p, .s = s,
     };
     for (int a = 0; a < 3; a++)
@@ -879,22 +950,23 @@ static void block_ghosts_cells (Index p, int s)
     prolonged = 1;
   }
 
-  block_walls (p, s);
+  block_walls (p, s, own);
   /* a scalar s's prolongation depends on, whose own does nothing: s's may
    * have written its ghosts at level jumps, after its walls were made from
    * them; made again (prolong_none, block-ghosts.h) */
   for (int k = 0, n = prolonged ? ghost_op_uses (GHOST_PROLONGATION, o.prolongation)
                                  : 0; k < n; k++)
     if (scalar_get_ops (o.prolongation_uses [k]).prolongation == prolong_none)
-      block_walls (p, o.prolongation_uses [k]);
+      block_walls (p, o.prolongation_uses [k],
+                   block_data (self->s, o.prolongation_uses [k]));
 }
 
-/* the walls of block p, one axis after the other */
-static void block_walls (Index p, int s)
+/* the walls of block p, one axis after the other; own, its block of s,
+.. looked up only if p has a wall (NULL: not given) */
+static void block_walls (Index p, int s, Real * own)
 {
   BlockShape sh = tree_block_shape ();
   int nb = 1 << p.level;
-  Real * own = block_data (index_node (p)->s, s);
   int P [3] = { p.i, 0, 0 };
   #if dimension > 1
   P [1] = p.j;
@@ -906,6 +978,8 @@ static void block_walls (Index p, int s)
     for (int side = 0; side < 2; side++)
       if (side ? P [a] == nb - 1 : P [a] == 0)
       {
+        if (!own)
+          own = block_data (index_node (p)->s, s);
         Boundary bc = { own, sh, a, side, p, s };
         int f = 2 * a + side;             /* the face: GHOST_LEFT, ... */
         @boundary (scalar_get_boundary (s, f), boundary_uses [s][f]) (&bc);
@@ -964,6 +1038,136 @@ void ghosts_update_level (int s, int l)
   ghosts_mark_dirty (s);
 }
 
+/*
+.. The restriction by bands (README "Restriction", C). In an update of the
+.. leaves (parents 0) a parent is read only by the leaves of its level
+.. beside it, each copying the band of the parent's cells its ghost region
+.. covers: g cells deep across the side they share, the full width along
+.. it. The cells under a band are in the children that touch that leaf,
+.. leaves by 2:1 balance, so a band reads no parent and needs no order.
+.. Done for the cell scalars restricted by restriction_mean (the default);
+.. any other restriction, and an update of the parents too, restricts the
+.. whole parent.
+..
+.. parent_bands (p): the directions (a bit each, block_ghosts_cells ()'s
+.. numbering) in which a leaf of p's level is beside p; -1 if that cannot
+.. be told here (a pruned subtree around p on a distributed tree): the
+.. whole parent then.
+*/
+static int parent_bands (Index p)
+{
+  int l = p.level, nb = 1 << l, mask = 0;
+  int P [3] = { p.i, 0, 0 };
+  #if dimension > 1
+  P [1] = p.j;
+  #endif
+  #if dimension > 2
+  P [2] = p.k;
+  #endif
+  for (int dir = 0; dir < GHOST_NDIR; dir++)
+  {
+    int q [3] = { 0, 0, 0 }, t = dir, centre = 1, outside = 0;
+    for (int a = 0; a < dimension; a++)
+    {
+      int d = t % 3 - 1;
+      t /= 3;
+      centre &= d == 0;
+      q [a] = P [a] + d;
+      outside |= q [a] < 0 || q [a] >= nb;
+    }
+    if (centre || outside)
+      continue;
+    Index b = { q [0],
+  #if dimension > 1
+                q [1],
+  #endif
+  #if dimension > 2
+                q [2],
+  #endif
+                l };
+    BAMRNode * n = index_node (b);
+    if (n)
+    {
+      if (n->flags & BAMR_NODE_LEAF)
+        mask |= 1 << dir;                 /* a reader */
+      else if (n->flags & BAMR_NODE_IS_PRUNED)
+        return -1;                        /* its leaves not known here */
+      continue;                           /* a parent: reads no ghost */
+    }
+    /* no node of p's level: the coarser leaf covering b, which reads p's
+     * parent, not p; anything else is a pruned region */
+    BAMRNode * c = index_node (index_parent (b));
+    if (!c || !(c->flags & BAMR_NODE_LEAF))
+      return -1;
+  }
+  return mask;
+}
+
+/* the bands of parent p (node) for s, the directions in mask: each cell
+.. the mean of its 2^dimension children's cells, summed in the order of
+.. restriction_mean's foreach_child (), so the same bits */
+static void restrict_mean_bands (Index p, BAMRNode * node, int s, int mask)
+{
+  BlockShape sh = tree_block_shape ();
+  int m = sh.m, g = sh.g, h = m / 2;
+  Real * dst = block_data (node->s, s);
+  const Real * child [TREE_NCHILDREN];
+  for (int c = 0; c < TREE_NCHILDREN; c++)
+    child [c] = block_data (index_node (index_child (p, c))->s, s);
+  for (int dir = 0; dir < GHOST_NDIR; dir++)
+  {
+    if (!((mask >> dir) & 1))
+      continue;
+    int lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 }, t = dir;
+    for (int a = 0; a < dimension; a++)
+    {
+      int d = t % 3 - 1;
+      t /= 3;
+      lo [a] = d > 0 ? m - g : 0;
+      hi [a] = d < 0 ? g : m;
+    }
+    int X [3];
+    for (X [2] = lo [2]; X [2] < hi [2]; X [2]++)
+    for (X [1] = lo [1]; X [1] < hi [1]; X [1]++)
+    for (X [0] = lo [0]; X [0] < hi [0]; X [0]++)
+    {
+      int c = 0, f [3] = { 0, 0, 0 };
+      for (int a = 0; a < dimension; a++)
+      {
+        int up = X [a] >= h;
+        c |= up << a;
+        f [a] = 2 * (X [a] - up * h);
+      }
+      const Real * src = child [c];
+      RealSum sum = 0;
+      int y [3];
+  #if dimension > 2
+      for (int dk = 0; dk <= 1; dk++)
+  #else
+      const int dk = 0;
+  #endif
+  #if dimension > 1
+      for (int dj = 0; dj <= 1; dj++)
+  #else
+      const int dj = 0;
+  #endif
+      for (int di = 0; di <= 1; di++)
+      {
+        y [0] = f [0] + di, y [1] = f [1] + dj, y [2] = f [2] + dk;
+        sum += src [block_at (sh, y)];
+      }
+      dst [block_at (sh, X)] = (Real) (sum / TREE_NCHILDREN);
+    }
+  }
+}
+
+/*
+.. parents: 0 the leaves' ghosts, the parents restricted down to the
+.. coarsest leaf's level (cell scalars by restriction_mean: by bands);
+.. 1 every node's ghosts, every parent restricted whole; 2 (adapt_wavelet
+.. ()'s, for the scalars it does not adapt on) every parent restricted
+.. whole, the leaves' ghosts only: what refining and coarsening read
+*/
 void ghosts_update_list (int n, const int * given, int parents)
 {
   if (n <= 0)
@@ -1011,14 +1215,25 @@ void ghosts_update_list (int n, const int * given, int parents)
   {
     #ifdef _MPI
     if (mp)
-      tree_mpi_exchange (parents, TREE_MPI_RESTRICT, l, n, s);
+      tree_mpi_exchange (parents != 0, TREE_MPI_RESTRICT, l, n, s);
     #endif
     BLOCK_PRAGMA (omp parallel for schedule (dynamic))
     for (int b = pfirst [l]; b < pfirst [l + 1]; b++)
       if (BLOCK_MINE (par [b].node))
+      {
+        /* the bands read, if the update is of the leaves */
+        int bands = parents ? -1 : parent_bands (par [b].p);
         for (int k = 0; k < nr; k++)
-          @restriction (o [r [k]].restriction, o [r [k]].restriction_uses)
-            (par [b].p, s [r [k]]);
+          if (bands >= 0 && o [r [k]].restriction == restriction_mean
+              && scalar_location (s [r [k]]) == CWRAP_CENTRE)
+          {
+            if (bands)
+              restrict_mean_bands (par [b].p, par [b].node, s [r [k]], bands);
+          }
+          else
+            @restriction (o [r [k]].restriction, o [r [k]].restriction_uses)
+              (par [b].p, s [r [k]]);
+      }
   }
 
   /* 2. the ghosts, coarsest first; within a level, at once */
@@ -1033,16 +1248,20 @@ void ghosts_update_list (int n, const int * given, int parents)
   {
     #ifdef _MPI
     if (mp) {
-      tree_mpi_exchange (parents, TREE_MPI_GHOSTS, l, n, s);
-      tree_mpi_exchange (parents, TREE_MPI_FACES, l, nf, faces);
+      tree_mpi_exchange (parents != 0, TREE_MPI_GHOSTS, l, n, s);
+      tree_mpi_exchange (parents != 0, TREE_MPI_FACES, l, nf, faces);
     }
     #endif
     BLOCK_PRAGMA (omp parallel for schedule (dynamic))
     for (int b = first [l]; b < first [l + 1]; b++)
-      if ((parents || (at [b].node->flags & BAMR_NODE_LEAF))
+      if ((parents == 1 || (at [b].node->flags & BAMR_NODE_LEAF))
           && BLOCK_MINE (at [b].node))
+      {
+        GhostSources g;
+        ghost_sources (at [b].p, &g);
         for (int q = 0; q < n; q++)
-          block_ghosts_first (at [b].p, s [q]);
+          block_ghosts_first_from (at [b].p, at [b].node, s [q], &g);
+      }
     /* faces and vertices: their second phase, once the level's first is
      * done (it reads what the first leaves) */
     int located = 0;
@@ -1052,7 +1271,7 @@ void ghosts_update_list (int n, const int * given, int parents)
     {
       BLOCK_PRAGMA (omp parallel for schedule (dynamic))
       for (int b = first [l]; b < first [l + 1]; b++)
-        if ((parents || (at [b].node->flags & BAMR_NODE_LEAF))
+        if ((parents == 1 || (at [b].node->flags & BAMR_NODE_LEAF))
             && BLOCK_MINE (at [b].node))
           for (int q = 0; q < n; q++)
             if (block_ghosts_located (s [q]))

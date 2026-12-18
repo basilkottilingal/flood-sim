@@ -978,7 +978,144 @@ O(P) for the table: none quadratic in |Leaf|.
 
 Next: measure 1 and 2 on OpenMPI ranks (the time in `tree_mpi_exchange
 ()` against the computation of a step; one `adapt_wavelet ()` phase by
-phase), then reduce the ghost rounds first.
+phase), then reduce the ghost rounds first. Measured on 2026-12-18: see
+below.
+
+### Scalability, measured (2026-12-18)
+
+`tests/bench_scaling.sh` (build, runs, mg) and
+`doc/scaling/scaling-model.py`; the chapter `doc/scaling/scaling.tex`
+(`make` there). 2D, m = 16, a disc's front adapted by `adapt_wavelet ()`
+(levels 3 to LEVEL), five cell scalars; Open MPI 4.1.6 on an i9-11950H
+laptop (8 cores), processes pinned, median of three. Strong: LEVEL 11
+(27 634 leaves); weak: LEVEL 8 + log2 p (about 3 400 leaves a process).
+The library is timed from outside: PMPI for MPI, `-Wl,--wrap` for its
+steps.
+
+| phase, strong | p = 1 | 2 | 4 | 8 |
+|---|--:|--:|--:|--:|
+| 50 `ghosts_update ()` of 4 scalars (s) | 4.95 | 3.11 | 2.88 | 3.19 |
+| 20 `adapt_wavelet ()` steps (s) | 3.52 | 2.26 | 2.07 | 2.20 |
+| one large `tree_mpi_repartition ()` (s) | - | 0.106 | 0.183 | 0.217 |
+| control: p one-process copies at once, slowdown (ghosts / adapt) | 1 | 1.32 / 1.17 | 2.52 / 2.17 | 5.58 / 5.35 |
+
+The cost model (ideal x size x imbalance x machine x (1 + kappa) + MPI)
+on 8, ghosts / adapt: imbalance 1.001 / 1.000; the machine 2.45 / 1.77 s
+of 3.19 / 2.20; MPI 0.14 / 0.24 s (transfer 0.01, the rest waits); kappa
+0.022 / -0.10 (the controls vary by about that between batches). Against
+the machine the runs reach 82-99 %; the weak runs are predicted from the
+strong ones within 4 % (ghosts) and 9 % (adapt). The adapt numbers are
+from a second batch that leaves the bench's own setting of the fields
+untimed (the first counted it, 3.1 s of 6.6 on one process).
+
+- The scaling is poor (speedups 1.6 and 1.6 on 8) and MPI is not why: 8
+  independent one-process copies of the ghost update run 5.6 times
+  slower than one (libhmesh's remeshing, same laptop: 1.33). The ghost
+  update's throughput on one node is the limit: it restricts every
+  parent each call ("Restriction", item 1), copies ghost columns 16 B of
+  a cache line at a time, over scattered blocks. To fix first.
+- A ghost update has 32 exchange rounds (bottleneck 1 above: (d - d_min)
+  restriction rounds + 2 (d + 1) ghost and face rounds, 8 + 24 at depth 11); on 8 a round costs about 125 us in MPI, nearly all waits.
+- In `adapt_wavelet ()`: the ghosts of every node 78 % and the wavelets
+  16 % on one process; the skeleton again 3-10 ms and a repartition
+  4-6 ms a step.
+- Multigrid on one process: 0.075-0.097 us a cell a cycle, the level
+  ghosts 26-33 %, about 300 `ghosts_update_level ()` calls a cycle,
+  which distributed would be thousands of rounds a cycle.
+
+Not done: 3D, `tree_mpi_imbalance_max` other than 1, a cluster node.
+
+### Where the time goes, profiled (2026-12-18)
+
+The chapter "Where the time goes" of `doc/scaling/scaling.tex`.
+`tests/bench_profile.sh` (build, runs) builds the bench with
+`-finstrument-functions` and a profiler of its own (`tests/prof/prof.c`:
+the time stamp counter, calling contexts, its 42 cycles a call taken off;
+the tiny helpers left out of the timing build, counted in another), a
+STREAM-like bandwidth test (`tests/prof/stream.c`), and runs 16 cases on
+one node; `doc/scaling/profile.py`, `profile-cases.py`,
+`profile-groups.py` and `traffic.py` read them. Profiled totals are
+within 0.93-1.08 of uninstrumented ones.
+
+| one ghost update, level 10, 4 scalars, one core | ms | share | 8 copies at once (each) |
+|---|--:|--:|--:|
+| copies from same-level neighbours (`block_ghosts_cells`) | 22.2 | 45 % | 99.2 |
+| restriction of every parent | 18.1 | 37 % | 101.4 |
+| prolongation at level jumps | 5.6 | 11 % | 21.2 |
+| walls (`block_walls`) | 3.3 | 7 % | 14.9 |
+| the update | 49.0 | | 238.0 |
+
+- It is the bytes: the bus gives one core 32.6 GB/s and 8 together 27.6
+  (full from 2 cores on); the clock falls 4 %. Counted line by line from
+  the exact calls, an update moves about 690 MB for 112 MB of values;
+  those bytes over the bandwidth give the time on 8 copies within 1-17 %
+  (`base`, m = 32, float, uniform). One core runs 2-2.7 times above its
+  floor (dependent lookups, `memcpy` of 16 B rows).
+- The restriction is 40 % of the bytes: every parent, whole, at every
+  update, where a leaf reads a band 2 cells deep of a parent beside it.
+  88 % of the parents are beside a leaf here, so restricting only those
+  ("Restriction", B) saves 12 %; the bands (C) cut its bytes to 0.42,
+  ghosts made straight from the children to 0.25.
+- `block_walls ()` looks up every block before testing for a wall: 7 %
+  of an update, 23 % on a uniform tree (65 536 calls for 2 048
+  conditions).
+- `adapt_wavelet ()` starts with `ghosts_update_scalars (1)`: every
+  scalar on every node, 78 % of a step (85 % on 8 copies), where its
+  wavelets read the adapted scalar and 0.75 % of the leaves are refined
+  in a step.
+- Linear in the scalars (no sharing: 8 neighbour lookups a block per
+  scalar); blocks of 32^2 and 64^2 cost 0.58 and 0.39 of 16^2 a cell,
+  but their restriction grows to 47 and 61 %; float is 1.2 times faster
+  on one core, 1.7 on 8.
+
+Estimated gains (no API change; each is a change to make and measure):
+
+| change | ghost update, one core / 8 copies | adaptation, one core / 8 copies |
+|---|--:|--:|
+| 1. the adaptation's ghosts for its own scalars only | - | 2.7 / 3.1 |
+| 2. `block_walls ()` looks up only blocks at a wall | 1.06 / 1.06 | |
+| 3. + the restriction of the bands leaves read | 1.38 / 1.44 | 3.0 / 3.7 |
+| 3'. + the restriction fused into the fill | 1.51 / 1.61 | 3.1 / 3.8 |
+
+Also: the 8 neighbours looked up once a block, not once a scalar, and
+rows of 2 cells copied without `memcpy` (one core only); blocks of 32^2
+after 3.
+
+Made and measured (2026-12-18; `doc/scaling/scaling.tex`, "The changes,
+made and measured"; raw runs in `doc/scaling/runs-2026-12-18/`):
+
+- 1: `adapt_wavelet ()` updates every node's ghosts of the scalars it
+  adapts on; for the others it restricts every parent and fills the
+  leaves' ghosts only (`ghosts_update_list (n, s, 2)`). Refining
+  prolongs every scalar from a leaf's ghosts and coarsening reads the
+  parents, so only the others' parents' ghosts are saved.
+- 2: `block_walls ()` tests the position before any lookup.
+- 3: the bands (`parent_bands ()`, `restrict_mean_bands ()`): cell scalars
+  with `restriction_mean`, in an update of the leaves; the whole parent
+  otherwise, and where a pruned subtree hides a neighbour.
+- 4: `ghost_sources ()` once a block for every scalar; 2-cell rows by
+  assignment.
+- `tests/bit/compare.sh`: the same bits in 1-3D, double and float; its
+  checksum adds the leaves after `ghosts_update ()` and an adaptation on
+  one scalar of three (catches a band one cell thin: 6 of 6 builds; the
+  other scalars left stale: 4 of 6).
+
+| strong, level 11, 27 634 leaves | 1 process | 8 processes | estimated |
+|---|--:|--:|--:|
+| 50 ghost updates (s), before / after | 4.901 / 3.624 (1.35) | 3.103 / 2.474 (1.25) | 1.38 / 1.44 |
+| 20 adaptations (s), before / after | 3.497 / 3.108 (1.13) | 2.157 / 2.037 (1.06) | 3.0 / 3.7 |
+| multigrid, level 10, 10 cycles (s) | 3.375 / 3.225 (1.05) | | |
+
+| same finest cell, after | 16^2 blocks | 32^2 blocks |
+|---|--:|--:|
+| leaves (cells) | 27 634 (7.1 M) | 12 928 (13.2 M) |
+| 50 ghost updates, 1 / 8 processes (s) | 3.624 / 2.474 | 3.356 / 2.778 |
+| 20 adaptations, 1 / 8 processes (s) | 3.108 / 2.037 | 3.510 / 2.575 |
+
+The bus stays full (8 copies 5.6 times one), so the speedup on 8 falls
+from 1.58 to 1.46 while each update is faster. 32^2 blocks halve the
+cost a cell but make 1.87 times the cells for this thin front: 16^2
+stays the better choice here.
 
 ### Not done yet
 
@@ -2101,7 +2238,15 @@ Deferred; none started. What is done is above ("Faces and fluxes",
 ## Restriction
 
 What a ghost update restricts, and restrictions that read beyond a child.
-Item 1 is done in part; the rest are not started.
+Item 1 is done in part, and C (bands) for cell scalars restricted by
+`restriction_mean` (2026-12-18); the rest are not started.
+
+**Contract (2026-12-18).** After `ghosts_update ()` a parent's cells are
+valid only where a leaf of its level reads them: the band g cells deep
+its ghosts copy (cell scalars with `restriction_mean`; any other
+restriction, the whole parent), and nowhere below the coarsest leaf's
+level. `ghosts_update_levels ()`, `tree_restrict ()` and
+`ghosts_update_level ()` make the parents whole.
 
 **Done.** `ghosts_update ()` restricts the parents of the coarsest leaf's
 level and finer only (`tree_get_depth_min ()` .. `depth - 1`, finest first),

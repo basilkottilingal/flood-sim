@@ -1,5 +1,9 @@
 /* a hash of every cell of every block, ghosts included, after refining,
- * ghosts_update () with given operators, and one adapt_wavelet () */
+ * ghosts_update () with given operators, and one adapt_wavelet (); then a
+ * second hash, of the leaves only (ghosts included), after a ghosts_update
+ * () of the leaves and an adapt_wavelet () on one scalar of three: what
+ * these keep exact (the parents are valid only where read, the scalars not
+ * adapted on have no parent ghosts) */
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -32,6 +36,17 @@ static void set_fields (void)
       pb [c] = (Real) (x * y - 0.2);
       ph [c] = (Real) fmax (0, 0.1 - fabs (x - 0.4));
     }
+  }
+}
+
+static void hash_leaves (void)
+{
+  BlockShape shape = tree_block_shape ();
+  foreach_leaf () {
+    add (&level, sizeof level);
+    add (block_data (sblocks, a), shape.cells * sizeof (Real));
+    add (block_data (sblocks, b), shape.cells * sizeof (Real));
+    add (block_data (sblocks, h), shape.cells * sizeof (Real));
   }
 }
 
@@ -72,6 +87,17 @@ int main (void)
   AdaptStats st = adapt_wavelet (3, s, max, 1, 5);
   add (&st, sizeof st);
   hash_all ();
+  printf ("%d %d %016llx\n", tree_get_nleaves (), tree_get_nblocks (), hash);
+  /* the second: the leaves after ghosts_update () and an adaptation on h */
+  hash = 1469598103934665603ull;
+  set_fields ();
+  ghosts_update (a, b, h);
+  hash_leaves ();
+  int one [1] = { h };
+  double hmax [1] = { 2e-3 };
+  st = adapt_wavelet (1, one, hmax, 1, 5);
+  add (&st, sizeof st);
+  hash_leaves ();
   printf ("%d %d %016llx\n", tree_get_nleaves (), tree_get_nblocks (), hash);
   tree_destroy ();
   return 0;
