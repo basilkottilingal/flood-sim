@@ -1,0 +1,23 @@
+% phases.py: the parts stacked, ms a call
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, stack plots=y, area style, phasearea, ylabel={ms a call, mean process}]
+  \addplot[fill=blue!30, draw=blue!70!black] coordinates {(1,160.3100) (2,91.3814) (4,82.1277) (8,94.5000)} \closedcycle;
+  \addlegendentry{ghosts of every node}
+  \addplot[fill=red!30, draw=red!75!black] coordinates {(1,0.0000) (2,26.2750) (4,15.1028) (8,9.0565)} \closedcycle;
+  \addlegendentry{skeleton, plan}
+  \addplot[fill=orange!40, draw=orange!85!black] coordinates {(1,25.6683) (2,12.0762) (4,6.6705) (8,5.5636)} \closedcycle;
+  \addlegendentry{wavelets}
+  \addplot[fill=teal!35, draw=teal] coordinates {(1,0.0000) (2,0.0000) (4,14.7941) (8,9.9445)} \closedcycle;
+  \addlegendentry{repartition}
+  \addplot[fill=violet!30, draw=violet] coordinates {(1,0.0000) (2,1.0296) (4,3.9250) (8,12.8909)} \closedcycle;
+  \addlegendentry{MPI calls}
+  \addplot[fill=olive!35, draw=olive] coordinates {(1,8.2013) (2,1.1132) (4,0.7612) (8,0.6298)} \closedcycle;
+  \addlegendentry{coarsen}
+  \addplot[fill=brown!35, draw=brown] coordinates {(1,6.4882) (2,1.6947) (4,1.1089) (8,0.6110)} \closedcycle;
+  \addlegendentry{refine}
+  \addplot[fill=cyan!30, draw=cyan!60!black] coordinates {(1,0.0000) (2,0.4758) (4,1.5909) (8,4.9031)} \closedcycle;
+  \addlegendentry{pack, unpack}
+  \addplot[fill=white, draw=black!50] coordinates {(1,1.8687) (2,1.0966) (4,0.8124) (8,0.8076)} \closedcycle;
+  \addlegendentry{other}
+\end{axis}
+\end{tikzpicture}

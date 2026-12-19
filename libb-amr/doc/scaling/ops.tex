@@ -1,0 +1,898 @@
+% ops.tex: the operations of libb-amr drawn on one small quadtree; \input
+% by scaling.tex as its first chapter. The rules are block-ghosts-impl.h's
+% (block_ghosts_cells, ghosts_update_list), adapt.h's and tree-mpi.h's.
+% ======================================================================
+\chapter{The operations, on a sample quadtree}
+\label{ch:ops}
+
+What the next chapters time, drawn on one small tree: the blocks and
+their ghosts, where each ghost region comes from (a copy, a restriction
+or a prolongation), the walls, the order of one ghost update, the
+adaptation's wavelet, the partition among processes, how each process
+makes its part of the starting tree, and a restart rebuilding the
+distributed tree from a file. The rules are
+those of the code (\fn{block-ghosts-impl.h}, \fn{adapt.h},
+\fn{tree-mpi.h}); the drawings use blocks of $m = 4$ cells a side, where
+the runs use $m = 16$, and $g = 2$ ghost layers, as in the runs.
+
+\tikzset{
+  leafA/.style={fill=gray!6},  leafB/.style={fill=gray!16},
+  leafC/.style={fill=gray!28},
+  opscells/.style={gray!55, very thin},
+  opsblk/.style={black, thick},
+  gcopy/.style={fill=green!55!black, fill opacity=0.30},
+  grest/.style={fill=orange!85!black, fill opacity=0.35},
+  gprol/.style={fill=blue!70, fill opacity=0.25},
+  gwall/.style={pattern=north east lines, pattern color=gray!80},
+  opslab/.style={font=\small, fill=white, inner sep=1pt, rounded corners=1pt},
+}
+
+% ----------------------------------------------------------------------
+\section{The tree}
+\label{ops:sec:tree}
+
+The domain is a square cut into blocks; each block is a node of a
+quadtree and holds $m \times m$ cells. The root (level 0) is always
+divided: the tree starts at level 1, four blocks. In the sample, block
+$b$ is refined into four blocks of level 2, and $b_1$ again into four
+of level 3. Its 10 leaves carry the solution; its 3 parents (the root,
+$b$, $b_1$) hold coarser copies, made by restriction. The tree is 2:1
+balanced: two leaves that touch, even at a corner, differ by one level
+at most. So $a$, $c$, $d$ or $b_{11}$ can be refined alone, but not
+$b_2$: its children would touch $a$, $c$ and $d$, two levels coarser,
+which \fn{tree\_refine ()} then refines first.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.85]
+  % leaves, their cells (m = 4 a side), their names
+  \foreach \x/\y/\s/\st/\n in {0/0/4/leafA/a, 0/4/4/leafA/c, 4/4/4/leafA/d,
+      4/0/2/leafB/b_0, 4/2/2/leafB/b_2, 6/2/2/leafB/b_3,
+      6/0/1/leafC/b_{10}, 7/0/1/leafC/b_{11}, 6/1/1/leafC/b_{12},
+      7/1/1/leafC/b_{13}} {
+    \fill[\st] (\x,\y) rectangle ++(\s,\s);
+    \draw[opscells, step=\s/4] (\x,\y) grid ++(\s,\s);
+    \draw[opsblk] (\x,\y) rectangle ++(\s,\s);
+    \node[opslab] at (\x+\s/2,\y+\s/2) {$\n$};
+  }
+  \draw[very thick] (0,0) rectangle (8,8);
+  \node[font=\scriptsize, anchor=north] at (4,-0.1) {$x \rightarrow$};
+  \node[font=\scriptsize, anchor=east] at (-0.1,4) {$y \uparrow$};
+  % the legend: levels
+  \foreach \st/\t [count=\k] in {leafA/{level 1, $4 \times 4$ cells
+      a block}, leafB/{level 2}, leafC/{level 3}} {
+    \fill[\st, draw=black] (8.6,7.6-0.6*\k) rectangle ++(0.4,0.4);
+    \node[anchor=west, font=\scriptsize] at (9.1,7.8-0.6*\k) {\t};
+  }
+\end{tikzpicture}
+\caption{The sample tree in the domain: its 10 leaves, each a block of
+$m \times m$ cells ($m = 4$ drawn; the runs have $m = 16$). The cells
+halve at each level. $b$ and $b_1$ are not drawn: they are parents,
+under $b_0 \ldots b_3$ and $b_{10} \ldots b_{13}$.}
+\label{ops:fig:domain}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    every node/.style={draw, rounded corners=2pt, minimum size=5mm,
+      inner sep=1pt, font=\scriptsize},
+    leaf/.style={fill=gray!25}, parent/.style={fill=white, dashed},
+    level distance=11mm,
+    level 1/.style={sibling distance=26mm},
+    level 2/.style={sibling distance=12mm},
+    level 3/.style={sibling distance=8mm}]
+  \node[parent] {root}
+    child {node[leaf] {$a$}}
+    child {node[parent] {$b$}
+      child {node[leaf] {$b_0$}}
+      child {node[parent] {$b_1$}
+        child {node[leaf] {$b_{10}$}}
+        child {node[leaf] {$b_{11}$}}
+        child {node[leaf] {$b_{12}$}}
+        child {node[leaf] {$b_{13}$}}}
+      child {node[leaf] {$b_2$}}
+      child {node[leaf] {$b_3$}}}
+    child {node[leaf] {$c$}}
+    child {node[leaf] {$d$}};
+  \foreach \l in {0,1,2,3}
+    \node[draw=none, anchor=east] at (-6.2,-1.1*\l) {level \l};
+\end{tikzpicture}
+\caption{The same tree as nodes: leaves grey, parents dashed. Children
+are in Morton order (left to right: $x$ first, then $y$), so a
+depth-first walk visits the leaves along the Morton curve
+(figure~\ref{ops:fig:mpi}).}
+\label{ops:fig:tree}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{A block and its ghosts}
+\label{ops:sec:block}
+
+Each block stores, around its $m \times m$ cells, $g = 2$ layers of
+ghost cells: copies of its neighbours' cells, so that a stencil such as
+\fn{s[-2,0]} reads inside the block's own array. The ghosts form $3^2 -
+1 = 8$ regions: four faces and four corners. A ghost update fills them,
+for every leaf and every scalar. The array is stored row by row ($x$
+fastest), each row $m + 2g$ values, so a region is filled by one copy
+(\fn{memcpy}) a row: the bottom and top faces 2 rows of $m$ values
+each, the left and right faces $m$ rows of 2 values, the corners 2 rows
+of 2. That is $2m + 12$ copies a block and scalar, 44 for $m = 16$, 40
+of them of 2 values (16 bytes in double): the copies that
+chapter~\ref{ch:profile} finds the update spends its time on.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.55]
+  % the regions
+  \fill[gray!12] (-2,0) rectangle (0,4);   \fill[gray!12] (4,0) rectangle (6,4);
+  \fill[gray!12] (0,-2) rectangle (4,0);   \fill[gray!12] (0,4) rectangle (4,6);
+  \foreach \x/\y in {-2/-2, 4/-2, -2/4, 4/4}
+    \fill[gray!28] (\x,\y) rectangle ++(2,2);
+  \draw[opscells] (-2,-2) grid (6,6);
+  \draw[opsblk] (0,0) rectangle (4,4);
+  \draw[gray, dashed] (-2,-2) rectangle (6,6);
+  \node[font=\small] at (2,2) {$m \times m$};
+  \node[opslab, font=\scriptsize] at (2,-1) {face: 2 rows of $m$};
+  \node[opslab, font=\scriptsize, rotate=90] at (-1,2) {face: $m$ rows of 2};
+  \node[opslab, font=\tiny] at (5,5) {corner};
+  % indices
+  \foreach \i/\t in {-2/-2, -1/-1, 0/0, 3/{m\!-\!1}, 4/m, 5/{m\!+\!1}}
+    \node[font=\tiny, anchor=north] at (\i+0.5,-2.1) {$\t$};
+  \node[font=\tiny, anchor=north] at (2,-2.1) {$\cdots$};
+  % a row, as stored
+  \draw[red!70!black, thick, -{Latex}] (-2,2.5) -- (6.4,2.5);
+  \node[font=\scriptsize, red!70!black, anchor=west] at (6.4,2.5)
+    {a row: $m + 2g$ values in memory};
+\end{tikzpicture}
+\caption{One block ($m = 4$ drawn) and its ghost layers ($g = 2$, dashed
+frame): 8 regions, four faces and four corners, each filled by one
+copy a row. The array has $(m + 2g)^2$ values; with $m = 16$ that is
+400, 3200 bytes in double, of which 144 are ghosts.}
+\label{ops:fig:block}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{Where a ghost region comes from}
+\label{ops:sec:sources}
+
+For each of the 8 directions, the region is filled from one place, by
+the first rule that applies (\fn{block\_ghosts\_cells ()}):
+\begin{enumerate}
+  \item \emph{outside the domain:} left to the boundary condition, done
+    last (section~\ref{ops:sec:walls});
+  \item \emph{a node of the same level} is there: its cells are copied.
+    It may be a leaf, or a parent: then its cells are the restriction of
+    its children (section~\ref{ops:sec:restrict}), made before;
+  \item \emph{no node of that level:} by 2:1 balance the leaf one level
+    coarser covers the region; its cells are \emph{prolonged}
+    (interpolated) into the ghosts (section~\ref{ops:sec:prolong}).
+\end{enumerate}
+Block $b_2$ (figure~\ref{ops:fig:b2}) meets all three kinds of
+neighbour, and block $a$ (figure~\ref{ops:fig:a}) the other side of a
+level jump and the walls.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.55]
+  \begin{scope}
+  \clip (-3.2,-3.2) rectangle (7.2,7.2);
+  % the neighbours in b2's cell units: a, c, d (level 1, cells of 2),
+  % b0, b3 (level 2, cells of 1), b1's children (level 3, cells of 1/2)
+  \fill[leafA] (-8,-4) rectangle (0,12);  \fill[leafA] (0,4) rectangle (8,12);
+  \fill[leafB] (0,-4) rectangle (4,0);    \fill[leafB] (4,0) rectangle (8,4);
+  \fill[leafC] (4,-4) rectangle (8,0);
+  \draw[opscells, step=2] (-8,-4) grid (0,12);
+  \draw[opscells, step=2] (0,4) grid (8,12);
+  \draw[opscells, step=1] (0,-4) grid (4,0);
+  \draw[opscells, step=1] (4,0) grid (8,4);
+  \draw[opscells, step=0.5] (4,-4) grid (8,0);
+  \draw[opsblk] (-8,-4) rectangle (0,4);  \draw[opsblk] (-8,4) rectangle (0,12);
+  \draw[opsblk] (0,4) rectangle (8,12);   \draw[opsblk] (0,-4) rectangle (4,0);
+  \draw[opsblk] (4,0) rectangle (8,4);
+  \draw[opsblk] (4,-4) rectangle (8,0);
+  \draw[thin] (6,-4) -- (6,0) (4,-2) -- (8,-2);
+  % the ghost regions of b2, by source
+  \fill[gprol] (-2,-2) rectangle (0,6);  \fill[gprol] (0,4) rectangle (6,6);
+  \fill[gcopy] (4,0) rectangle (6,4);    \fill[gcopy] (0,-2) rectangle (4,0);
+  \fill[grest] (4,-2) rectangle (6,0);
+  \draw[dashed] (-2,-2) rectangle (6,6);
+  \end{scope}
+  % b2 itself
+  \fill[white] (0,0) rectangle (4,4);
+  \draw[opscells] (0,0) grid (4,4);
+  \draw[very thick] (0,0) rectangle (4,4);
+  \node[opslab] at (2,2) {$b_2$};
+  \node[opslab] at (-2.4,1) {$a$};  \node[opslab] at (-2.4,6.6) {$c$};
+  \node[opslab] at (2,6.6) {$d$};   \node[opslab] at (2,-2.6) {$b_0$};
+  \node[opslab] at (6.6,2) {$b_3$}; \node[opslab] at (6.6,-2.6) {$b_1$};
+  % legend
+  \foreach \st/\t [count=\k] in {gcopy/{copied: a leaf of the same level},
+      grest/{copied: a parent of the same level, restricted first},
+      gprol/{prolonged: the coarser leaf covering it}} {
+    \fill[\st, draw=black] (8,7-1.1*\k) rectangle ++(0.7,0.7);
+    \node[anchor=west, font=\scriptsize] at (8.9,7.35-1.1*\k) {\t};
+  }
+\end{tikzpicture}
+\caption{The ghosts of $b_2$ (level 2), its neighbours in its own cell
+size. Right ($b_3$) and below ($b_0$): copied from leaves of level 2.
+Below right: $b_1$, of level 2 but a parent; its cells (not drawn, the
+size of $b_2$'s) are the means of $b_{10} \ldots b_{13}$'s, made by the
+restriction before the ghosts. Left, above and the three corners on
+that side: there is no node of level 2, only the level-1 leaves $a$,
+$c$, $d$, whose cells are twice as large: prolonged.}
+\label{ops:fig:b2}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.55]
+  \begin{scope}
+  \clip (-3.2,-3.2) rectangle (7.2,7.2);
+  % outside the domain
+  \fill[gray!12] (-4,-4) rectangle (0,8);  \fill[gray!12] (0,-4) rectangle (8,0);
+  % neighbours in a's cell units: c, d (level 1, cells of 1); under b:
+  % b0, b2, b3 (cells of 1/2), b1's children (1/4)
+  \fill[leafA] (0,4) rectangle (8,8);
+  \fill[leafB] (4,0) rectangle (8,4);
+  \draw[opscells, step=1] (0,4) grid (8,8);
+  \draw[opscells, step=0.5] (4,0) grid (8,4);
+  \draw[opscells, step=0.25] (6,0) grid (8,2);
+  \draw[opsblk] (0,4) rectangle (4,8);  \draw[opsblk] (4,4) rectangle (8,8);
+  \draw[opsblk] (4,0) rectangle (8,4);  \draw[thin] (6,0) -- (6,4) (4,2) -- (8,2);
+  % b's own cells, restricted: dashed, the size of a's
+  \draw[orange!70!black, dashed, step=1] (4,0) grid (8,4);
+  % the ghost regions of a
+  \fill[grest] (4,0) rectangle (6,4);
+  \fill[gcopy] (0,4) rectangle (6,6);
+  \fill[gwall] (-2,-2) rectangle (0,6);  \fill[gwall] (0,-2) rectangle (6,0);
+  \draw[dashed] (-2,-2) rectangle (6,6);
+  \end{scope}
+  \fill[white] (0,0) rectangle (4,4);
+  \draw[opscells] (0,0) grid (4,4);
+  \draw[very thick] (0,0) rectangle (4,4);
+  \draw[line width=1.6pt] (0,7.2) -- (0,0) -- (7.2,0);
+  \node[opslab] at (2,2) {$a$};
+  \node[opslab] at (2,6.6) {$c$};  \node[opslab] at (6.6,6.6) {$d$};
+  \node[opslab] at (6.6,0.9) {$b$};
+  \node[opslab, rotate=90] at (-2.6,2) {wall};
+  \node[opslab] at (2,-2.6) {wall};
+  \foreach \st/\t [count=\k] in {gcopy/{copied: a leaf of the same level},
+      grest/{copied: the parent $b$, restricted first},
+      gwall/{the boundary condition, last}} {
+    \fill[\st, draw=black] (8,7-1.1*\k) rectangle ++(0.7,0.7);
+    \node[anchor=west, font=\scriptsize] at (8.9,7.35-1.1*\k) {\t};
+  }
+\end{tikzpicture}
+\caption{The ghosts of $a$ (level 1), the coarse side of the level
+jump. To its right is $b$, a node of level 1 but a parent: the ghosts
+copy $b$'s own cells (dashed), each the mean of the finer cells under
+it. So a coarse leaf never reads the fine leaves directly; it reads
+their restriction. Above, $c$ and $d$ are leaves of level 1: copied.
+Left and below are walls: the boundary condition fills those regions
+and the corners across them.}
+\label{ops:fig:a}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{Restriction}
+\label{ops:sec:restrict}
+
+A parent's cell is the mean of the $2 \times 2$ children's cells it
+covers (\fn{restriction\_mean}, the default); each child gives one
+quadrant of its parent. Restriction goes finest first, as a parent of
+level $l$ reads its children of level $l + 1$, which may themselves be
+parents: in the sample $b_1$ from $b_{10} \ldots b_{13}$, then $b$ from
+$b_0, b_1, b_2, b_3$. A ghost update restricts every parent down to the
+coarsest leaf's level (the root, below it, is not read); an adaptation
+restricts the root too.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.5]
+  % the four children b10..b13, 8 x 8 fine cells
+  \fill[leafC] (0,0) rectangle (8,8);
+  \draw[opscells] (0,0) grid (8,8);
+  \draw[opsblk] (0,0) rectangle (8,8);
+  \draw[opsblk] (4,0) -- (4,8) (0,4) -- (8,4);
+  \fill[orange!50, fill opacity=0.6] (4,4) rectangle (6,6);
+  \foreach \x/\y/\n in {2/2/{b_{10}}, 6/2/{b_{11}}, 2/6/{b_{12}}, 6/6/{b_{13}}}
+    \node[opslab] at (\x,\y-1.1) {$\n$};
+  % the parent b1, 4 x 4 cells
+  \begin{scope}[xshift=12cm, yshift=0cm, scale=2]
+    \fill[leafB] (0,0) rectangle (4,4);
+    \draw[opscells] (0,0) grid (4,4);
+    \draw[opsblk] (0,0) rectangle (4,4);
+    \fill[orange!50, fill opacity=0.6] (2,2) rectangle (3,3);
+    \node[opslab] at (1,0.5) {$b_1$};
+    \draw[orange!70!black, dashed] (2,0) -- (2,4) (0,2) -- (4,2);
+  \end{scope}
+  \draw[-{Latex}, thick, orange!70!black] (5,6) to[bend left=25] (16.8,5.6);
+  \node[font=\small] at (10,9.3) {$u_P = \frac14 (u_1 + u_2 + u_3 + u_4)$};
+\end{tikzpicture}
+\caption{Restriction of $b_1$: its $4 \times 4$ cells from the $8 \times
+8$ cells of its children, a $2 \times 2$ group to one cell; child
+$b_{13}$ gives $b_1$'s top right quadrant (dashed lines). The mean keeps
+the integral of the field.}
+\label{ops:fig:restrict}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{Prolongation}
+\label{ops:sec:prolong}
+
+The other way: a coarse cell $C$ gives its $2 \times 2$ fine cells
+(\fn{prolong\_linear}, the default) $u_C$ plus a quarter of a cell times
+the central gradient, along each axis:
+\[
+u_f = u_C + \frac{s_x}{8} (u_E - u_W) + \frac{s_y}{8} (u_N - u_S),
+\qquad s_x, s_y = \pm 1,
+\]
+the signs those of the fine cell's side. It is exact for a linear
+field and keeps the mean of $C$. It reads $C$ and its four face
+neighbours: at a ghost region, $C$ is a cell of the coarser leaf and
+$E$, $W$, $N$, $S$ may be that leaf's own first ghost layer. So the
+coarser leaves' ghosts are filled before the finer ones': the update
+goes level by level, coarsest first. Prolongation also gives a new
+child its cells when a leaf is refined; restriction gives a parent its
+cells when a family is coarsened.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.9]
+  \foreach \x/\y/\n/\st in {0/1/W/blue!12, 2/1/E/blue!12, 1/0/S/blue!12,
+      1/2/N/blue!12, 1/1/C/blue!30, 0/0//white, 2/0//white, 0/2//white,
+      2/2//white} {
+    \fill[\st] (\x,\y) rectangle ++(1,1);
+    \draw[opsblk] (\x,\y) rectangle ++(1,1);
+    \node[font=\small] at (\x+0.5,\y+0.5) {$\n$};
+  }
+  \draw[dashed] (1.5,1) -- (1.5,2) (1,1.5) -- (2,1.5);
+  \fill[red!40, fill opacity=0.7] (1.5,1.5) rectangle (2,2);
+  \node[font=\tiny] at (1.75,1.75) {$f$};
+  \node[anchor=west, font=\scriptsize, align=left] at (3.3,1.5)
+    {$f$, top right of $C$: $s_x = s_y = +1$\\[2pt]
+     $u_f = u_C + \frac18 (u_E - u_W) + \frac18 (u_N - u_S)$\\[2pt]
+     the corners are not read};
+\end{tikzpicture}
+\caption{Prolongation of one coarse cell $C$ into four fine cells; the
+fine cell $f$ from $C$ and its four face neighbours.}
+\label{ops:fig:prolong}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{Walls}
+\label{ops:sec:walls}
+
+The regions outside the domain are filled last, by the scalar's
+boundary condition (\fn{bc\_neumann} by default: the cells mirrored, a
+zero gradient), one axis after the other: a corner across a wall
+mirrors the ghosts along it, which are made by then (block $a$'s top
+left corner, figure~\ref{ops:fig:a}, from the face its top neighbour
+$c$ gave). \fn{block\_walls ()} runs for every block and looks up which
+of its sides lie on a wall; in the bench's tree 3\,\% of the blocks
+have one.
+
+% ----------------------------------------------------------------------
+\section{One ghost update: the order}
+\label{ops:sec:order}
+
+\fn{ghosts\_update ()} (\fn{ghosts\_update\_list ()}) thus runs in two
+sweeps over the levels, each level's blocks independent of each other
+(an OpenMP loop):
+\begin{enumerate}
+  \item restriction, finest first, over the parents only;
+  \item ghosts, coarsest first, over the leaves (with \fn{parents} set,
+    as the adaptation asks, over the parents too): for each block, each
+    scalar, the 8 regions as in section~\ref{ops:sec:sources}, then the
+    walls.
+\end{enumerate}
+On several processes, an exchange comes before each level of each
+sweep: the blocks of other processes that the level reads
+(section~\ref{ops:sec:mpi}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    st/.style={draw, rounded corners=2pt, align=center, font=\scriptsize,
+      minimum height=11mm, text width=21mm, inner sep=2pt},
+    ar/.style={-{Latex}, thick}]
+  \node[st, fill=orange!20] (r2) at (0,0)
+    {restrict level 2\\$b_1 \leftarrow b_{10} \ldots b_{13}$};
+  \node[st, fill=orange!20] (r1) at (2.6,0)
+    {restrict level 1\\$b \leftarrow b_0 \ldots b_3$};
+  \node[st, fill=green!15] (g1) at (5.2,0)
+    {ghosts level 1\\$a, c, d$};
+  \node[st, fill=green!15] (g2) at (7.8,0)
+    {ghosts level 2\\$b_0, b_2, b_3$};
+  \node[st, fill=green!15] (g3) at (10.4,0)
+    {ghosts level 3\\$b_{10} \ldots b_{13}$};
+  \draw[ar] (r2) -- (r1);  \draw[ar] (r1) -- (g1);
+  \draw[ar] (g1) -- (g2);  \draw[ar] (g2) -- (g3);
+  \draw[ar, dashed, orange!70!black] (r1.south) to[bend right=30]
+    node[below, font=\scriptsize, text=black] {$a$ copies $b$} (g1.south);
+  \draw[ar, dashed, blue!70] (g1.south) to[bend right=30]
+    node[below, font=\scriptsize, text=black, align=center]
+      {$b_2$ prolongs from $a$,\\$a$'s ghosts too} (g2.south);
+  \draw[ar, dashed, orange!70!black] (r2.north) to[bend left=14]
+    node[above, font=\scriptsize, text=black] {$b_2$ copies $b_1$} (g2.north);
+\end{tikzpicture}
+\caption{One ghost update of the sample tree. Dashed: what makes the
+order necessary. In chapter~\ref{ch:profile}'s bench tree (13\,660
+leaves to level 10, $m = 16$, 4 scalars) one update on one core takes 49.0\,ms:
+the copies 22.2, the restriction 18.1, the prolongation 5.6, the walls
+3.3.}
+\label{ops:fig:order}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{Adaptation: the wavelet}
+\label{ops:sec:adapt}
+
+\fn{adapt\_wavelet ()} decides where to refine by a leaf's
+\emph{wavelet}: how far its cells are from what its parent would
+predict for them by prolongation (\fn{block\_prolong\_into ()}). The
+error of a block is the largest $|u - \text{prediction}|$. Then:
+\begin{enumerate}
+  \setcounter{enumi}{-1}
+  \item every scalar's ghosts are filled at every node, parents
+    included (\fn{ghosts\_update\_scalars (1)}): the prediction reads the
+    parent and its ghosts. This step is 78\,\% of the adaptation's time
+    in chapter~\ref{ch:profile};
+  \item each leaf is flagged: refine if an error $>$ \fn{max}, coarsen if
+    every error $<$ \fn{max}/1.5 (the gap keeps a leaf from swinging);
+  \item the leaves to refine are refined, coarsest first; a coarser
+    neighbour is refined first if 2:1 balance needs it (refining $b_2$
+    in the sample refines $a$, $c$ and $d$ first); new children get
+    their cells by prolongation;
+  \item families whose four children are all flagged to coarsen are
+    merged, finest first, the parent's cells by restriction, unless that
+    breaks the balance; a leaf moves one level a call at most.
+\end{enumerate}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.72\linewidth, height=0.42\linewidth,
+    xmin=0, xmax=1, ymin=-1.35, ymax=1.35, xlabel={$x$},
+    ylabel={$u$}, xtick={0,0.125,...,1}, xticklabels={},
+    grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, at={(0.02,0.98)}, anchor=north west,
+      cells={anchor=west}}]
+  \addplot[gray, very thick, no markers] coordinates {
+    (0,-1.000) (0.125,-1.000) (0.125,-1.000) (0.25,-1.000) (0.25,-1.000)
+    (0.375,-1.000) (0.375,-1.000) (0.5,-1.000) (0.5,-0.618) (0.625,-0.618)
+    (0.625,0.989) (0.75,0.989) (0.75,1.000) (0.875,1.000) (0.875,1.000)
+    (1,1.000)};
+  \addlegendentry{parent's cells (the restriction)}
+  \addplot[blue!80, only marks, mark=o, mark size=2pt] coordinates {
+    (0.03125,-1.000) (0.09375,-1.000) (0.15625,-1.000) (0.21875,-1.000)
+    (0.28125,-1.000) (0.34375,-1.000) (0.40625,-1.048) (0.46875,-0.952)
+    (0.53125,-0.867) (0.59375,-0.370) (0.65625,0.787) (0.71875,1.191)
+    (0.78125,0.999) (0.84375,1.001) (0.90625,1.000) (0.96875,1.000)};
+  \addlegendentry{prediction: the parent prolonged}
+  \addplot[black, only marks, mark=*, mark size=1.5pt] coordinates {
+    (0.03125,-1.000) (0.09375,-1.000) (0.15625,-1.000) (0.21875,-1.000)
+    (0.28125,-1.000) (0.34375,-1.000) (0.40625,-1.000) (0.46875,-1.000)
+    (0.53125,-0.992) (0.59375,-0.245) (0.65625,0.978) (0.71875,1.000)
+    (0.78125,1.000) (0.84375,1.000) (0.90625,1.000) (0.96875,1.000)};
+  \addlegendentry{the leaf's cells}
+  \foreach \x/\a/\b in {0.40625/-1.000/-1.048, 0.46875/-1.000/-0.952,
+      0.53125/-0.992/-0.867, 0.59375/-0.245/-0.370,
+      0.65625/0.978/0.787, 0.71875/1.000/1.191}
+    \edef\tmp{\noexpand\draw[red, thick] (axis cs:\x,\a) -- (axis cs:\x,\b);}
+    \tmp
+  \node[font=\scriptsize, red, anchor=east] at (axis cs:0.97,-0.35)
+    {errors: 0.05, 0.13, 0.19};
+\end{axis}
+\end{tikzpicture}
+\caption{The wavelet on a line of 16 fine cells, a front $u =
+\tanh((x - 0.6)/0.025)$. Each coarse cell (grey) is the mean of two
+fine ones; prolonged (linear, 1D: $u_C \pm (u_E - u_W)/8$) it predicts
+the fine cells (circles). Where $u$ is flat or linear the prediction is
+exact and the error 0; across the front it is 0.05 to 0.19 (red). With
+\fn{max} $= 0.1$ the cells at the front would be refined, those away
+from it coarsened.}
+\label{ops:fig:wavelet}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{The partition among processes}
+\label{ops:sec:mpi}
+
+With MPI the leaves are cut along the Morton curve into contiguous runs,
+one a process, of equal weight (\fn{tree\_partition ()}: leaf $q$ of $n$,
+unit weights, goes to process $\lfloor \mathit{npe}\,(2q + 1) / (2n)
+\rfloor$). A family of leaves is never split: it goes whole to the
+process of its child 0, so that coarsening it stays on one process (the
+runs may then differ by up to $2^D - 1$ leaves from equal). A parent
+belongs to the process of its first leaf. Each process keeps its leaves
+and what it reads of the others': before each level of the restriction,
+the children of its parents that others own; before each level of the
+ghosts, the neighbours of its leaves that others own. On the sample,
+two processes: by the formula leaves 0--4 and 5--9, but $b_{13}$
+(leaf 5) follows its brother $b_{10}$ to process 0:
+\begin{itemize}
+  \item process 0: $a, b_0, b_{10} \ldots b_{13}$, and the parents
+    $b_1$ and $b$ (their first leaves $b_{10}$, $b_0$ are its own), and
+    the root;
+  \item process 1: $b_2, b_3, c, d$;
+  \item restriction: process 0 receives $b_2$, $b_3$ for $b$;
+  \item ghosts: process 0 receives $b_2$, $b_3$, $c$, $d$; process 1
+    receives $a$, $b_0$, $b_{12}$, $b_{13}$ (the leaves touching its
+    own) and the restricted parents $b_1$ (for $b_2$, $b_3$) and $b$
+    (for $c$, $d$).
+\end{itemize}
+On a tree this small every block is at the cut; on a large one only a
+band of blocks along it is exchanged, which is why the curve's compact
+pieces matter. \fn{adapt\_wavelet ()} on several processes repartitions
+when the pieces' weights drift apart (\fn{tree\_mpi\_repartition ()}),
+and the blocks that change owner move.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.85]
+  \foreach \x/\y/\s/\p/\n in {0/0/4/0/a, 4/0/2/0/b_0, 6/0/1/0/b_{10},
+      7/0/1/0/b_{11}, 6/1/1/0/b_{12}, 7/1/1/0/b_{13}, 4/2/2/1/b_2,
+      6/2/2/1/b_3, 0/4/4/1/c, 4/4/4/1/d} {
+    \ifnum\p=0 \fill[blue!14] (\x,\y) rectangle ++(\s,\s);
+    \else \fill[orange!22] (\x,\y) rectangle ++(\s,\s); \fi
+    \draw[opsblk] (\x,\y) rectangle ++(\s,\s);
+  }
+  \draw[very thick] (0,0) rectangle (8,8);
+  % the Morton curve through the leaves' centres, numbered
+  \draw[red!75!black, thick, -{Latex}] (2,2) -- (5,1) -- (6.5,0.5) --
+    (7.5,0.5) -- (6.5,1.5) -- (7.5,1.5) -- (5,3) -- (7,3) -- (2,6) -- (6,6);
+  \foreach \x/\y/\q/\n in {2/2/0/a, 5/1/1/b_0, 6.5/0.5/2/b_{10},
+      7.5/0.5/3/b_{11}, 6.5/1.5/4/b_{12}, 7.5/1.5/5/b_{13}, 5/3/6/b_2,
+      7/3/7/b_3, 2/6/8/c, 6/6/9/d}
+    \fill[red!75!black] (\x,\y) circle (1.6pt);
+  \foreach \x/\y/\t in {2.3/2.35/{0: $a$}, 5.2/1.3/{1: $b_0$},
+      5.1/3.35/{6: $b_2$}, 7.1/3.35/{7: $b_3$}, 2.3/6.35/{8: $c$},
+      6.3/6.35/{9: $d$}}
+    \node[font=\scriptsize, anchor=west] at (\x,\y) {\t};
+  \node[font=\scriptsize, align=left, anchor=west] at (8.3,1)
+    {2--5: $b_{10}, b_{11},$\\$b_{12}, b_{13}$};
+  % the cut between leaf 5 and 6: the family b_10 ... b_13 kept whole
+  \draw[black, line width=1.8pt, densely dashed] (0,4) -- (4,4) -- (4,2) --
+    (8,2);
+  \fill[blue!14, draw=black] (8.4,7.2) rectangle ++(0.4,0.4);
+  \node[anchor=west, font=\scriptsize] at (8.9,7.4) {process 0: leaves 0--5};
+  \fill[orange!22, draw=black] (8.4,6.5) rectangle ++(0.4,0.4);
+  \node[anchor=west, font=\scriptsize] at (8.9,6.7) {process 1: leaves 6--9};
+\end{tikzpicture}
+\caption{The Morton curve through the 10 leaves (red, numbered in its
+order) and its cut for two processes: the formula gives runs of 5, but
+the family $b_{10} \ldots b_{13}$ stays whole, so the runs are 6 and 4.
+Each run is compact; the boundary between them (dashed) is where the
+processes exchange.}
+\label{ops:fig:mpi}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{The start: each process makes its part}
+\label{ops:sec:start}
+
+\fn{tree (depthmax, blockdepth)} on several processes does not build the
+whole tree anywhere. It makes a uniform level $L$ already cut, each
+process alone, with no message but those of the skeleton
+(\fn{tree\_mpi\_start ()}, called by \fn{tree ()}):
+\begin{enumerate}[leftmargin=1.6em]
+  \item Level 1, on every process (\fn{tree\_replicated ()}): the root
+    and its $2^D$ leaves, nothing more.
+  \item The level: $L$ from \fn{tree\_initial\_depth ()}, by default the
+    first level with at least $4\,\mathit{npe}$ families of leaves, so
+    that every process gets a few (a family is never split), at most
+    depth max.
+  \item The cut, a formula: level $L$ has $n = 2^{DL}$ leaves in Morton
+    order, family $f$ is leaves $f 2^D \ldots f 2^D + 2^D - 1$, and goes
+    to process $\lfloor \mathit{npe}\,(2 f 2^D + 1) / (2n) \rfloor$: the
+    unit-weight cut of \fn{tree\_partition ()}, families whole. Each
+    process finds every process's first leaf by a binary search over the
+    families, so the partition table (first leaves, first keys, loads)
+    with no message, $O(P \log n)$.
+  \item Its nodes: for each of its leaves $q$ (the index from $q$'s bits,
+    dealt back to the axes), the leaf and its same-level neighbours; if
+    $q$ is the first leaf of its parent (its low $D$ bits 0), the parent
+    and the parent's neighbours, and so up while $q$ stays first.
+    \fn{tree\_insert ()} makes every ancestor on the way, and families
+    whole. Every node's owner by the same formula.
+  \item The skeleton and plan, as after any change
+    (\fn{tree\_mpi\_redistribute ()}): leaves outside the skeleton (the
+    siblings a neighbour's family brought) forgotten, the subtrees no one
+    needs pruned, the peers from the neighbours' owners, one
+    \fn{MPI\_Allreduce} of the levels, one round with the peers for the
+    lists to send; blocks for the families with an active member, every
+    block 0.
+\end{enumerate}
+The result is the same, node for node (index, flags, owner, blocks) and
+in the plan list for list, as the old way: the whole level on every
+process, then \fn{tree\_mpi\_partition ()} (\fn{tests/test\_tree\_start.c},
+on 1, 2, 3 \ldots\ processes).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.62]
+  \tikzset{own0/.style={fill=blue!22}, own1/.style={fill=orange!30},
+    halo/.style={pattern=north east lines, pattern color=black!45},
+    sib/.style={fill=gray!10}}
+  \foreach \r/\xs in {0/0, 1/7.5} {
+    \begin{scope}[xshift=\xs cm]
+      \foreach \j in {0,...,3} \foreach \i in {0,...,3} {
+        % row j: own, halo, a sibling brought, or not held
+        \pgfmathtruncatemacro{\mine}{(\r == 0 && \j < 2) || (\r == 1 && \j > 1)}
+        \pgfmathtruncatemacro{\nb}{(\r == 0 && \j == 2) || (\r == 1 && \j == 1)}
+        \ifnum\mine=1
+          \ifnum\r=0 \fill[own0] (\i,\j) rectangle ++(1,1);
+          \else \fill[own1] (\i,\j) rectangle ++(1,1); \fi
+        \else\ifnum\nb=1
+          \ifnum\r=0 \fill[own1] (\i,\j) rectangle ++(1,1);
+          \else \fill[own0] (\i,\j) rectangle ++(1,1); \fi
+          \fill[halo] (\i,\j) rectangle ++(1,1);
+        \else
+          \fill[sib] (\i,\j) rectangle ++(1,1);
+        \fi\fi
+        \draw[gray!70] (\i,\j) rectangle ++(1,1);
+      }
+      \draw[very thick] (0,0) rectangle (4,4);
+      \draw[thick] (2,0) -- (2,4) (0,2) -- (4,2);
+      \node[font=\scriptsize] at (2,-0.5) {what process \r\ holds};
+    \end{scope}
+  }
+  \fill[blue!22, draw=black] (13,3.4) rectangle ++(0.5,0.5);
+  \node[anchor=west, font=\scriptsize] at (13.6,3.65) {process 0's leaves};
+  \fill[orange!30, draw=black] (13,2.7) rectangle ++(0.5,0.5);
+  \node[anchor=west, font=\scriptsize] at (13.6,2.95) {process 1's leaves};
+  \fill[white, draw=black] (13,2.0) rectangle ++(0.5,0.5);
+  \fill[pattern=north east lines, pattern color=black!45] (13,2.0) rectangle ++(0.5,0.5);
+  \node[anchor=west, font=\scriptsize] at (13.6,2.25) {the other's, received (halo)};
+  \fill[gray!10, draw=black] (13,1.3) rectangle ++(0.5,0.5);
+  \node[anchor=west, font=\scriptsize, align=left] at (13.6,1.45)
+    {brought by a halo leaf's family:\\forgotten, inactive};
+\end{tikzpicture}
+\caption{The start at level 2 ($16$ leaves, $4$ families, thick lines)
+on two processes. Families 0, 1 (the lower half, the first eight leaves
+along the curve) go to process 0, families 2, 3 to process 1. Each
+process inserts its leaves and their neighbours: the row across the cut
+is its halo, and their families bring the far row along as nodes it does
+not use. Neither ever holds more; on a large level the halo is a thin
+band.}
+\label{ops:fig:start}
+\end{figure}
+
+\paragraph{Memory.} A process holds its leaves, the halo, the siblings
+of the halo's families (blocks go by family), and their ancestors.
+Measured, 2D, level 8 (65,536 leaves of $16^2$ cells, three scalars):
+
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+ & nodes & leaves held & leaves owned & peak memory \\
+\midrule
+1 process & 87,381 & 65,536 & 65,536 & 844 MB \\
+4 processes, each & 22,893 & 16,641 & 16,384 & 235 MB \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+235 MB against 211 MB for a quarter: the halo's 257 leaves and its
+families' blocks. \emph{Limits:} the formula is exact up to $2^{30}$
+leaves ($DL \le 30$); finer levels are reached by \fn{adapt\_wavelet ()}
+after the start, as a simulation does anyway. The partition table is
+$O(P)$ a process.
+
+% ----------------------------------------------------------------------
+\section{A restart: the tree rebuilt from its leaves, distributed}
+\label{ops:sec:restart}
+
+A \fn{.bamr} file (\fn{tree\_output ()}) holds the leaves along the
+Morton curve, each as (level, $i$, $j$, $k$), then each scalar's cells.
+\fn{tree\_restart ()} makes the tree again from that list. On one
+process it refines, level by level, every ancestor of a file leaf. On
+several (since 2026-12-19) no process holds the whole tree at any time:
+\fn{tree\_mpi\_build ()} grows the distributed tree with the operations
+of the adaptation, \fn{tree\_mpi\_refine ()} and
+\fn{tree\_mpi\_repartition ()}, as if refining towards the file.
+
+\paragraph{Two cuts of the same curve.} Process $r$ reads the $r$-th of
+$\mathit{npe}$ equal runs of the file's leaves (the \emph{runs}). The
+tree being built has its own cut, the \emph{owners}' parts, which change
+as it grows. Both are pieces of one Morton curve, so a run meets a
+contiguous range of owners' parts, and an owner's part meets a range of
+runs (figure~\ref{ops:fig:runs}).
+
+\paragraph{The steps.}
+\begin{enumerate}[leftmargin=1.6em]
+  \item Read and check (each process its run, and the leaf before it):
+    levels at most depth max, indices in range, each leaf starting after
+    the end of the one before along the curve, and the cells summed over
+    all runs equal to the domain's. In order, apart and covering, the
+    leaves are an exact tiling of the domain: a nested leaf, a gap or an
+    overlap is refused before the program's tree is touched.
+  \item Start: the tree uniform at the file's coarsest level
+    $\ell_{\min}$, made by each process alone (\fn{tree\_mpi\_start ()},
+    the cut of a uniform level by a formula). One \fn{MPI\_Allgather}
+    gives every process the first key of every run.
+  \item For each level $\ell = \ell_{\min}, \ldots, \ell_{\max} - 1$:
+    \begin{enumerate}[label=\alph*.]
+      \item each process lists the ancestors at level $\ell$ of its run's
+        leaves finer than $\ell$ (consecutive leaves share them: one
+        pass, duplicates dropped);
+      \item each ancestor goes to its owner (\fn{tree\_partition\_owner
+        ()}, a binary search in the owners' first keys); it is sent only
+        by the run that holds its \emph{first} leaf (below);
+      \item one point-to-point round: a run sends to the owners whose
+        part meets it, an owner receives from the runs that meet its
+        part; both sides compute the same pairs, sizes first, then the
+        requests ($4$ ints a node);
+      \item each owner divides what it received (\fn{tree\_mpi\_refine
+        ()}: the 2:1 balance is kept across processes, but a balanced
+        file asks for nothing more), then the skeleton and plan are made
+        again;
+      \item if a process now holds more leaves than a cut would give it
+        ($\max(\text{mean}, \lceil\text{mean}\rceil + 2^D - 1)$, as in
+        \fn{adapt\_wavelet ()}), the leaves are cut again
+        (\fn{tree\_mpi\_repartition ()}): no process grows past about
+        $2^D$ times its share between two cuts.
+    \end{enumerate}
+  \item The final cut, unit weights (\fn{tree\_mpi\_repartition
+    (NULL)}): the leaves are where \fn{tree\_partition ()} on the whole
+    tree would put them, the partition the old whole-tree restart made.
+  \item Each process's leaves are a run of the file again, starting at
+    the number of leaves before it (\fn{MPI\_Exscan}): it checks them
+    against the file and reads its cells.
+\end{enumerate}
+
+\paragraph{Why each ancestor is asked once, and of a known process.} An
+ancestor $A$ that must be divided is covered by finer file leaves; the
+one covering $A$'s first cell starts where $A$ starts, so its key is
+$A$'s key. Only the run holding that leaf sends $A$ (the others skip an
+ancestor whose key is before their run's first key). And as $A$'s key
+lies in the sender's run, $A$'s owner, the owner of that key, is one of
+the owners whose part meets the run: the pairs of step 3c are enough,
+with no message to all.
+
+\paragraph{On the sample, two processes} (figure~\ref{ops:fig:restart}).
+The file's leaves are $a, b_0, b_{10}, b_{11}, b_{12}, b_{13}, b_2, b_3,
+c, d$; run 0 is the first five, run 1 the last five, from $b_{13}$. The
+coarsest level is 1: four leaves, one family, all on process 0 (a family
+is never split).
+\begin{itemize}
+  \item $\ell = 1$: run 0 lists $b$ (from $b_0$ and $b_{1x}$); run 1
+    lists $b$ too (from $b_{13}, b_2, b_3$), but $b$'s first leaf $b_0$
+    is in run 0, so run 1 drops it. Process 0 owns $b$ and divides it:
+    7 leaves, all on process 0, not more than a cut gives ($\lceil 3.5
+    \rceil + 3 = 7$): no cut.
+  \item $\ell = 2$: $b_1$, listed by both runs, sent by run 0 (its first
+    leaf $b_{10}$); process 0 divides it: 10 leaves on process 0, more
+    than $5 + 3 = 8$: cut again, families whole: $a, b_0, b_{10} \ldots
+    b_{13}$ on process 0, $b_2, b_3, c, d$ on process 1
+    (figure~\ref{ops:fig:mpi}).
+  \item The final unit cut is the same: nothing moves. Process 0's
+    leaves are the file's leaves 0--5, process 1's 6--9.
+\end{itemize}
+On a tree this small every request stays on process 0. On a large one
+the requests of a level go to the few owners along each run.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.42]
+  \tikzset{p0/.style={fill=blue!14}, p1/.style={fill=orange!22}}
+  % 1. uniform at level 1
+  \begin{scope}
+    \foreach \x/\y/\s/\st/\n in {0/0/4/p0/a, 4/0/4/p0/b, 0/4/4/p0/c,
+        4/4/4/p0/d} {
+      \fill[\st] (\x,\y) rectangle ++(\s,\s);
+      \draw[opsblk] (\x,\y) rectangle ++(\s,\s);
+      \node[font=\scriptsize] at (\x+\s/2,\y+\s/2) {$\n$};
+    }
+    \draw[very thick] (0,0) rectangle (8,8);
+    \node[font=\scriptsize, align=center] at (4,-1.4)
+      {1. level 1, uniform:\\one family, process 0};
+  \end{scope}
+  % 2. b divided
+  \begin{scope}[xshift=10cm]
+    \foreach \x/\y/\s/\st/\n in {0/0/4/p0/a, 4/0/2/p0/b_0, 6/0/2/p0/b_1,
+        4/2/2/p0/b_2, 6/2/2/p0/b_3, 0/4/4/p0/c, 4/4/4/p0/d} {
+      \fill[\st] (\x,\y) rectangle ++(\s,\s);
+      \draw[opsblk] (\x,\y) rectangle ++(\s,\s);
+      \node[font=\scriptsize] at (\x+\s/2,\y+\s/2) {$\n$};
+    }
+    \draw[red!75!black, very thick] (4,0) rectangle (8,4);
+    \draw[very thick] (0,0) rectangle (8,8);
+    \node[font=\scriptsize, align=center] at (4,-1.4)
+      {2. $\ell = 1$: $b$ asked by run 0,\\divided; 7 leaves, no cut};
+  \end{scope}
+  % 3. b_1 divided, then cut again
+  \begin{scope}[xshift=20cm]
+    \foreach \x/\y/\s/\st/\n in {0/0/4/p0/a, 4/0/2/p0/b_0, 6/0/1/p0/,
+        7/0/1/p0/, 6/1/1/p0/, 7/1/1/p0/, 4/2/2/p1/b_2, 6/2/2/p1/b_3,
+        0/4/4/p1/c, 4/4/4/p1/d} {
+      \fill[\st] (\x,\y) rectangle ++(\s,\s);
+      \draw[opsblk] (\x,\y) rectangle ++(\s,\s);
+      \node[font=\scriptsize] at (\x+\s/2,\y+\s/2) {$\n$};
+    }
+    \draw[red!75!black, very thick] (6,0) rectangle (8,2);
+    \draw[very thick] (0,0) rectangle (8,8);
+    \node[font=\scriptsize, align=center] at (4,-1.4)
+      {3. $\ell = 2$: $b_1$ divided;\\10 leaves $> 8$: cut again};
+  \end{scope}
+  \fill[blue!14, draw=black] (29,6.6) rectangle ++(0.7,0.7);
+  \node[anchor=west, font=\scriptsize] at (29.9,6.95) {process 0};
+  \fill[orange!22, draw=black] (29,5.4) rectangle ++(0.7,0.7);
+  \node[anchor=west, font=\scriptsize] at (29.9,5.75) {process 1};
+  \draw[red!75!black, very thick] (29,4.2) rectangle ++(0.7,0.7);
+  \node[anchor=west, font=\scriptsize] at (29.9,4.55) {divided};
+\end{tikzpicture}
+\caption{The sample tree restarted on two processes: built from level 1
+by dividing, at each level, the ancestors the file's leaves need (red);
+each is asked for by the run of the file holding its first leaf, and
+divided by its owner. The cut after level 2 keeps the family $b_{10}
+\ldots b_{13}$ whole and is already the final one.}
+\label{ops:fig:restart}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.75]
+  % the curve, 16 units of keys
+  \draw[->, thick] (0,0) -- (16.6,0) node[right, font=\scriptsize] {key};
+  % runs of the file
+  \foreach \a/\b/\r in {0/4/0, 4/8/1, 8/12/2, 12/16/3} {
+    \draw[fill=gray!12] (\a,0.9) rectangle (\b,1.6);
+    \node[font=\scriptsize] at ({(\a+\b)/2},1.25) {run \r};
+  }
+  \node[font=\scriptsize, anchor=east] at (-0.2,1.25) {the file's runs};
+  % owners' parts now
+  \foreach \a/\b/\r/\c in {0/9/0/blue!14, 9/10/1/green!18,
+      10/16/2/orange!22} {
+    \draw[fill=\c] (\a,-0.9) rectangle (\b,-1.6);
+    \node[font=\scriptsize] at ({(\a+\b)/2},-1.25) {\r};
+  }
+  \node[font=\scriptsize, anchor=east] at (-0.2,-1.25) {owners now};
+  \node[font=\scriptsize, anchor=west] at (16.2,-1.25) {(3: none yet)};
+  % an ancestor across runs 1 and 2
+  \draw[red!75!black, very thick, |-|] (6,0.35) -- (10,0.35);
+  \node[font=\scriptsize, red!75!black, anchor=south] at (8,2.0)
+    {ancestor $A$: keys 6--9};
+  \draw[red!75!black, -{Latex}] (8,1.95) -- (8,0.5);
+  \draw[red!75!black, -{Latex}, thick] (6,0.9) to[bend right=40] (6,-0.9);
+  \node[font=\scriptsize, red!75!black, align=left, anchor=west] at (10.3,0.35)
+    {run 1 (holding key 6) asks owner 0};
+  % the pairs
+  \node[font=\scriptsize, align=left, anchor=north west] at (0,-2.0)
+    {pairs (both sides compute them): run 0 -- owner 0; run 1 -- owner 0;
+     run 2 -- owners 0, 1, 2; run 3 -- owner 2};
+\end{tikzpicture}
+\caption{The two cuts of the curve during a build on four processes,
+early (a coarse tree; process 3 owns nothing yet). A run talks to the
+owners whose part meets it, and each owner knows which runs meet its
+part: no message to all. Ancestor $A$ spans runs 1 and 2; only run 1,
+which holds its first leaf (key 6), sends it, to owner 0, who owns key
+6.}
+\label{ops:fig:runs}
+\end{figure}
+
+\paragraph{Cost.} Each level costs a pass over the run ($O(n)$), a
+binary search an ancestor among the owners ($O(\log P)$), one
+point-to-point round with the processes along the run, then what
+adaptation costs: \fn{tree\_mpi\_refine ()}, the skeleton and plan, and
+a repartition when the leaves drift past a cut. In all $O(|\mathrm{Leaf}|
+\, |\mathrm{depth}| + P)$ a process; $O(P)$ for the runs' first keys
+and the partition table. Measured (2D, level 8: 65,536 leaves of
+$16^2$ cells, one scalar, a 135 MB file), the peak memory of a restart:
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+ & 1 process & 4 processes, each \\
+\midrule
+before: the whole tree on every process, then cut & 439 MB & 342 MB \\
+after: \fn{tree\_mpi\_build ()} & 439 MB & 128 MB \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+128 MB against $(439 - 20)/4 + 20 \approx 125$ MB for a perfect split
+(20 MB the program before the restart); the start of
+section~\ref{ops:sec:start} is the same, without a file.

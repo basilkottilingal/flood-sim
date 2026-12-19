@@ -1,0 +1,27 @@
+% phases.py: the parts stacked, ms a call
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, stack plots=y, area style, phasearea, ylabel={ms a call, mean process}]
+  \addplot[fill=blue!30, draw=blue!70!black] coordinates {(1,254.9594) (2,153.8685) (4,129.0657) (8,129.5097)} \closedcycle;
+  \addlegendentry{level ghosts}
+  \addplot[fill=red!30, draw=red!75!black] coordinates {(1,218.7716) (2,168.6361) (4,184.5138) (8,222.3947)} \closedcycle;
+  \addlegendentry{smoothing}
+  \addplot[fill=orange!40, draw=orange!85!black] coordinates {(1,118.7759) (2,69.1861) (4,52.0551) (8,49.0460)} \closedcycle;
+  \addlegendentry{leaf ghosts}
+  \addplot[fill=teal!35, draw=teal] coordinates {(1,84.1728) (2,55.3878) (4,54.3540) (8,65.7537)} \closedcycle;
+  \addlegendentry{residual}
+  \addplot[fill=violet!30, draw=violet] coordinates {(1,0.0000) (2,5.1209) (4,13.9695) (8,32.4041)} \closedcycle;
+  \addlegendentry{MPI calls}
+  \addplot[fill=olive!35, draw=olive] coordinates {(1,19.0703) (2,11.8082) (4,10.2198) (8,9.8468)} \closedcycle;
+  \addlegendentry{prolongation}
+  \addplot[fill=brown!35, draw=brown] coordinates {(1,12.2952) (2,10.1645) (4,10.4294) (8,11.5285)} \closedcycle;
+  \addlegendentry{corrections}
+  \addplot[fill=cyan!30, draw=cyan!60!black] coordinates {(1,0.0000) (2,1.6948) (4,4.6148) (8,11.1359)} \closedcycle;
+  \addlegendentry{pack, unpack}
+  \addplot[fill=gray!30, draw=gray] coordinates {(1,10.8533) (2,6.8013) (4,5.9871) (8,6.2396)} \closedcycle;
+  \addlegendentry{restriction}
+  \addplot[fill=magenta!25, draw=magenta!70!black] coordinates {(1,8.1592) (2,3.9696) (4,4.5467) (8,5.6028)} \closedcycle;
+  \addlegendentry{set-up (alpha, lambda)}
+  \addplot[fill=white, draw=black!50] coordinates {(1,0.0632) (2,0.0526) (4,0.0671) (8,0.0887)} \closedcycle;
+  \addlegendentry{other}
+\end{axis}
+\end{tikzpicture}

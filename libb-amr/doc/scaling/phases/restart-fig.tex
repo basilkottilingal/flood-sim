@@ -1,0 +1,23 @@
+% phases.py: the parts stacked, ms a call
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, stack plots=y, area style, phasearea, ylabel={ms a call, mean process}]
+  \addplot[fill=blue!30, draw=blue!70!black] coordinates {(1,312.6790) (2,121.7239) (4,58.3063) (8,49.2152)} \closedcycle;
+  \addlegendentry{build: prolongation}
+  \addplot[fill=red!30, draw=red!75!black] coordinates {(1,141.7102) (2,62.6996) (4,33.1644) (8,39.5863)} \closedcycle;
+  \addlegendentry{checks, fill the cells}
+  \addplot[fill=orange!40, draw=orange!85!black] coordinates {(1,73.8709) (2,10.8537) (4,5.5887) (8,4.7152)} \closedcycle;
+  \addlegendentry{build: refine}
+  \addplot[fill=teal!35, draw=teal] coordinates {(1,0.0000) (2,59.6529) (4,31.7621) (8,20.9274)} \closedcycle;
+  \addlegendentry{build: skeleton, plan}
+  \addplot[fill=violet!30, draw=violet] coordinates {(1,53.7786) (2,25.4173) (4,47.1321) (8,33.2062)} \closedcycle;
+  \addlegendentry{build: final cut}
+  \addplot[fill=olive!35, draw=olive] coordinates {(1,52.2261) (2,27.2755) (4,16.8992) (8,13.0174)} \closedcycle;
+  \addlegendentry{the old tree freed}
+  \addplot[fill=brown!35, draw=brown] coordinates {(1,37.4013) (2,19.1167) (4,25.1175) (8,21.3316)} \closedcycle;
+  \addlegendentry{read (MPI-IO)}
+  \addplot[fill=cyan!30, draw=cyan!60!black] coordinates {(1,0.0096) (2,1.9592) (4,12.3800) (8,26.6583)} \closedcycle;
+  \addlegendentry{MPI calls}
+  \addplot[fill=white, draw=black!50] coordinates {(1,0.9076) (2,1.5172) (4,1.0378) (8,1.0221)} \closedcycle;
+  \addlegendentry{other}
+\end{axis}
+\end{tikzpicture}

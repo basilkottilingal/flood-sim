@@ -990,19 +990,77 @@ static void block_walls (Index p, int s, Real * own)
 /* every node, level by level                                             */
 /* ---------------------------------------------------------------------- */
 
-/* each parent, finest first: in Morton order a parent comes after its
-.. children, so one pass over the tree's list from the leaves up */
+/*
+.. s and what its operators read (ghost_uses_of ()), each once, into x:
+.. the blocks an exchange of one of s's steps sends; how many
+*/
+static int exchange_list (int s, int * x)
+{
+  int d [GHOST_DEPS_MAX], n = 1;
+  x [0] = s;
+  int nd = ghost_uses_of (s, d);
+  for (int k = 0; k < nd; k++)
+  {
+    int seen = 0;
+    for (int q = 0; q < n && !seen; q++)
+      seen = x [q] == d [k];
+    if (!seen)
+      x [n++] = d [k];
+  }
+  return n;
+}
+
+/*
+.. The levels of the whole tree: this process's tree's, or with MPI and a
+.. partition applied the plan's (a process holds part of the tree, and
+.. every process must run the same levels: each may exchange)
+*/
+static void level_range (int * depth, int * depth_min)
+{
+  *depth = tree_caches ()->depth, *depth_min = tree_get_depth_min ();
+  #ifdef _MPI
+  const TreeMpiPlan * mp = tree_mpi_plan ();
+  if (mp)
+    *depth = mp->depth, *depth_min = mp->depth_min;
+  #endif
+}
+
+/* an exchange of the parents' plan (every node), if one is applied;
+.. without MPI nothing (the kinds, tree-mpi.h's, not even named) */
+#ifdef _MPI
+static void level_exchange (int kind, int l, int n, const int * x)
+{
+  if (tree_mpi_plan ())
+    tree_mpi_exchange (1, kind, l, n, x);
+}
+#else
+  #define level_exchange(kind, l, n, x) ((void) (l), (void) (n), (void) (x))
+#endif
+
+/*
+.. each parent, finest first: in Morton order a parent comes after its
+.. children, so one pass over the tree's list from the leaves up. With
+.. MPI, this process's parents, the children others own received first,
+.. level by level (the parents' plan, TREE_MPI_RESTRICT)
+*/
 void tree_restrict (int s)
 {
   ScalarOps o = scalar_get_ops (s);
   if (o.restriction == restriction_none)
     return;                   /* no parent visited */
-  /* the parents, finest level first: each after its children */
   const TreeCaches * tc = tree_caches ();
-  for (int l = tc->depth - 1; l >= 0; l--)
+  int depth, dmin, me = tree_rank (), x [GHOST_DEPS_MAX + 1];
+  level_range (&depth, &dmin);
+  int nx = exchange_list (s, x);
+  /* the parents, finest level first: each after its children */
+  for (int l = depth - 1; l >= 0; l--)
+  {
+    level_exchange (TREE_MPI_RESTRICT, l, nx, x);
     for (int q = tc->parent_first [l]; q < tc->parent_first [l + 1]; q++)
-      @restriction (o.restriction, o.restriction_uses)
-        (tc->parents_by_level [q].p, s);
+      if (tc->parents_by_level [q].node->pid == me)
+        @restriction (o.restriction, o.restriction_uses)
+          (tc->parents_by_level [q].p, s);
+  }
 }
 
 /*
@@ -1017,6 +1075,10 @@ void tree_restrict (int s)
 ..   2. The ghosts of the grid's leaves coarser than l, coarsest first, as
 ..      a finer one at a level jump prolongs from their first ghost layer;
 ..      then of its nodes of level l.
+.. With MPI, this process's nodes, before each level of either step the
+.. blocks it reads from others (the parents' plan: its restriction lists,
+.. its ghost lists, which hold the sources of every node of a level, so of
+.. the grid's); the levels the whole tree's.
 .. Then s is marked stale: its leaves' ghosts are the grid's now, and a
 .. foreach () reading them makes them again. What s's operators depend on
 .. is not updated: s's alone.
@@ -1027,15 +1089,61 @@ void ghosts_update_level (int s, int l)
   int L = block_level_clamp (l);
   if (L < 0)
     return;
+  int depth, dmin, me = tree_rank (), x [GHOST_DEPS_MAX + 1];
+  level_range (&depth, &dmin);
+  (void) depth;
+  int nx = exchange_list (s, x);
   if (scalar_get_ops (s).restriction != restriction_none)
-    for (int k = L - 1; k >= tree_get_depth_min (); k--)
+    for (int k = L - 1; k >= dmin; k--)
+    {
+      level_exchange (TREE_MPI_RESTRICT, k, nx, x);
       for (int q = tc->parent_first [k]; q < tc->parent_first [k + 1]; q++)
-        block_restrict (tc->parents_by_level [q].p, s);
-  for (int q = tc->leaf_first [0]; q < tc->leaf_first [L]; q++)
-    block_ghosts (tc->leaves_by_level [q].p, s);
-  for (int q = tc->level_first [L]; q < tc->level_first [L + 1]; q++)
-    block_ghosts (tc->by_level [q].p, s);
+        if (tc->parents_by_level [q].node->pid == me)
+          block_restrict (tc->parents_by_level [q].p, s);
+    }
+  int faces = scalar_location (s) >= CWRAP_FACE_X
+              && scalar_location (s) <= CWRAP_FACE_Z;
+  for (int k = dmin < L ? dmin : L; k <= L; k++)
+  {
+    level_exchange (TREE_MPI_GHOSTS, k, nx, x);
+    if (faces)
+      level_exchange (TREE_MPI_FACES, k, 1, &s);
+    /* the leaves of level k < L, the nodes of level L */
+    const TreeItem * it = k < L ? tc->leaves_by_level : tc->by_level;
+    int q0 = k < L ? tc->leaf_first [k] : tc->level_first [L];
+    int q1 = k < L ? tc->leaf_first [k + 1] : tc->level_first [L + 1];
+    for (int q = q0; q < q1; q++)
+      if (it [q].node->pid == me)
+        block_ghosts (it [q].p, s);
+  }
   ghosts_mark_dirty (s);
+}
+
+/*
+.. The nodes of level l from their parents (block_prolong ()): each parent
+.. of level l - 1 with a child of this process's. With MPI the parents
+.. others own received first: a node's parent is in the parents' plan's
+.. ghost lists of its level (what the wavelet reads), with its ghosts. The
+.. same exchange carries the level's other blocks, as they are: a copy
+.. of another's node is not read before the next update makes it again.
+*/
+void tree_prolong_level (int s, int l)
+{
+  int L = block_level_clamp (l);
+  if (L < 1)
+    return;
+  const TreeCaches * tc = tree_caches ();
+  int me = tree_rank (), x [GHOST_DEPS_MAX + 1];
+  level_exchange (TREE_MPI_GHOSTS, L, exchange_list (s, x), x);
+  for (int q = tc->parent_first [L - 1]; q < tc->parent_first [L]; q++)
+  {
+    Index p = tc->parents_by_level [q].p;
+    int mine = 0;
+    for (int c = 0; c < TREE_NCHILDREN && !mine; c++)
+      mine = index_node (index_child (p, c))->pid == me;
+    if (mine)
+      block_prolong (p, s);
+  }
 }
 
 /*

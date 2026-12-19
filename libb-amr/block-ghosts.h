@@ -472,6 +472,14 @@
   ..                        multigrid: the parents coarser than l restricted
   ..                        from that grid, not from the leaves; s alone
   ..   tree_restrict (s)    each parent: its restriction, finest first
+  ..   tree_prolong_level (s, l)  the nodes of level l from their parents
+  ..                        (block_prolong () of the parents of level l - 1):
+  ..                        the next level of a multigrid cycle
+  .. ghosts_update_level (), tree_restrict () and tree_prolong_level () work
+  .. on a distributed tree too (tree-mpi.h): each process its own nodes,
+  .. the blocks it reads from others exchanged first, level by level, by
+  .. the plan of every node. The block_ functions are one node's: the
+  .. caller's to call on its own.
   ..   block_ghosts (p, s)  the ghosts of the node p only. The coarser leaves
   ..                        around it must have valid ghosts, and the parents
   ..                        around it their restriction
@@ -490,6 +498,7 @@
 
   void ghosts_update_list    (int n, const int * s, int parents);
   void ghosts_update_level   (int s, int l);
+  void tree_prolong_level    (int s, int l);
   void ghosts_update_scalars (int parents);
 
   /*

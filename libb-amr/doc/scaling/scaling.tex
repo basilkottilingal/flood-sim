@@ -1,0 +1,2688 @@
+% scaling.tex: libb-amr alone, profiled and scaled on 1 to 8 processes,
+% before a physics solver. The runs: tests/bench_scaling.sh; the tables:
+% scaling-model.py on its outputs (copied here by hand).
+\documentclass[10pt,a4paper]{report}
+\usepackage[margin=2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\usetikzlibrary{patterns, arrows.meta}
+\pgfplotsset{compat=1.17}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlist{nosep, leftmargin=1.4em}
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+
+\newcommand{\fn}[1]{\texttt{#1}}
+
+\title{libb-amr alone, scaled\\[2pt]
+  \large ghosts, adaptation, repartition, multigrid, output and restart\\
+  on 1 to 8 processes}
+\author{libb-amr notes}
+\date{2026-12-18, 2026-12-19}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\input{ops}
+
+% ======================================================================
+\chapter{Scaling libb-amr alone, measured (2026-12-18)}
+\label{ch:scaling}
+
+Before a physics solver sits on the tree, what do the tree's own steps
+cost, and how do they scale? This chapter times the steps a shallow water
+solver would call every time step or every few: the ghost update of its
+state, the adaptation to a moving front (with the repartition it makes),
+and a repartition alone; on 1 to 8 processes, strong and weak. As for
+libhmesh (\fn{doc/remesh}, section ``Predicted against measured''), each
+time is split by a cost model into the ideal share, what the partition,
+the machine and the messages add, and what is left; the machine's part
+comes from control runs that exchange nothing. The multigrid, whose level
+ghosts are not distributed yet, is profiled on one process only.
+
+\textbf{In short.} The scaling is poor: on 8 processes the speedup is
+1.6 for the ghosts and 1.6 for the adaptation. The cause is not MPI nor
+the partition but the ghost update's throughput on one node: 8
+independent one-process copies, exchanging nothing, run 5.6 times slower
+than one for the ghosts (5.4 for the adaptation, mostly ghosts too),
+where libhmesh's remeshing on the same laptop loses 1.33
+(\fn{doc/remesh}, ``Predicted against measured''). So libb-amr's ghost
+update cannot use the cores of one node; that, not communication, is
+what to fix first. The distribution's own overheads are small: the
+imbalance is $\le 0.1\,\%$; the time in MPI 5 to 11\,\% on 8 processes,
+mostly waits (the transfer a fifth of it or less); what is left,
+$\kappa$, $-10$ to 8\,\%, within the control runs' noise. Against the
+copies' slowdown, the runs reach 82 to 99\,\%. The weak runs are
+predicted from the strong ones within 4\,\% (ghosts) and 9\,\%
+(adaptation).
+
+Chapter~\ref{ch:profile} finds why, function by function: the ghost
+update moves 6.2 times the bytes of the values it makes, the memory bus
+is full from two cores on, and on 8 cores its time is its bytes over the
+bandwidth within 1 to 17\,\%; the adaptation spends 78\,\% of its time on
+the ghosts of every scalar on every node, where its wavelets need one
+scalar's. Four changes, none of them to the API, would make the ghost
+update 1.4 to 1.6 times faster and the adaptation 2.7 to 3.8 times
+(estimates from the measured bytes, section~\ref{pf:sec:room}).
+
+% ----------------------------------------------------------------------
+\section{The problem and what is timed}
+\label{sc:sec:problem}
+
+\textbf{The tree.} 2D, the flood solver's dimension; blocks of $16^2$
+cells with two ghost layers (\fn{tree (LEVEL, 4)}), uniform at level 3,
+adapted by \fn{adapt\_wavelet ()} (threshold 0.01, levels 3 to
+\fn{LEVEL}) to the front of a disc of radius 0.3,
+\[
+f = \tanh \frac{r - 0.3}{4 \Delta}, \qquad \Delta = 2^{-(\mathrm{LEVEL} +
+4)} \text{ the finest cell,}
+\]
+so that the refined band is as many finest cells wide at every level and
+the leaves about double with each level:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  \fn{LEVEL} & 8 & 9 & 10 & 11 \\
+  \midrule
+  leaves & 3\,304 & 6\,724 & 13\,660 & 27\,634 \\
+  cells & 0.85\,M & 1.72\,M & 3.50\,M & 7.07\,M \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+Four more cell scalars, \fn{h}, \fn{u}, \fn{v}, \fn{zb}, smooth fields,
+stand for a shallow water state; with $f$, five scalars are prolonged,
+restricted and have their ghosts made by the adaptation.
+
+\textbf{The runs.} Strong: \fn{LEVEL} 11 (27\,634 leaves) on $p = 1, 2,
+4, 8$. Weak: \fn{LEVEL} $8 + \log_2 p$, about 3\,400 leaves a process.
+So the strong and weak runs on 8 are the same problem (they agree within
+0.1\,\%), and a strong process's share is about a weak process's.
+
+\textbf{The phases}, each between two barriers (the time is the slowest
+process's; each process's own time kept):
+\begin{itemize}
+  \item \fn{ghosts}: 50 calls of \fn{ghosts\_update (h, u, v, zb)};
+    \fn{ghosts2}: the same after the adaptation, on the moved front's tree
+    (within 2.5\,\% of \fn{ghosts} everywhere; not shown);
+  \item \fn{adapt}: 20 calls of \fn{adapt\_wavelet ()}, the disc's centre
+    moved by 4 finest cells each step (the fields set between two
+    barriers before each call, not timed: a solver's work; about 4\,000
+    leaves divided and as
+    many families merged in the 20 strong steps), with
+    \fn{tree\_mpi\_imbalance\_max} 1, the default (a repartition whenever
+    a cut would do better: 19 to 20 of the 20 steps on 4 and 8);
+  \item \fn{repart}: \fn{tree\_mpi\_repartition ()} alone, the leaves of
+    $y < 0.4$ weighted 4, then 1 again, five times;
+  \item \fn{pingpong}: the pairs $(r, r \oplus 1)$ at once, 64\,B to
+    4\,MB, by \fn{MPI\_Isend}, \fn{MPI\_Irecv}, \fn{MPI\_Waitall} as the
+    exchanges do.
+\end{itemize}
+
+\textbf{What is counted.} The MPI calls are intercepted (PMPI) for the
+time in them, the bytes and the messages sent. The library's steps are
+timed from outside, by the linker (\fn{-Wl,--wrap}): the ghosts of every
+node (\fn{ghosts\_update\_scalars ()}), the refinements
+(\fn{tree\_mpi\_refine ()}, or \fn{tree\_refine ()} on one process), the
+merges (\fn{tree\_mpi\_coarsen ()}, \fn{tree\_coarsen ()}), the skeleton
+and plan made again (\fn{tree\_mpi\_redistribute ()}), the repartitions,
+and each exchange of the plan (\fn{tree\_mpi\_exchange ()}). No library
+file is changed.
+
+\textbf{The machine.} An Intel i9-11950H laptop (8 cores, 16 threads,
+5.0\,GHz at most), 14\,GB, Linux 7.0, gcc \fn{-O2 -DNDEBUG}, Open MPI
+4.1.6 (shared memory), every process pinned to a core (\fn{--bind-to
+core}). The CPU freed for the runs; a load of about 1.1 remained from
+something outside the sandbox. Three repeats of everything, the median
+taken; the repeats agree within 3\,\%. About 10 minutes in all.
+
+\textbf{Two batches.} The runs were made twice the same night. The first
+(02:52) timed the bench's setting of the fields inside the adaptation's
+phase; the second (03:58) left them out, and its \fn{adapt} numbers are
+the ones below. Its ghost updates repeat the first's within 1\,\%, but
+its one-copy control of level 8 ran 16\,\% slow (0.591\,s, against 0.509
+for the weak $p = 1$ run of the same batch and 0.510 in the first), which
+would lower $s_8(8)$ from 5.6 to 4.8: the ghosts, the repartition and the
+ping-pong below are the first batch's, the adaptation the second's, with
+its own controls.
+
+\textbf{To run it again:}
+\begin{verbatim}
+  sh tests/bench_scaling.sh build $DIR
+  sh tests/bench_scaling.sh runs $DIR     # free the CPU: about 10 minutes
+  sh tests/bench_scaling.sh mg $DIR       # the multigrid, one process
+  python3 doc/scaling/scaling-model.py $DIR
+\end{verbatim}
+
+% ----------------------------------------------------------------------
+\section{The runs}
+\label{sc:sec:runs}
+
+Seconds for the phase (50 ghost updates, 20 adaptations), median of three:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  $p$ & 1 & 2 & 4 & 8 \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{strong, 27\,634 leaves}} \\
+  \fn{ghosts} (speedup) & 4.95 & 3.11 (1.59) & 2.88 (1.72) & 3.19 (1.55) \\
+  \fn{adapt} (speedup) & 3.52 & 2.26 (1.56) & 2.07 (1.70) & 2.20 (1.61) \\
+  \fn{repart}, a call & -- & 0.106 & 0.183 & 0.217 \\
+  \midrule
+  \multicolumn{5}{@{}l}{\emph{weak, about 3\,400 leaves a process}} \\
+  leaves & 3\,304 & 6\,724 & 13\,660 & 27\,634 \\
+  \fn{ghosts}, $\mu$s a leaf a call & 3.08 & 4.25 & 8.31 & 18.46 \\
+  \fn{adapt}, $\mu$s a leaf a step & 5.70 & 7.99 & 15.2 & 31.8 \\
+  \fn{repart}, a call & -- & 0.025 & 0.094 & 0.216 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Taken alone, a poor result: the weak ghosts are six times
+slower a leaf on 8 than on 1, the strong ghosts no faster on 8 than on 4.
+The next two sections split it into what one node loses and what the
+distribution adds; chapter~\ref{ch:profile} finds the node's part in the
+ghost update's memory traffic.
+
+% ----------------------------------------------------------------------
+\section{The machine alone}
+\label{sc:sec:control}
+
+$c$ independent one-process copies of one problem run at once, copy $i$
+pinned to core $i$: they share the machine as the processes do but
+exchange nothing. The slowdown $s_l(c)$ is the median over three runs of
+the copies' mean time over one copy's alone. Level 8 is the weak run's
+base; each strong share (level $11 - \log_2 p$ on $p$) is run alone and
+$p$ at once.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  copies at once & 1 & 2 & 4 & 8 \\
+  \midrule
+  \fn{ghosts}, level 8 (s) & 0.510 & 0.675 & 1.286 & 2.848 \\
+  $s_8(c)$, \fn{ghosts} / \fn{adapt} & 1 / 1 & 1.32 / 1.17 & 2.52 / 2.17
+    & 5.58 / 5.35 \\
+  strong shares: $s_{10}(2)$, $s_9(4)$, \fn{ghosts} / \fn{adapt} & & 1.27
+    / 1.21 & 2.41 / 2.16 & \\
+  \midrule
+  one copy alone, $\mu$s a leaf a call: & \multicolumn{4}{l}{level 8:
+    3.09, 9: 3.33, 10: 3.50, 11: 3.56 (\fn{ghosts})} \\
+  & \multicolumn{4}{l}{level 8: 5.89, 9: 6.13, 10: 6.27, 11: 6.38
+    (\fn{adapt})} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Eight copies of the ghost update run 5.6 times slower than
+one: on this laptop eight cores do the work of 1.4. The adaptation loses
+nearly as much (5.4): most of its time is a ghost update too
+(section~\ref{sc:sec:adapt}). Chapter~\ref{ch:profile} separates the
+two possible causes. The clock is not it: it falls from 4.70 to
+4.50\,GHz from one busy core to eight (4\,\%). The memory is: the
+machine's bus gives 32.6\,GB/s to one core and 36, 34, 28\,GB/s to 2,
+4, 8 cores together (STREAM copy), so it is full from two cores on; and
+the ghost update moves 690\,MB a call at level 10 for 112\,MB of values
+it makes (the restriction of every parent at every call, ghost columns
+two cells wide that cost whole cache lines). On 8 cores its time is
+those bytes over the bandwidth, within 1 to 17\,\%.
+
+\textbf{This is the code, not only the laptop.} The same laptop runs 8
+copies of libhmesh's remeshing at 1.33 times one's: that work reuses
+what it reads, the ghost update does not. A cluster node has more
+channels but shares them among more cores still: the same code would
+meet the same limit there, at some core count. These $s(c)$ are thus the
+code's on this laptop, not the laptop's alone.
+
+The cache shows in a smaller way: one copy of level 8 takes 3.09\,$\mu$s
+a leaf a call, of level 11 3.56. A strong process's share is thus faster
+a leaf than the whole problem on one process, by $\sigma = 0.98$, 0.93,
+0.86 on 2, 4, 8 (the ghosts; 0.98, 0.96, 0.93 the adaptation).
+
+% ----------------------------------------------------------------------
+\section{The cost model}
+\label{sc:sec:model}
+
+With $T(1)$ the one-process time, $n_{\max}$ the leaves of the busiest
+process, $N$ the leaves:
+\[
+T(p) = \underbrace{\frac{T(1)}{p}}_{\text{ideal}} \cdot \sigma \cdot
+\iota \cdot s_l(p) \cdot (1 + \kappa) + T_{\rm MPI},
+\qquad \iota = \frac{p\, n_{\max}}{N},
+\]
+$\sigma$ the size (cache) factor above (1 for the weak runs, whose shares
+are the base problem), $\iota$ the imbalance, $s_l(p)$ the machine
+(the control at the share's level), $T_{\rm MPI}$ the time in MPI of the
+busiest process (waits included), and $\kappa$ what is left: work outside
+MPI that the distributed steps do and one process does not (packing,
+the plan, ownership tests). For the weak runs, ideal is $T(1)$ times the
+leaves a process over the base's ($N/p$ over 3\,304).
+
+Unlike libhmesh's section, $T_{\rm MPI}$ is the busiest process's, not
+the mean over the processes: the wall time is the busiest's work plus
+its own waits. Here the two differ little, the imbalance being nil.
+
+\textbf{Strong}, seconds, each term added to the one above:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{\fn{ghosts}} & \multicolumn{3}{c}{\fn{adapt}} \\
+  $p$ & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  ideal $T(1)/p$ & 2.476 & 1.238 & 0.619 & 1.762 & 0.881 & 0.441 \\
+  $\times$ size $\sigma$ & 2.419 & 1.150 & 0.533 & 1.735 & 0.848 & 0.407 \\
+  $\times$ imbalance $\iota$ (1.000, 1.000, 1.001) & 2.419 & 1.151 &
+    0.534 & 1.735 & 0.848 & 0.408 \\
+  $\times$ the machine $s_l(p)$ & 3.061 & 2.776 & 2.981 & 2.099 & 1.834 &
+    2.181 \\
+  $+$ time in MPI & 3.078 & 2.850 & 3.123 & 2.112 & 1.930 & 2.418 \\
+  measured & 3.105 & 2.876 & 3.189 & 2.257 & 2.069 & 2.195 \\
+  \midrule
+  left, $\kappa\, s\, \iota\, \sigma\, T(1)/p$ & 0.027 & 0.026 & 0.066 &
+    0.145 & 0.138 & $-0.222$ \\
+  $\kappa$ & 0.009 & 0.009 & 0.022 & 0.069 & 0.075 & $-0.102$ \\
+  \midrule
+  against the machine, $\frac{\sigma \iota s T(1)/p}{T}$ & 0.99 & 0.97 &
+    0.93 & 0.93 & 0.89 & 0.99 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\pgfplotsset{modelbars/.style={width=0.62\linewidth, height=0.42\linewidth,
+    ybar stacked, /pgf/bar width=16pt, symbolic x coords={2,4,8},
+    xtick=data, xlabel={processes $p$}, ylabel={time (s)}, ymin=0,
+    enlarge x limits=0.25, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, fill=white,
+      fill opacity=0.85, text opacity=1}, legend cell align=left,
+    reverse legend, legend pos=north east}}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[modelbars, ymax=4.6, title={\small \fn{ghosts}, 50 calls}]
+  \addplot[fill=gray!35, draw=gray!70] coordinates {(2,2.419) (4,1.151)
+    (8,0.534)};
+  \addlegendentry{ideal, $\times \sigma \iota$}
+  \addplot[fill=blue!25, draw=blue!60!black] coordinates {(2,0.642)
+    (4,1.625) (8,2.447)};
+  \addlegendentry{the machine}
+  \addplot[fill=green!35, draw=green!50!black] coordinates {(2,0.017)
+    (4,0.074) (8,0.142)};
+  \addlegendentry{in MPI}
+  \addplot[fill=red!35, draw=red!60!black] coordinates {(2,0.027)
+    (4,0.026) (8,0.066)};
+  \addlegendentry{left ($\kappa$)}
+\end{axis}
+\end{tikzpicture}
+\caption{The strong ghost update (27\,634 leaves, 50 calls) split by the
+cost model: the ideal share at the share's own speed and imbalance, then
+what the machine (the control runs), the time in MPI and the rest add.
+The bars' tops are the measured times; one process takes 4.95\,s.}
+\label{sc:fig:strong}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[modelbars, ymax=3.2, title={\small \fn{adapt}, 20 steps}]
+  \addplot[fill=gray!35, draw=gray!70] coordinates {(2,1.735) (4,0.848)
+    (8,0.408)};
+  \addlegendentry{ideal, $\times \sigma \iota$}
+  \addplot[fill=blue!25, draw=blue!60!black] coordinates {(2,0.364)
+    (4,0.986) (8,1.773)};
+  \addlegendentry{the machine}
+  \addplot[fill=green!35, draw=green!50!black] coordinates {(2,0.013)
+    (4,0.096) (8,0.237)};
+  \addlegendentry{in MPI}
+  \addplot[fill=red!35, draw=red!60!black] coordinates {(2,0.145)
+    (4,0.138) (8,0)};
+  \addlegendentry{left ($\kappa$)}
+  \addplot[only marks, mark=-, mark size=9pt, thick, black, forget plot]
+    coordinates {(8,2.195)};
+\end{axis}
+\end{tikzpicture}
+\caption{The strong adaptation (20 steps) split the same way; one
+process takes 3.52\,s. On 8 the model's terms exceed the measured time
+(the black mark, 2.195\,s) by 0.22\,s: $\kappa = -0.10$, the adaptation's
+control on 8 copies (5.35) being high by about as much as the controls
+vary between batches.}
+\label{sc:fig:strong-adapt}
+\end{figure}
+
+\textbf{The weak run, predicted} with its own $T(1)$, leaves and time in
+MPI, and $\kappa$ from the strong run at the same $p$:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{\fn{ghosts}} & \multicolumn{3}{c}{\fn{adapt}} \\
+  $p$ & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  ideal (the leaves a process) & 0.518 & 0.526 & 0.532 & 0.385 & 0.389 &
+    0.395 \\
+  $+$ imbalance, machine, MPI & 0.696 & 1.368 & 3.122 & 0.461 & 0.886 &
+    2.341 \\
+  predicted, with $\kappa$ & 0.702 & 1.381 & 3.188 & 0.492 & 0.950 &
+    2.126 \\
+  measured & 0.714 & 1.420 & 3.188 & 0.539 & 1.035 & 2.199 \\
+  \midrule
+  error, with $\kappa$ & $-1.6$\,\% & $-2.7$\,\% & $0.0$\,\% & $-8.7$\,\%
+    & $-8.3$\,\% & $-3.3$\,\% \\
+  error, without $\kappa$ & $-2.5$\,\% & $-3.6$\,\% & $-2.1$\,\% &
+    $-14.5$\,\% & $-14.5$\,\% & $+6.5$\,\% \\
+  \midrule
+  against the machine & 0.96 & 0.93 & 0.93 & 0.84 & 0.82 & 0.96 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent (On 8 the weak run is the strong run's problem: the ghosts'
+0.0\,\% is the same measurement, not a prediction; the adaptation's
+$-3.3\,\%$ is not 0 as $\kappa$ on 8 is fitted to a strong run of the
+other batch's controls.) The model holds within 4\,\% for the ghosts,
+within 9\,\% for the adaptation: on this machine the distributed tree
+costs what its share of the work costs on the shared cores, plus a few
+per cent of work and 1 to 11\,\% in MPI. The adaptation's errors are of
+the size of the controls' noise between batches (section
+\ref{sc:sec:control}).
+
+% ----------------------------------------------------------------------
+\section{The time in MPI: transfer and waits}
+\label{sc:sec:mpi}
+
+\textbf{The ping-pong}, all pairs at once, one way:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  bytes & 64 & 4\,k & 64\,k & 256\,k & 1\,M & 4\,M \\
+  \midrule
+  $p = 2$ ($\mu$s) & 0.3 & 1.5 & 3.0 & 7.7 & 37 & 341 \\
+  $p = 4$ & 0.3 & 1.9 & 4.6 & 12.5 & 88 & 720 \\
+  $p = 8$ & 0.4 & 2.1 & 4.8 & 13.5 & 174 & 2\,504 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent $\alpha \approx 0.3$ to 0.4\,$\mu$s. Up to 256\,kB the copies
+stay in cache (64\,kB in 4.8\,$\mu$s: 14\,GB/s on 8); beyond, they go to
+memory, and the four pairs at once share it: 1.7\,GB/s at 4\,MB on 8,
+against 12\,GB/s on 2. One straight $\alpha + \beta n$ does not fit
+both; the transfer below takes each message at the ping-pong's time for
+the phase's mean message size.
+
+\textbf{The busiest process's time in MPI}, its messages sent and their
+transfer:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{\fn{ghosts}, 50 calls} & \multicolumn{3}{c}{\fn{adapt},
+    20 steps} \\
+  $p$ & 2 & 4 & 8 & 2 & 4 & 8 \\
+  \midrule
+  messages sent & 450 & 1\,200 & 1\,400 & 796 & 2\,530 & 4\,033 \\
+  MB sent (mean kB a message) & 68 (152) & 149 (124) & 125 (89) & 44 (55)
+    & 73 (29) & 51 (13) \\
+  time in MPI (s) & 0.017 & 0.074 & 0.141 & 0.014 & 0.097 & 0.236 \\
+  transfer & 0.003 & 0.010 & 0.010 & 0.002 & 0.008 & 0.010 \\
+  waits & 0.015 & 0.064 & 0.132 & 0.011 & 0.089 & 0.227 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The transfer is 4 to 18\,\% of the time in MPI; the rest is
+waiting for a peer. With the imbalance nil, the waits are the processes'
+skew: the same work runs at different speeds on cores that share the
+memory and the clock, and each exchange round waits for the slowest
+peer. A ghost update has 32 rounds (\fn{tree\_mpi\_exchange ()}: 8
+restriction levels, then the ghosts and the faces at each of 12 levels),
+most of which send nothing to most peers; on 8 a round costs
+$0.20/1600 \approx 125\,\mu$s in MPI on average, against a transfer
+floor of a few $\mu$s. The peers a process exchanges with: 1, 3, then
+5.5 on average (7 at most) on 8.
+
+Two consequences. The number of rounds, not the bytes, sets the
+communication's cost on this machine; and a skew of the work, whatever
+its cause, is paid at every round.
+
+% ----------------------------------------------------------------------
+\section{\fn{adapt\_wavelet ()}, its parts}
+\label{sc:sec:adapt}
+
+Mean over the processes, seconds for 20 steps, strong run (time in MPI in
+brackets):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  $p$ & 1 & 2 & 4 & 8 \\
+  \midrule
+  the ghosts of every node, 5 scalars & 2.749 & 1.720 (0.011) & 1.622
+    (0.048) & 1.859 (0.143) \\
+  refinements & 0.094 & 0.030 (0.003) & 0.024 (0.008) & 0.026 (0.017) \\
+  merges & 0.127 & 0.018 (0.001) & 0.016 (0.003) & 0.017 (0.007) \\
+  skeleton and plan again & -- & 0.203 (0.001) & 0.113 (0.003) & 0.064
+    (0.003) \\
+  repartitions (19, 20 on 4, 8) & -- & -- & 0.120 (0.005) & 0.084
+    (0.012) \\
+  the rest: flags (wavelets), sums & 0.554 & 0.287 & 0.172 & 0.145 \\
+  \midrule
+  total (the slowest) & 3.524 & 2.257 & 2.069 & 2.195 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent
+\begin{itemize}
+  \item \emph{The ghosts of every node are the adaptation:} 78\,\% of it
+    on one process (2.75 of 3.52\,s), 85\,\% on 8. They scale as the
+    ghost update does (1.5 on 8), for the same reason; the wavelets and
+    flags, 16\,\% on one process, scale by 3.8 on 8. Chapter
+    \ref{ch:profile} shows that most of these ghosts are not needed.
+    (An earlier version of this table, from the first batch, counted the
+    bench's own setting of the fields, 3.1\,s, in ``the rest'' and so
+    called the wavelets 55\,\% of the adaptation: wrong.)
+  \item \emph{What distribution adds is small:} the skeleton and plan
+    made again, 3 to 10\,ms a step, falling with $p$ as the share does;
+    a repartition every step, 4 to 6\,ms each, moving 887 (on 4) and
+    2\,627 (on 8) nodes in 20 steps. Refinements in rounds with the
+    peers cost little more than one process's.
+  \item With \fn{tree\_mpi\_imbalance\_max} 1 a repartition comes almost
+    every step; at 4 to 6\,ms against 100 to 110\,ms for a step (7\,\%
+    with the skeleton), no reason yet to raise it; but after the
+    adaptation's ghosts are cut (chapter~\ref{ch:profile}) a step falls
+    to about 30\,ms on one process, and the share of these grows.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{The repartition alone}
+\label{sc:sec:repart}
+
+A large change of weights (the leaves of $y < 0.4$ four times heavier,
+then back), a call:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r@{}}
+  \toprule
+  $p$ & 2 & 4 & 8 \\
+  \midrule
+  time (s) & 0.106 & 0.183 & 0.217 \\
+  nodes sent, all processes (the busiest) & 6\,879 (3\,440) & 20\,221
+    (7\,180) & 29\,201 (7\,299) \\
+  MB sent & 112 & 329 & 476 \\
+  $\mu$s a node sent & 15.5 & 9.1 & 7.4 \\
+  time in MPI, busiest (transfer, waits) & 0.065 (0.005, 0.060) & 0.091
+    (0.020, 0.071) & 0.188 (0.003, 0.185) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent (Strong run, 27\,592 leaves; the nodes sent count parents and
+the neighbours' structure that go with a leaf.) Moving the bulk of the
+tree costs, on 8, 0.22\,s: 3.4 ghost updates, 1.4 adaptation steps.
+Most of it is in MPI (0.14\,s on average, 0.19 for the busiest), and of
+that nearly all waiting: each process
+packs, sends, then inserts what it receives (\fn{tree\_insert ()}) and
+makes its skeleton and plan again, and the slowest of these sets the
+pace. The transfer itself (16\,MB a call from the busiest, mean message
+1\,MB) is 3 to 20\,ms. For the flood, whose wet region moves slowly, such
+a repartition would be rare; the small ones inside \fn{adapt\_wavelet
+()} are the usual case.
+
+% ----------------------------------------------------------------------
+\section{Each call: speedup and parts}
+\label{sc:sec:bycall}
+
+The same runs, call by call (\fn{scaling-model.py}, ``figure data''): the
+speedup and the weak efficiency of each call and of the two large parts
+of \fn{adapt\_wavelet ()} (figures~\ref{sc:fig:speedup} and
+\ref{sc:fig:weak}), and each call's time by part, stacked, one figure a
+call and a run (figures~\ref{sc:fig:areas} to
+\ref{sc:fig:areas-repart-weak}). The curve ``the
+machine allows'' is the model's work term without MPI or $\kappa$,
+$\sigma \iota s_l(p)\, T(1)/p$ (strong) or $1/s_8(p)$ (weak efficiency):
+where a call is near it, its limit is its throughput on the node (the
+code on this machine), not the distribution.
+
+\pgfplotsset{
+  callspeed/.style={width=0.62\linewidth, height=0.5\linewidth,
+    xlabel={processes $p$}, xtick={1,2,4,8},
+    xticklabels={1,2,4,8}, xmin=0.9, xmax=9, grid=major,
+    grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west, draw=none}},
+  callarea/.style={width=0.62\linewidth, height=0.45\linewidth,
+    xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xlabel={processes $p$}, ylabel={time (s), mean process}, ymin=0,
+    enlarge x limits=false, grid=major, grid style={gray!20},
+    axis on top, legend cell align=left,
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west, draw=none}}}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callspeed, ylabel={speedup $T(1)/T(p)$}, ymode=log,
+    log basis y=2, ymin=0.9, ymax=9, ytick={1,2,4,8},
+    yticklabels={1,2,4,8}]
+  \addplot[blue!70!black, thick, mark=*] coordinates
+    {(1,1) (2,1.595) (4,1.722) (8,1.553)};
+  \addlegendentry{\fn{ghosts\_update ()}}
+  \addplot[blue!70!black, thick, dashdotted, no markers] coordinates
+    {(1,1) (2,1.617) (4,1.784) (8,1.661)};
+  \addlegendentry{the machine allows, ghosts}
+  \addplot[red!75!black, thick, mark=square*] coordinates
+    {(1,1) (2,1.561) (4,1.704) (8,1.605)};
+  \addlegendentry{\fn{adapt\_wavelet ()}}
+  \addplot[red!75!black, thick, dashdotted, no markers] coordinates
+    {(1,1) (2,1.679) (4,1.922) (8,1.616)};
+  \addlegendentry{the machine allows, adapt}
+  \addplot[orange!85!black, thick, mark=triangle*] coordinates
+    {(1,1) (2,1.933) (4,3.236) (8,3.949)};
+  \addlegendentry{adapt: wavelets, flags}
+  \addplot[teal, thick, mark=diamond*] coordinates
+    {(1,1) (2,1.598) (4,1.695) (8,1.479)};
+  \addlegendentry{adapt: ghosts of every node}
+  \addplot[violet, thick, mark=pentagon*] coordinates
+    {(1,1) (2,4.632) (4,5.467) (8,5.137)};
+  \addlegendentry{adapt: refine, coarsen}
+  \addplot[black!60, dotted, line width=1.1pt, domain=1:8, samples=2] {x};
+  \addlegendentry{ideal, $p$}
+\end{axis}
+\end{tikzpicture}
+\caption{The strong run's speedup (27\,634 leaves), log-log: the ghost
+update, the adaptation and three of its parts; dash-dotted, what the
+machine allows (the control runs, $T(1)/(\sigma \iota s\, T(1)/p)$);
+dotted, the ideal $p$. Both calls follow the machine's curve, 1 to
+11\,\% below it. The refinements and merges run 4.6 to 5.5 times faster
+on 2 to 8 processes than on one: the distributed path refines in rounds
+of lists (\fn{tree\_mpi\_refine ()}) where one process calls
+\fn{tree\_refine ()} leaf by leaf, each keeping the balance on its own;
+a different algorithm, not a speedup (0.22\,s of 3.52 on one process). Before the changes of \S\ref{pf:sec:made}; after them, figure~\ref{pf:fig:made-speedup}.}
+\label{sc:fig:speedup}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callspeed, ylabel={efficiency, a leaf}, ymin=0, ymax=1.1]
+  \addplot[blue!70!black, thick, mark=*] coordinates
+    {(1,1) (2,0.726) (4,0.371) (8,0.167)};
+  \addlegendentry{\fn{ghosts\_update ()}}
+  \addplot[blue!70!black, thick, dashdotted, no markers] coordinates
+    {(1,1) (2,0.756) (4,0.397) (8,0.179)};
+  \addlegendentry{$1/s_8(p)$, ghosts}
+  \addplot[red!75!black, thick, mark=square*] coordinates
+    {(1,1) (2,0.714) (4,0.376) (8,0.179)};
+  \addlegendentry{\fn{adapt\_wavelet ()}}
+  \addplot[red!75!black, thick, dashdotted, no markers] coordinates
+    {(1,1) (2,0.854) (4,0.461) (8,0.187)};
+  \addlegendentry{$1/s_8(p)$, adapt}
+  \addplot[orange!85!black, thick, mark=triangle*] coordinates
+    {(1,1) (2,0.929) (4,0.740) (8,0.454)};
+  \addlegendentry{adapt: wavelets, flags}
+  \addplot[teal, thick, mark=diamond*] coordinates
+    {(1,1) (2,0.724) (4,0.374) (8,0.164)};
+  \addlegendentry{adapt: ghosts of every node}
+  \addplot[black!60, dotted, line width=1.1pt, domain=0.9:9, samples=2] {1};
+  \addlegendentry{ideal, $E = 1$}
+\end{axis}
+\end{tikzpicture}
+\caption{The weak run's efficiency a leaf (about 3\,400 leaves a
+process), $(T(1)/N_1) / (T(p)/(N_p / p))$; dash-dotted, the machine's
+$1/s_8(p)$; dotted, $E = 1$. The calls are 4 to 18\,\% below the
+machine's curve. Before the changes of \S\ref{pf:sec:made}; after them, figure~\ref{pf:fig:made-weak}.}
+\label{sc:fig:weak}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callarea, xmin=1, xmax=8, ymax=6]
+  \addplot[fill=green!40, draw=green!50!black, forget plot] coordinates
+    {(1,4.9514) (2,3.1048) (4,2.8761) (8,3.1889)} \closedcycle;
+  \addplot[fill=violet!40, draw=violet!70!black, forget plot] coordinates
+    {(1,4.9514) (2,3.0871) (4,2.8044) (8,2.9881)} \closedcycle;
+  \addplot[fill=blue!25, draw=blue!60!black, forget plot] coordinates
+    {(1,4.9514) (2,3.0749) (4,2.7712) (8,2.9072)} \closedcycle;
+  \addplot[black, thick, dashed, no markers, domain=1:8, samples=20,
+    forget plot] {4.9514 / x};
+  \addplot[black, thick, dotted, no markers, forget plot] coordinates
+    {(1,4.9510) (2,3.0610) (4,2.7760) (8,2.9810)};
+  \addlegendimage{area legend, fill=green!40, draw=green!50!black}
+  \addlegendentry{in MPI}
+  \addlegendimage{area legend, fill=violet!40, draw=violet!70!black}
+  \addlegendentry{exchange outside MPI (packing)}
+  \addlegendimage{area legend, fill=blue!25, draw=blue!60!black}
+  \addlegendentry{filling, restriction (local)}
+  \addlegendimage{black, thick, dashed}
+  \addlegendentry{ideal}
+  \addlegendimage{black, thick, dotted}
+  \addlegendentry{the machine allows}
+\end{axis}
+\end{tikzpicture}
+\caption{Strong, 50 \fn{ghosts\_update ()}, by part, stacked (the mean
+process; the top line its total). Dashed, the ideal $T(1)/p$; dotted,
+what the machine allows. The update is its local filling (restriction
+and copies) nearly all the way: packing and MPI are 3 and 6\,\% on 8.}
+\label{sc:fig:areas}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callarea, xmin=1, xmax=8, ymax=4]
+  \addplot[fill=green!40, draw=green!50!black, forget plot] coordinates
+    {(1,3.5244) (2,2.2608) (4,2.0793) (8,2.2190)} \closedcycle;
+  \addplot[fill=red!50, draw=red!70!black, forget plot] coordinates
+    {(1,3.5244) (2,2.2447) (4,2.0120) (8,2.0329)} \closedcycle;
+  \addplot[fill=gray!45, draw=gray!70!black, forget plot] coordinates
+    {(1,3.5244) (2,2.2447) (4,1.8968) (8,1.9607)} \closedcycle;
+  \addplot[fill=violet!40, draw=violet!70!black, forget plot] coordinates
+    {(1,3.5244) (2,2.0433) (4,1.7863) (8,1.8996)} \closedcycle;
+  \addplot[fill=teal!40, draw=teal!70!black, forget plot] coordinates
+    {(1,3.3030) (2,1.9955) (4,1.7458) (8,1.8565)} \closedcycle;
+  \addplot[fill=orange!45, draw=orange!70!black, forget plot] coordinates
+    {(1,0.5537) (2,0.2865) (4,0.1711) (8,0.1402)} \closedcycle;
+  \addplot[black, thick, dashed, no markers, domain=1:8, samples=20,
+    forget plot] {3.5244 / x};
+  \addplot[black, thick, dotted, no markers, forget plot] coordinates
+    {(1,3.5244) (2,2.0990) (4,1.8340) (8,2.1810)};
+  \addlegendimage{area legend, fill=green!40, draw=green!50!black}
+  \addlegendentry{in MPI}
+  \addlegendimage{area legend, fill=red!50, draw=red!70!black}
+  \addlegendentry{repartitions}
+  \addlegendimage{area legend, fill=gray!45, draw=gray!70!black}
+  \addlegendentry{skeleton, plan again}
+  \addlegendimage{area legend, fill=violet!40, draw=violet!70!black}
+  \addlegendentry{refine, coarsen}
+  \addlegendimage{area legend, fill=teal!40, draw=teal!70!black}
+  \addlegendentry{ghosts of every node}
+  \addlegendimage{area legend, fill=orange!45, draw=orange!70!black}
+  \addlegendentry{wavelets, flags}
+  \addlegendimage{black, thick, dashed}
+  \addlegendentry{ideal}
+  \addlegendimage{black, thick, dotted}
+  \addlegendentry{the machine allows}
+\end{axis}
+\end{tikzpicture}
+\caption{Strong, 20 \fn{adapt\_wavelet ()}, by part, as
+figure~\ref{sc:fig:areas}. The ghosts of every node are most of it at
+every $p$ and barely shrink (2.75, 1.72, 1.62, 1.86\,s); the wavelets
+shrink 3.9 times; the distributed parts (skeleton, repartitions, MPI)
+are 0.33\,s of 2.20 on 8.}
+\label{sc:fig:areas-adapt}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callarea, xmin=2, xmax=8, ymax=2.5]
+  \addplot[fill=green!40, draw=green!50!black, forget plot] coordinates
+    {(2,1.0636) (4,1.8317) (8,2.1652)} \closedcycle;
+  \addplot[fill=gray!45, draw=gray!70!black, forget plot] coordinates
+    {(2,0.4461) (4,0.7057) (8,0.7657)} \closedcycle;
+  \addlegendimage{area legend, fill=green!40, draw=green!50!black}
+  \addlegendentry{in MPI}
+  \addlegendimage{area legend, fill=gray!45, draw=gray!70!black}
+  \addlegendentry{outside MPI (pack, insert, skeleton)}
+\end{axis}
+\end{tikzpicture}
+\caption{Strong, 10 \fn{tree\_mpi\_repartition ()}, by part. No
+one-process run: 55 to 66\,\% of it is in MPI, nearly all waits
+(section~\ref{sc:sec:repart}).}
+\label{sc:fig:areas-repart}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callarea, xmin=1, xmax=8, ymax=3.5]
+  \addplot[fill=green!40, draw=green!50!black, forget plot] coordinates
+    {(1,0.5091) (2,0.7136) (4,1.4197) (8,3.1882)} \closedcycle;
+  \addplot[fill=violet!40, draw=violet!70!black, forget plot] coordinates
+    {(1,0.5091) (2,0.7025) (4,1.3691) (8,2.9868)} \closedcycle;
+  \addplot[fill=blue!25, draw=blue!60!black, forget plot] coordinates
+    {(1,0.5091) (2,0.6947) (4,1.3429) (8,2.9051)} \closedcycle;
+  \addplot[black, thick, dashed, no markers, forget plot] coordinates
+    {(1,0.5090) (2,0.5180) (4,0.5260) (8,0.5320)};
+  \addplot[black, thick, dotted, no markers, forget plot] coordinates
+    {(1,0.5090) (2,0.6860) (4,1.3260) (8,2.9740)};
+  \addlegendimage{area legend, fill=green!40, draw=green!50!black}
+  \addlegendentry{in MPI}
+  \addlegendimage{area legend, fill=violet!40, draw=violet!70!black}
+  \addlegendentry{exchange outside MPI (packing)}
+  \addlegendimage{area legend, fill=blue!25, draw=blue!60!black}
+  \addlegendentry{filling, restriction (local)}
+  \addlegendimage{black, thick, dashed}
+  \addlegendentry{ideal}
+  \addlegendimage{black, thick, dotted}
+  \addlegendentry{the machine allows}
+\end{axis}
+\end{tikzpicture}
+\caption{Weak, 50 \fn{ghosts\_update ()}, by part. Dashed, the ideal:
+$T(1)$ times the leaves a process over one process's; on 8 the strong
+run's problem.}
+\label{sc:fig:areas-weak}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callarea, xmin=1, xmax=8, ymax=2.5]
+  \addplot[fill=green!40, draw=green!50!black, forget plot] coordinates
+    {(1,0.3788) (2,0.5392) (4,1.0353) (8,2.1994)} \closedcycle;
+  \addplot[fill=red!50, draw=red!70!black, forget plot] coordinates
+    {(1,0.3788) (2,0.5288) (4,0.9864) (8,2.0187)} \closedcycle;
+  \addplot[fill=gray!45, draw=gray!70!black, forget plot] coordinates
+    {(1,0.3788) (2,0.5288) (4,0.9246) (8,1.9450)} \closedcycle;
+  \addplot[fill=violet!40, draw=violet!70!black, forget plot] coordinates
+    {(1,0.3788) (2,0.4810) (4,0.8702) (8,1.8833)} \closedcycle;
+  \addplot[fill=teal!40, draw=teal!70!black, forget plot] coordinates
+    {(1,0.3545) (2,0.4704) (4,0.8566) (8,1.8637)} \closedcycle;
+  \addplot[fill=orange!45, draw=orange!70!black, forget plot] coordinates
+    {(1,0.0612) (2,0.0670) (4,0.0850) (8,0.1404)} \closedcycle;
+  \addplot[black, thick, dashed, no markers, forget plot] coordinates
+    {(1,0.3790) (2,0.3850) (4,0.3890) (8,0.3950)};
+  \addplot[black, thick, dotted, no markers, forget plot] coordinates
+    {(1,0.3790) (2,0.4510) (4,0.8450) (8,2.1130)};
+  \addlegendimage{area legend, fill=green!40, draw=green!50!black}
+  \addlegendentry{in MPI}
+  \addlegendimage{area legend, fill=red!50, draw=red!70!black}
+  \addlegendentry{repartitions}
+  \addlegendimage{area legend, fill=gray!45, draw=gray!70!black}
+  \addlegendentry{skeleton, plan again}
+  \addlegendimage{area legend, fill=violet!40, draw=violet!70!black}
+  \addlegendentry{refine, coarsen}
+  \addlegendimage{area legend, fill=teal!40, draw=teal!70!black}
+  \addlegendentry{ghosts of every node}
+  \addlegendimage{area legend, fill=orange!45, draw=orange!70!black}
+  \addlegendentry{wavelets, flags}
+  \addlegendimage{black, thick, dashed}
+  \addlegendentry{ideal}
+  \addlegendimage{black, thick, dotted}
+  \addlegendentry{the machine allows}
+\end{axis}
+\end{tikzpicture}
+\caption{Weak, 20 \fn{adapt\_wavelet ()}, by part.}
+\label{sc:fig:areas-adapt-weak}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callarea, xmin=2, xmax=8, ymax=2.5]
+  \addplot[fill=green!40, draw=green!50!black, forget plot] coordinates
+    {(2,0.2496) (4,0.9390) (8,2.1627)} \closedcycle;
+  \addplot[fill=gray!45, draw=gray!70!black, forget plot] coordinates
+    {(2,0.1124) (4,0.3223) (8,0.7713)} \closedcycle;
+  \addlegendimage{area legend, fill=green!40, draw=green!50!black}
+  \addlegendentry{in MPI}
+  \addlegendimage{area legend, fill=gray!45, draw=gray!70!black}
+  \addlegendentry{outside MPI (pack, insert, skeleton)}
+\end{axis}
+\end{tikzpicture}
+\caption{Weak, 10 \fn{tree\_mpi\_repartition ()}, by part.}
+\label{sc:fig:areas-repart-weak}
+\end{figure}
+
+\clearpage
+
+% ----------------------------------------------------------------------
+\section{The multigrid on one process}
+\label{sc:sec:mg}
+
+(Distributed since 2026-12-19: section~\ref{ph:sec:mg}.)
+\fn{mg\_poisson ()} (liblinear-algebra, red-black, the defaults) on the
+same trees, 10 cycles, one process (the level ghosts,
+\fn{ghosts\_update\_level ()}, are not distributed yet: tree-mpi.h,
+``Not yet''):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r@{}}
+  \toprule
+  \fn{LEVEL} (leaves) & 8 (3\,304) & 9 (6\,724) & 10 (13\,660) \\
+  \midrule
+  a cycle (s) & 0.063 & 0.149 & 0.340 \\
+  $\mu$s a cell a cycle & 0.075 & 0.087 & 0.097 \\
+  of it, the level ghosts & 26\,\% & 29\,\% & 33\,\% \\
+  \fn{ghosts\_update\_level ()} calls a cycle & 297 & 302 & 307 \\
+  residual after 10 cycles & $4.4\cdot 10^{-5}$ & $4.8\cdot 10^{-5}$ &
+    $4.6\cdot 10^{-5}$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The cycle converges at the same rate at every level (a factor
+of about 2.7 a cycle); its cost a cell grows by 30\,\% from level 8 to
+10, as the ghost update's does (the cache), and the level ghosts take a
+growing share.
+
+\textbf{What a distributed multigrid would pay}, from this chapter's
+numbers (a prediction, not a run). Each \fn{ghosts\_update\_level (s,
+l)} restricts the parents below $l$ level by level, then makes the
+ghosts of the coarser leaves and of level $l$, coarsest first: made
+distributed as \fn{ghosts\_update\_list ()} is, a round a level and a
+step, about 10 to 20 rounds a call, so 3\,000 to 6\,000 rounds a cycle.
+At the transfer floor (2 to 3\,$\mu$s a round with messages) that is 6
+to 20\,ms; at the ghost update's measured 125\,$\mu$s a round on 8 (the
+waits), 0.4 to 0.8\,s. Against a cycle's work on 8 of level 11 (7\,M
+cells, about $0.7/8 \times 5 \approx 0.4$\,s with this laptop's
+slowdown), the rounds could cost as much as the work. The round count,
+not the bytes, is what a distributed multigrid must keep down: a level's
+ghosts alone in a sweep (one round), the restriction of the correction
+once a cycle rather than at every sweep.
+
+% ----------------------------------------------------------------------
+\section{What it says}
+\label{sc:sec:says}
+
+\begin{itemize}
+  \item \emph{The scaling is poor, and the distribution is not why.}
+    Against the copies' slowdown the distributed steps run at 82 to
+    99\,\%: the cut is balanced to $\iota \le 1.001$, the extra work
+    $\kappa$ is a few per cent (within the controls' noise), the time in
+    MPI 0.5 to 11\,\%. The speedups of 1.6 on 8 come from the ghost
+    update's throughput on one node (8 copies 5.6 times slower, against
+    1.33 for libhmesh on the same laptop): the first thing to fix,
+    before the messages.
+  \item \emph{The ghost update is memory-bound}, and the reason is in its
+    design (chapter~\ref{ch:profile}): every call restricts every parent
+    down to the coarsest leaf's level, all their cells, where a leaf
+    reads two cells deep of a parent beside it; its ghost columns two
+    cells wide cost whole cache lines. Of the README's plan
+    ``Restriction'', item 1, B (only the parents a leaf is beside) saves
+    12\,\% on this tree: 88\,\% of the parents are beside a leaf. C, the
+    band each leaf reads, is the one that pays.
+  \item \emph{The adaptation updates far more ghosts than it reads}: those
+    of every scalar on every node, for wavelets of one scalar and for
+    the 0.75\,\% of the leaves refined in a step (chapter
+    \ref{ch:profile}).
+  \item \emph{The communication is rounds and waits.} The bytes are
+    cheap (a tenth of the time in MPI); each of the 32 rounds of a
+    ghost update waits for the slowest peer. The README's analysis
+    (``Scalability: what each part costs'', bottleneck 1: about $3d$
+    rounds an update) is confirmed: $(d - d_{\min}) + 2(d + 1) = 8 + 24 =
+    32$ at depth 11, the coarsest leaf at 3. Fewer rounds
+    (levels with nothing to send skipped by the plan; every level's
+    ghosts in one round where the dependencies allow, README ``Future
+    plans'', ``MPI'') would help more than fewer bytes; on this laptop,
+    though, all of MPI is 4 to 8\,\% on 8, and the node's throughput is
+    the larger term by far.
+  \item \emph{The repartition is affordable} at the rate
+    \fn{adapt\_wavelet ()} makes it (4 to 6\,ms a step); a complete
+    redistribution costs 1.4 steps.
+\end{itemize}
+
+\textbf{Beyond 8}, from the model, three bounds each alone, strong
+problem (27\,634 leaves): the time in MPI of the ghosts, if it stayed at
+0.14\,s for 50 calls, bounds the speedup at $4.95/0.14 \approx 35$; it
+grew with $p$ (0.017, 0.074, 0.141), with the peers and the waits, so the
+bound is lower. The rounds: 32 a ghost update at a floor of a few
+$\mu$s each, about 0.1\,ms a call, against 99\,ms of work on one
+process: a bound of about 1\,000 at the floor, far less with waits. The
+granularity: the cut never splits a family of 4 leaves, so 6\,900 parts
+at most; long before that, a part of a few leaves exchanges more than it
+owns. These are predictions from at most 8 cores of one laptop.
+
+% ----------------------------------------------------------------------
+\section{Not done; proposals}
+\label{sc:sec:next}
+
+\begin{itemize}
+  \item 3D: not run. \fn{BAMR\_SINGLE} and blocks of $32^2$ and $64^2$:
+    on one node only (chapter~\ref{ch:profile}), not distributed.
+  \item A cluster node, where $s(p)$ is nearer 1: there the time in MPI
+    and $\kappa$ become the visible terms.
+  \item \fn{tree\_mpi\_imbalance\_max} other than 1: not timed.
+  \item OpenMP inside a process (\fn{BLOCK\_PRAGMA}) against MPI
+    processes, at the same core count: not timed.
+\end{itemize}
+
+% ======================================================================
+\chapter{Where the time goes: the functions, profiled (2026-12-18)}
+\label{ch:profile}
+
+Chapter~\ref{ch:scaling} found that the ghost update cannot use the cores
+of one node, and that the adaptation is mostly ghosts. This chapter takes
+both apart function by function, on one core and on 1 to 8 cores at
+once, in sixteen cases that vary one thing each (the level, the block
+size, the scalars, the precision, a uniform tree), and asks what moves
+the time: the instructions, the clock or the bytes.
+
+\textbf{In short.}
+\begin{itemize}
+  \item \emph{It is the bytes.} The bus gives one core 32.6\,GB/s and
+    eight together 27.6: it is full from two cores on. A ghost update
+    at level 10 (13\,660 leaves, 4 scalars) moves about 690\,MB to make
+    112\,MB of values. Counted cache line by cache line from the exact
+    calls, these bytes over the bandwidth give the time on 8 cores
+    within 1 to 17\,\%. The clock falls by 4\,\% only.
+  \item \emph{Two choices make the bytes:} the restriction of every
+    parent at every update (40\,\% of the bytes; a leaf reads a band
+    two cells deep of a parent beside it), and ghost columns two cells
+    wide, which cost whole 64\,B lines in the block and in its
+    neighbour: filling 144 ghost cells (1.15\,kB) moves 7.5\,kB.
+  \item \emph{The adaptation's ghosts are mostly not needed:} 78\,\% of
+    an adaptation step updates every scalar's ghosts on every node,
+    parents included, where its wavelets read one scalar's and 0.75\,\%
+    of the leaves are refined in a step.
+  \item \emph{On one core the update runs 2 to 2.7 times above its bytes'
+    floor:} lookups in the level index (19 to 25 a block and scalar),
+    copies by \fn{memcpy} of rows 16\,B long, a lookup in
+    \fn{block\_walls ()} of every block for the 3\,\% at a wall.
+  \item \emph{What would pay}, estimated from the measured bytes, no API
+    change: the adaptation's ghosts for its own scalar only (2.7 times
+    faster on one core, 3.1 on 8 copies); the restriction of the bands
+    leaves read, or fused into their filling (the ghost update 1.4 to
+    1.6 times faster); \fn{block\_walls ()} only at walls (6\,\%, 21\,\%
+    on a uniform tree). Larger blocks halve the cost a cell, once the
+    restriction is by bands.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{How it was measured}
+\label{pf:sec:how}
+
+\textbf{The profiler} (\fn{tests/prof/prof.c}). \fn{perf} is not allowed
+on this machine (\fn{perf\_event\_paranoid} 4) and valgrind is not
+installed, so the library and the bench are compiled with gcc's
+\fn{-finstrument-functions}: every function calls a hook on entry and
+exit. The hooks read the time stamp counter (\fn{rdtsc}, 2.611\,GHz,
+constant) and keep, for each calling context (a function reached by one
+path from \fn{main}), its calls, its inclusive time and its exclusive
+time (less its children's). A hook pair costs about 42 cycles, measured
+at start (the median of nine rounds of 200\,000 nested pairs) and taken
+off each call's time for every call below it.
+
+\textbf{The tiny functions not instrumented.} With every function
+instrumented, a ghost update ran 13 times slower: \fn{block\_at ()} alone
+is called 8 million times an update, the level index's
+\fn{mem\_get ()} 1.3 million. These helpers (offsets, lookups, accessors:
+24 names, \fn{tests/bench\_profile.sh}) are left out of the timing build
+(\fn{-finstrument-functions-exclude-function-list}): their time is their
+callers'. A second build instruments them all, for the counts only. The
+profiled totals are then within 0.93 to 1.08 of the uninstrumented ones
+in every case, and the profile's shares are applied to the
+uninstrumented times, the median of three runs: the times below are
+those of the plain build.
+
+\textbf{The cases}, each one core unless said (pinned, \fn{taskset}),
+20 ghost updates and 10 adaptation steps, the problem of
+chapter~\ref{ch:scaling} (a disc's front, 4 scalars for the ghosts, 5
+for the adaptation, double, blocks of $m^2 = 16^2$):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l l r r@{}}
+  \toprule
+  case & what changes & leaves & cells \\
+  \midrule
+  \fn{base} & level 10 & 13\,660 & 3.50\,M \\
+  \fn{L8}, \fn{L9}, \fn{L11} & level 8, 9, 11 & 3\,304 to 27\,634 & 0.85 to
+    7.07\,M \\
+  \fn{x2}, \fn{x4}, \fn{x8} & 2, 4, 8 copies of \fn{base} at once & 13\,660
+    & 3.50\,M \\
+  \fn{m32}, \fn{m64} & blocks of $32^2$ (level 9), $64^2$ (level 8): the same
+    finest cell & 6\,340, 3\,022 & 6.49, 12.4\,M \\
+  \fn{m32-x8} & 8 copies of \fn{m32} & 6\,340 & 6.49\,M \\
+  \fn{nscal1}, \fn{nscal2} & 1, 2 scalars updated & 13\,660 & 3.50\,M \\
+  \fn{uniform}, \fn{-x8} & a uniform tree, level 7 (no level jump, no
+    restriction) & 16\,384 & 4.19\,M \\
+  \fn{float}, \fn{-x8} & \fn{BAMR\_SINGLE} & 13\,660 & 3.50\,M \\
+  \fn{mpi8} & 8 processes, level 11 & 27\,634 & 7.07\,M \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Also recorded:} the clock of the cores in use, every 0.2\,s; the
+memory's bandwidth, by a STREAM copy and triad (\fn{tests/prof/stream.c},
+64\,MB arrays) on 1, 2, 4, 8 cores at once. About 9 minutes in all.
+
+\begin{verbatim}
+  sh tests/bench_profile.sh build $DIR
+  sh tests/bench_profile.sh runs $DIR     # free the CPU: about 9 minutes
+  python3 doc/scaling/profile-cases.py $DIR --json $DIR/r.json
+  python3 doc/scaling/profile-groups.py $DIR/r.json
+  python3 doc/scaling/traffic.py $DIR
+  python3 doc/scaling/profile.py $DIR/bench-prof $DIR/base/prof-0.0
+\end{verbatim}
+
+% ----------------------------------------------------------------------
+\section{One ghost update, on one core}
+\label{pf:sec:one}
+
+\fn{ghosts\_update\_list ()} (\fn{block-ghosts-impl.h}) does two passes.
+First the restriction: every parent from the finest level down to the
+coarsest leaf's, each scalar, the mean of its children
+(\fn{restriction\_mean}). Then the ghosts, level by level, each leaf and
+each scalar: \fn{block\_ghosts\_cells ()} looks at the 8 neighbours
+in the level index; from a neighbour of the leaf's level (a leaf or a
+parent) it copies the rows of the ghost region, one \fn{memcpy} a row;
+from a coarser leaf it prolongs (\fn{prolong\_linear}); then
+\fn{block\_walls ()} applies the domain's conditions. The \fn{base}
+case, ms a call:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r l@{}}
+  \toprule
+  part & ms & share & calls an update \\
+  \midrule
+  copies from same-level neighbours (\fn{block\_ghosts\_cells}) & 22.2 &
+    45\,\% & 54\,640: a leaf and a scalar \\
+  restriction of every parent (\fn{restriction\_mean}) & 18.1 & 37\,\% &
+    18\,128: every parent, 4 scalars \\
+  prolongation at level jumps (\fn{prolong\_linear}) & 5.6 & 11\,\% &
+    105\,008 regions \\
+  walls (\fn{block\_walls}) & 3.3 & 7\,\% & 54\,640 \\
+  \midrule
+  the update & 49.0 & & 3.5 ns a cell and scalar \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The exact counts (the instrumented build) show the work under
+these parts. Per block and scalar, a fill makes about 24 lookups in the
+level index (\fn{mem\_get ()} and \fn{mem\_allocated ()}: the block, its
+8 neighbours, each twice, then the block again in \fn{block\_walls ()}
+and the restriction's children), 147 offset computations (\fn{block\_at
+()}) and 44 calls of \fn{memcpy}, 40 of them for rows of 2 cells (16\,B):
+the left and right regions are 16 rows of 2 cells each, the corners 2
+rows of 2. The neighbour lookups are repeated for each scalar: the loop
+is block by block, then scalar by scalar inside \fn{block\_ghosts\_first
+()}, each call starting again from the index.
+
+\textbf{\fn{block\_walls ()} looks up every block}, for the few at a wall:
+it starts with \fn{block\_data (index\_node (p)->s, s)}, a lookup, then
+tests the block's position. On the uniform tree it runs 65\,536 times an
+update for 2\,048 conditions applied, and takes 23\,\% of the update
+(table below); in \fn{base} 7\,\%.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, width=0.62\linewidth, height=0.42\linewidth,
+    bar width=7pt, xmin=0, xlabel={ms a ghost update},
+    symbolic y coords={walls,prolongation,restriction,copies},
+    ytick=data, y dir=reverse, enlarge y limits=0.2,
+    grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, at={(0.5,1.03)},
+      anchor=south, legend columns=2}, legend cell align=left,
+    nodes near coords, nodes near coords style={font=\scriptsize},
+    every node near coord/.append style={/pgf/number format/fixed,
+      /pgf/number format/precision=1}]
+  \addplot[fill=blue!35, draw=blue!60!black] coordinates
+    {(22.2,copies) (18.1,restriction) (5.6,prolongation) (3.3,walls)};
+  \addlegendentry{one copy}
+  \addplot[fill=red!35, draw=red!60!black] coordinates
+    {(99.2,copies) (101.4,restriction) (21.2,prolongation) (14.9,walls)};
+  \addlegendentry{8 copies at once (each)}
+\end{axis}
+\end{tikzpicture}
+\caption{One ghost update of \fn{base} (level 10, 13\,660 leaves, 4
+scalars) by part, alone and with 8 copies at once. The restriction
+grows the most (5.6 times), to the largest part.}
+\label{pf:fig:parts}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{The cases: what the time follows}
+\label{pf:sec:cases}
+
+ms a call, one core unless \fn{x}:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r@{}}
+  \toprule
+  case & copies & prolong. & walls & restriction & total & cells & ns a
+    cell, scalar \\
+  \midrule
+  \fn{L8} & 4.73 & 1.19 & 0.67 & 3.66 & 10.24 & 0.85\,M & 3.03 \\
+  \fn{L9} & 10.26 & 2.61 & 1.50 & 8.11 & 22.44 & 1.72\,M & 3.26 \\
+  \fn{base} & 22.17 & 5.60 & 3.29 & 18.06 & 49.04 & 3.50\,M & 3.51 \\
+  \fn{L11} & 44.57 & 11.62 & 6.58 & 36.07 & 98.73 & 7.07\,M & 3.49 \\
+  \midrule
+  \fn{nscal1} & 5.21 & 1.44 & 0.82 & 4.26 & 11.73 & 3.50\,M & 3.36 \\
+  \fn{nscal2} & 10.74 & 2.79 & 1.64 & 8.73 & 23.98 & 3.50\,M & 3.43 \\
+  \midrule
+  \fn{m32} & 19.26 & 7.45 & 1.33 & 24.55 & 52.47 & 6.49\,M & 2.02 \\
+  \fn{m64} & 16.71 & 8.72 & 1.27 & 41.71 & 68.37 & 12.4\,M & 1.38 \\
+  \fn{uniform} & 23.32 & -- & 6.91 & -- & 30.04 & 4.19\,M & 1.79 \\
+  \fn{float} & 16.48 & 5.98 & 3.25 & 15.15 & 40.72 & 3.50\,M & 2.91 \\
+  \midrule
+  \fn{x2} (each) & 27.58 & 6.72 & 4.17 & 24.89 & 63.38 & 3.50\,M & 4.53 \\
+  \fn{x4} & 48.40 & 10.09 & 7.59 & 45.66 & 112.08 & 3.50\,M & 8.01 \\
+  \fn{x8} & 99.20 & 21.15 & 14.85 & 101.42 & 237.96 & 3.50\,M & 17.0 \\
+  \fn{m32-x8} & 92.94 & 36.44 & 6.94 & 150.99 & 287.29 & 6.49\,M & 11.1 \\
+  \fn{uniform-x8} & 107.35 & -- & 34.56 & -- & 141.87 & 4.19\,M & 8.46 \\
+  \fn{float-x8} & 55.97 & 16.45 & 13.53 & 55.03 & 140.74 & 3.50\,M & 10.1 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \emph{Linear in the scalars:} 11.7, 24.0, 49.0\,ms for 1, 2, 4.
+    Nothing is shared between scalars: the lookups, the neighbours'
+    positions, the loops are made again for each.
+  \item \emph{Nearly linear in the leaves:} 3.03 to 3.51\,ns a cell and
+    scalar from level 8 to 10, then flat. At level 8 the blocks of the
+    4 scalars, parents too, are 56\,MB, near the 24\,MB of L3, and some
+    are still there at the next update; from level 10 none are.
+  \item \emph{Larger blocks cost less a cell} (3.51, 2.02, 1.38\,ns for
+    $m = 16, 32, 64$): the ghost ring is a smaller part of a block. But
+    the restriction grows from 37 to 47 and 61\,\% of the update: it
+    reads whole children, and a larger block has more cells away from
+    any leaf that reads it. For the same finest cell the tree has 1.9
+    and 3.5 times the cells (the refined band is a block wide), so a
+    call costs about the same, 49, 52, 68\,ms.
+  \item \emph{The uniform tree} has no restriction and no prolongation,
+    1.79\,ns a cell and scalar: the cost of the copies and walls alone.
+    Its walls are 23\,\% of it: the lookup of every block in
+    \fn{block\_walls ()} (section~\ref{pf:sec:one}).
+  \item \emph{Float} is 1.2 times faster on one core, 1.7 times on 8
+    copies: the halved bytes count when the bus is full, little when
+    it is not.
+\end{itemize}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar stacked, width=0.62\linewidth, height=0.6\linewidth,
+    bar width=8pt, xmin=0, xmax=4.2,
+    xlabel={ns a cell and scalar, a ghost update, one core},
+    symbolic y coords={L8,L9,base,L11,nscal1,nscal2,m32,m64,uniform,float},
+    ytick=data, y dir=reverse, enlarge y limits=0.06,
+    grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, at={(1.03,1)},
+      anchor=north west}, legend cell align=left]
+  \addplot[fill=blue!35, draw=blue!60!black] coordinates
+    {(1.398,L8) (1.490,L9) (1.585,base) (1.575,L11) (1.490,nscal1)
+     (1.535,nscal2) (0.742,m32) (0.337,m64) (1.390,uniform)
+     (1.178,float)};
+  \addlegendentry{copies}
+  \addplot[fill=orange!45, draw=orange!70!black] coordinates
+    {(0.350,L8) (0.378,L9) (0.401,base) (0.411,L11) (0.411,nscal1)
+     (0.399,nscal2) (0.287,m32) (0.176,m64) (0,uniform) (0.428,float)};
+  \addlegendentry{prolongation}
+  \addplot[fill=gray!45, draw=gray!70!black] coordinates
+    {(0.199,L8) (0.219,L9) (0.235,base) (0.233,L11) (0.235,nscal1)
+     (0.235,nscal2) (0.051,m32) (0.026,m64) (0.412,uniform)
+     (0.232,float)};
+  \addlegendentry{walls}
+  \addplot[fill=red!40, draw=red!60!black] coordinates
+    {(1.081,L8) (1.178,L9) (1.291,base) (1.275,L11) (1.219,nscal1)
+     (1.248,nscal2) (0.945,m32) (0.842,m64) (0,uniform) (1.083,float)};
+  \addlegendentry{restriction}
+\end{axis}
+\end{tikzpicture}
+\caption{The cost a cell and scalar of a ghost update, one core, by
+part, in ten cases. The levels and the scalars change nothing a cell;
+larger blocks cut the copies most and the restriction least.}
+\label{pf:fig:cases}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{Copies at once: the clock or the memory}
+\label{pf:sec:copies}
+
+Each part's time with $c$ copies at once over its time alone:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r@{}}
+  \toprule
+  copies at once & 2 & 4 & 8 \\
+  \midrule
+  ghosts: copies & 1.24 & 2.18 & 4.48 \\
+  ghosts: restriction & 1.38 & 2.53 & 5.62 \\
+  ghosts: prolongation & 1.20 & 1.80 & 3.78 \\
+  ghosts: walls & 1.27 & 2.31 & 4.51 \\
+  ghosts, the update & 1.29 & 2.29 & 4.85 \\
+  adapt: the level ghosts & 1.26 & 2.26 & 4.98 \\
+  adapt: the wavelets & 1.12 & 1.32 & 2.73 \\
+  adapt, the step & 1.23 & 2.08 & 4.59 \\
+  \midrule
+  the clock, cores in use (GHz, median) & 4.66 & 4.55 & 4.50 \\
+  STREAM copy, all copies together (GB/s) & 36.0 & 33.5 & 27.6 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent (One core alone: 4.70\,GHz, 32.6\,GB/s copy, 20.8 triad.)
+
+\textbf{Not the clock:} it falls by 4\,\% from one busy core to eight;
+the ghost update's parts slow down 3.8 to 5.6 times. \textbf{The
+memory:} one core alone takes 32.6\,GB/s from the bus, two together 36, eight 27.6 (more cores,
+more conflicts). So the bus is full from two cores on, and every part
+that streams from memory slows down as the copies share it. The parts
+that move the most bytes for their work slow down the most: the
+restriction (all its reads are whole blocks, no arithmetic to speak of)
+5.6 times, the wavelets (arithmetic on cells already read for the
+ghosts) 2.7. That the update loses less than 8 (4.85) shows that one
+copy alone does not use all the bus: it is limited by something else
+on one core (section~\ref{pf:sec:bytes}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\linewidth, height=0.5\linewidth,
+    xlabel={copies at once}, ylabel={time over one copy's},
+    xmode=log, log basis x=2, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xmin=0.9, xmax=9, ymin=0.8, ymax=8.5, grid=major,
+    grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west, draw=none}]
+  \addplot[red!70!black, thick, mark=square*] coordinates
+    {(1,1) (2,1.38) (4,2.53) (8,5.62)};
+  \addlegendentry{ghosts: restriction}
+  \addplot[blue!70!black, thick, mark=*] coordinates
+    {(1,1) (2,1.24) (4,2.18) (8,4.48)};
+  \addlegendentry{ghosts: copies}
+  \addplot[gray!70!black, thick, mark=diamond*] coordinates
+    {(1,1) (2,1.27) (4,2.31) (8,4.51)};
+  \addlegendentry{ghosts: walls}
+  \addplot[orange!80!black, thick, mark=triangle*] coordinates
+    {(1,1) (2,1.20) (4,1.80) (8,3.78)};
+  \addlegendentry{ghosts: prolongation}
+  \addplot[teal, thick, mark=pentagon*] coordinates
+    {(1,1) (2,1.12) (4,1.32) (8,2.73)};
+  \addlegendentry{adapt: wavelets}
+  \addplot[black!60, dotted, line width=1.1pt, domain=1:8, samples=2] {x};
+  \addlegendentry{$c$: no gain}
+  \addplot[black!60, dashed, line width=0.8pt, domain=1:8, samples=2] {1};
+  \addlegendentry{1: perfect}
+\end{axis}
+\end{tikzpicture}
+\caption{The slowdown of each part with the copies at once (\fn{base},
+level 10). Along the dotted line, $c$ cores do the work of one. The
+restriction comes closest to it; the clock falls by 4\,\% only.}
+\label{pf:fig:copies}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{The bytes, line by line}
+\label{pf:sec:bytes}
+
+\textbf{A model of the traffic} (\fn{doc/scaling/traffic.py}). The
+memory moves 64\,B lines. A block of $m^2$ cells with its two ghost
+layers is $(m + 4)^2$ values in rows of $m + 4$ (\fn{BAMR\_ALIGN} 1, the
+compact layout): for $m = 16$ in double, 20 rows of 160\,B, 3.2\,kB.
+Count the distinct lines each operation touches, a line read once, a
+line written twice (read for ownership, written back), and nothing kept
+in the caches (the field is 10 to 25 times L3, and a block's
+neighbours are seldom still there):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r@{}}
+  \toprule
+  bytes moved, double & $m = 16$ & 32 & 64 \\
+  \midrule
+  a block (with its ghosts) & 3\,200 & 10\,368 & 36\,992 \\
+  its ghost cells & 1\,152 & 2\,176 & 4\,224 \\
+  filling them from 8 neighbours & 7\,552 & 14\,208 & 27\,520 \\
+  restricting a parent from 4 children & 15\,360 & 55\,296 & 208\,896 \\
+  a band of 2 cells of a parent, from its 2 children & 5\,120 & 10\,240 &
+    20\,480 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The fill moves 6.6 times its ghost cells' bytes: the left and
+right columns are 2 cells (16\,B) of each 160\,B row, and each costs a
+line of the block, read and written back, and a line of the neighbour,
+read. The restriction moves 4 children for one parent, whatever part of
+the parent is read.
+
+\textbf{Times the exact calls}, over the bandwidth: on one core its
+32.6\,GB/s (the floor), on 8 copies at once 8 times the bytes over the
+27.6\,GB/s they share (the prediction):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r r@{}}
+  \toprule
+  & fills & restrictions & MB & \multicolumn{2}{c}{one core (ms)} &
+    \multicolumn{2}{c}{8 copies (ms)} \\
+  case & an update & & & floor & measured & predicted & measured \\
+  \midrule
+  \fn{base} & 54\,640 & 18\,128 & 691 & 21.2 & 49.0 & 200 & 238 \\
+  \fn{m32} & 25\,360 & 8\,368 & 823 & 25.2 & 52.5 & 239 & 287 \\
+  \fn{m64} & 12\,088 & 3\,944 & 1\,157 & 35.5 & 68.4 & & \\
+  \fn{float} & 54\,640 & 18\,128 & 482 & 14.8 & 40.7 & 140 & 141 \\
+  \fn{uniform} & 65\,536 & 0 & 495 & 15.2 & 30.0 & 144 & 142 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \emph{On 8 cores the update is its bytes over the bandwidth:}
+    within 1\,\% for \fn{float} and \fn{uniform}, 16 and 17\,\% low for
+    the two double cases with a restriction (the restriction itself:
+    81 predicted, 101 measured in \fn{base}). Nothing else is needed to
+    explain the slowdown: no lock, no false sharing, no clock.
+  \item \emph{One update at level 10 moves about 690\,MB} for the
+    112\,MB of values it makes (13\,660 leaves, 4 scalars, 256 cells,
+    8\,B): 6.2 times. The restriction is 40\,\% of the bytes.
+  \item \emph{On one core the update runs 2.0 to 2.7 times above its
+    floor}: one core does not stream; each block is a few short rows
+    found through dependent loads (the level index, then the block's
+    pointer, then its rows), and the core waits on each. That is the
+    part the lookups and the short copies cost
+    (section~\ref{pf:sec:one}); a second core fills the bus.
+  \item \emph{The node's speedup follows:} with one copy using about
+    40\,\% of the bus and the bus full at 2 cores, 8 cores can do at most
+    about 2 to 2.5 times one core's work on this update; chapter
+    \ref{ch:scaling} measured 1.6. Faster code on one core would lower
+    this ratio further; fewer bytes raise the node's throughput.
+\end{itemize}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, width=0.62\linewidth, height=0.45\linewidth,
+    bar width=11pt, ymin=0, ymax=320, ylabel={ms an update, each copy},
+    symbolic x coords={base,m32,float,uniform}, xtick=data,
+    enlarge x limits=0.18, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, at={(0.98,0.98)},
+      anchor=north east}, legend cell align=left,
+    nodes near coords, nodes near coords style={font=\tiny},
+    every node near coord/.append style={/pgf/number format/fixed,
+      /pgf/number format/precision=0}]
+  \addplot[fill=gray!35, draw=gray!70!black] coordinates
+    {(base,200) (m32,239) (float,140) (uniform,144)};
+  \addlegendentry{predicted: 8 $\times$ bytes / 27.6\,GB/s}
+  \addplot[fill=red!40, draw=red!60!black] coordinates
+    {(base,238) (m32,287) (float,141) (uniform,142)};
+  \addlegendentry{measured, 8 copies at once}
+\end{axis}
+\end{tikzpicture}
+\caption{The ghost update on 8 copies at once, predicted from the lines
+it moves (exact calls, the line counts above) and the shared bandwidth,
+against measured.}
+\label{pf:fig:traffic}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, width=0.62\linewidth, height=0.45\linewidth,
+    bar width=11pt, ymin=0, ymax=80, ylabel={ms an update, one core},
+    symbolic x coords={base,m32,m64,float,uniform}, xtick=data,
+    enlarge x limits=0.14, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, at={(0.02,0.98)},
+      anchor=north west}, legend cell align=left,
+    nodes near coords, nodes near coords style={font=\tiny},
+    every node near coord/.append style={/pgf/number format/fixed,
+      /pgf/number format/precision=0}]
+  \addplot[fill=gray!35, draw=gray!70!black] coordinates
+    {(base,21.2) (m32,25.2) (m64,35.5) (float,14.8) (uniform,15.2)};
+  \addlegendentry{floor: bytes / 32.6\,GB/s}
+  \addplot[fill=blue!35, draw=blue!60!black] coordinates
+    {(base,49.0) (m32,52.5) (m64,68.4) (float,40.7) (uniform,30.0)};
+  \addlegendentry{measured}
+\end{axis}
+\end{tikzpicture}
+\caption{The ghost update on one core against the time its bytes would
+take at the bandwidth one core gets: 2.0 to 2.7 times above.}
+\label{pf:fig:floor}
+\end{figure}
+
+\textbf{The parents a leaf reads} (the bench's \fn{PARENTS=1}, counted
+on the same trees). A leaf reads a parent where a node of its level
+beside it has children. In \fn{base}, 4\,004 of the 4\,532 parents
+restricted at each update are beside a leaf (88\,\%), so the README's
+plan ``Restriction'', B (only those parents) would save 12\,\%. Their
+leaves read 4\,848 sides and 6\,860 corners of them, each a band 2 cells
+deep. With 2:1 balance the children under such a band are leaves (a
+leaf has no neighbour two levels finer), so the band needs no deeper
+restriction. Restricting the bands only: 117\,MB an update instead of
+278 (0.42). Making each leaf's ghosts from the parent's children
+directly, the restriction fused into the fill (no parent written):
+about 68\,MB (0.25).
+
+% ----------------------------------------------------------------------
+\section{The adaptation}
+\label{pf:sec:adapt}
+
+ms a step, one core unless \fn{x}:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  case & level ghosts & wavelets & refine & coarsen & other & step \\
+  \midrule
+  \fn{L8} & 14.5 & 2.8 & 0.6 & 0.7 & 0.2 & 18.7 \\
+  \fn{base} & 67.8 & 12.6 & 2.6 & 3.4 & 0.9 & 86.9 \\
+  \fn{L11} & 136.1 & 25.3 & 5.4 & 6.6 & 1.8 & 174.7 \\
+  \fn{m32} & 73.4 & 20.5 & 1.6 & 1.7 & 0.4 & 97.4 \\
+  \fn{m64} & 94.1 & 34.7 & 1.4 & 0.9 & 0.2 & 131.2 \\
+  \fn{float} & 53.9 & 14.1 & 2.7 & 2.9 & 0.7 & 73.9 \\
+  \fn{x8} (each) & 337.1 & 34.4 & 7.9 & 16.2 & 3.4 & 398.9 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent \fn{adapt\_wavelet ()} (\fn{adapt.c}) begins with
+\fn{ghosts\_update\_scalars (1)}: the ghosts of every scalar in use (5
+here), of every node, parents too, after a restriction down to level 0.
+Its comment says why: a parent's wavelet decides its merging, and
+refining prolongs every scalar from its ghosts. That is 78\,\% of a step
+on one core and 85\,\% on 8 copies: more than a whole ghost update of
+the 4 scalars (49\,ms). But:
+\begin{itemize}
+  \item the wavelets (\fn{wavelet\_into ()}) read the scalars adapted on:
+    here one, \fn{f};
+  \item a step refines about 103 leaves and merges about 104 families,
+    0.75\,\% of 13\,660: the other scalars' ghosts are read by the
+    prolongation of those 103 leaves only, and their restriction by
+    those 104 families only (\fn{tree\_coarsen ()} restricts what it
+    merges).
+\end{itemize}
+The same step with the level ghosts of \fn{f} alone, the others made
+where a leaf is refined, is estimated at 33\,ms on one core (2.7 times
+faster) and 129\,ms on 8 copies (3.1 times): the 4 other scalars' share
+of the level ghosts, $4/5$, removed.
+
+\textbf{The rest} is small: the wavelets 14\,\%, the refinements (the
+prolongation of every scalar into 4 children, \fn{divide\_leaf\_ghosts
+()}) 3\,\%, the merges 4\,\%, \fn{tree\_caches ()} after the changes
+0.7\,\%.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, width=0.62\linewidth, height=0.45\linewidth,
+    bar width=7pt, xmin=0, xmax=380, xlabel={ms an adaptation step},
+    symbolic y coords={other,coarsen,refine,wavelets,{level ghosts}},
+    ytick=data, enlarge y limits=0.16,
+    grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, at={(0.5,1.03)},
+      anchor=south, legend columns=2}, legend cell align=left,
+    nodes near coords, nodes near coords style={font=\scriptsize},
+    every node near coord/.append style={/pgf/number format/fixed,
+      /pgf/number format/precision=1}]
+  \addplot[fill=blue!35, draw=blue!60!black] coordinates
+    {(67.8,{level ghosts}) (12.6,wavelets) (2.6,refine) (3.4,coarsen)
+     (0.9,other)};
+  \addlegendentry{one copy}
+  \addplot[fill=red!35, draw=red!60!black] coordinates
+    {(337.1,{level ghosts}) (34.4,wavelets) (7.9,refine) (16.2,coarsen)
+     (3.4,other)};
+  \addlegendentry{8 copies at once (each)}
+\end{axis}
+\end{tikzpicture}
+\caption{One adaptation step of \fn{base} (5 scalars, adapted on one)
+by part: the ghosts of every scalar on every node are most of it.}
+\label{pf:fig:adapt}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{Eight processes}
+\label{pf:sec:mpi}
+
+\fn{mpi8}: level 11 on 8 processes, profiled each; ms a call, the mean
+process and the slowest:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r@{}}
+  \toprule
+  & mean & slowest \\
+  \midrule
+  \multicolumn{3}{@{}l}{\emph{a ghost update, 64.7\,ms (the slowest)}} \\
+  copies (\fn{block\_ghosts\_cells}) & 25.2 & 26.8 \\
+  restriction & 23.9 & 24.4 \\
+  prolongation & 5.3 & 6.3 \\
+  walls & 3.9 & 4.8 \\
+  in \fn{MPI\_Waitall} (the exchanges) & 4.1 & 6.5 \\
+  packing (\fn{pack}) & 1.6 & 3.0 \\
+  \midrule
+  \multicolumn{3}{@{}l}{\emph{an adaptation step, 111\,ms}} \\
+  level ghosts: copies, restriction, walls, prolongation & 70.8 & 74.8 \\
+  level ghosts: in \fn{MPI\_Waitall}, packing & 8.9 & 14.4 \\
+  wavelets & 5.1 & 5.8 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The same parts as on one process, in the same shares: a
+process's update costs what a copy's would with 8 at once, and the
+exchange (waits and packing) is 9\,\% of the ghost update, 8\,\% of the
+adaptation. In the skeleton made again
+(\fn{tree\_mpi\_redistribute ()}) and the repartition, the profile
+shows 0.8 million calls a step of \fn{index\_axis ()} and \fn{index\_shift ()}
+(\fn{tree\_neighbours ()} of every node, 9 directions); instrumented,
+these tiny functions are overstated, and the plain timers give the two
+steps 6\,\% of a step on 8 (chapter~\ref{ch:scaling}): not a priority.
+
+% ----------------------------------------------------------------------
+\section{Rooms for improvement}
+\label{pf:sec:room}
+
+Ranked by what they would save, each estimated from the measured parts
+with a part's time taken in proportion to its bytes (on 8 copies the
+measurements support this within 17\,\%; on one core it is a guess, as
+one core is not limited by its bytes alone). None changes the API; all
+are the user's decision (\fn{block-ghosts-impl.h} and \fn{adapt.c}).
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{ghost update (ms)} & \multicolumn{2}{c}{adaptation
+    step (ms)} \\
+  & one core & 8 copies & one core & 8 copies \\
+  \midrule
+  now & 49.0 & 238 & 86.9 & 399 \\
+  1. the adaptation's ghosts: its own scalars only & -- & -- & 32.7 & 129 \\
+  2. walls looked up only at walls & 46.1 & 225 & & \\
+  3. + the restriction by bands & 35.6 & 166 & 29.0 & 109 \\
+  3'. + the restriction fused into the fill & 32.5 & 148 & 28.1 & 104 \\
+  \midrule
+  faster, all & 1.5 & 1.6 & 3.1 & 3.8 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{enumerate}
+  \item \textbf{The adaptation's ghosts for its own scalars.} Update the
+    ghosts, parents too, of the scalars adapted on (the wavelets' input)
+    only; make the others' ghosts on the leaves to refine, just before
+    their prolongation (\fn{block\_ghosts ()} of those leaves, after the
+    restriction of their coarse neighbours' parents if any); the merged
+    families' restriction is already done by \fn{tree\_coarsen ()}. The
+    largest gain by far: the adaptation 2.7 times faster on one core,
+    3.1 on 8 copies. A solver adapting on its depth only would gain as
+    much again with more scalars.
+  \item \textbf{\fn{block\_walls ()} only at walls.} Test the block's
+    position (\fn{P [a] == 0}, \fn{nb - 1}) before the lookup, or pass the
+    block's data from \fn{block\_ghosts\_cells ()}, which has it. A few
+    lines; 6\,\% of the update, 21\,\% on a uniform tree.
+  \item \textbf{The restriction of what is read.} Restrict, for each leaf
+    beside a parent of its level, the band two cells deep it reads
+    (the README's plan ``Restriction'', C), its children under it being
+    leaves by the 2:1 balance: 0.42 of the restriction's bytes on this
+    tree. Or (3') make those ghosts straight from the children, the
+    mean of the four under each ghost cell, and write no parent: 0.25.
+    3' changes what the parents hold after an update (their values
+    would be stale), which \fn{foreach\_level ()} users and the
+    multigrid read: it needs a rule for when parents are valid, such as
+    a restriction on demand (\fn{tree\_restrict ()}). The ghost update
+    1.4 to 1.6 times faster.
+  \item \textbf{The lookups and short copies, on one core.} Loop the
+    scalars inside the block: the 8 neighbours looked up once, not once
+    a scalar (19 to 25 lookups a block and scalar now); copy rows of 2
+    cells by two assignments, not \fn{memcpy} (40 calls a block and
+    scalar). These shorten one core's time (2 to 2.7 times above its
+    floor), not the node's: on 8 cores the bytes stay the same. Worth it
+    for one process and few cores.
+  \item \textbf{Larger blocks, after 3.} With the restriction by bands
+    the cost a cell falls with $m$ (copies 1.59, 0.74, 0.34\,ns a cell
+    and scalar for $m = 16, 32, 64$): blocks of $32^2$ would roughly
+    halve the update's bytes a cell, at the price of a coarser
+    adaptation (1.9 times the cells for this front). Ties in with the
+    compile-time block size (README ``Future plans'', deferred).
+  \item \textbf{Float where it suffices:} 1.7 times faster on a full bus.
+\end{enumerate}
+
+\noindent What none of these changes: on this laptop the bus is full
+from two cores on, so the speedup of a memory-bound update on one node
+stays near 2. These changes make each update move fewer bytes, so the
+node does more updates a second; MPI over several nodes multiplies
+buses, not cores.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, width=0.5\linewidth, height=0.48\linewidth,
+    bar width=6pt, xmin=0, xmax=1.15,
+    xlabel={time over today's (estimated)},
+    symbolic y coords={{adapt, 8 copies},{adapt, one core},
+      {ghosts, 8 copies},{ghosts, one core}},
+    ytick=data, enlarge y limits=0.18, grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, draw=none, at={(1.03,1)},
+      anchor=north west}, legend cell align=left]
+  \addplot[fill=gray!35, draw=gray!70!black] coordinates
+    {(1,{ghosts, one core}) (1,{ghosts, 8 copies})
+     (1,{adapt, one core}) (1,{adapt, 8 copies})};
+  \addlegendentry{now}
+  \addplot[fill=teal!40, draw=teal!70!black] coordinates
+    {(0.940,{ghosts, one core}) (0.944,{ghosts, 8 copies})
+     (0.376,{adapt, one core}) (0.324,{adapt, 8 copies})};
+  \addlegendentry{1 and 2: the adaptation's ghosts, walls}
+  \addplot[fill=blue!35, draw=blue!60!black] coordinates
+    {(0.726,{ghosts, one core}) (0.697,{ghosts, 8 copies})
+     (0.334,{adapt, one core}) (0.273,{adapt, 8 copies})};
+  \addlegendentry{+ 3: the restriction by bands}
+  \addplot[fill=red!35, draw=red!60!black] coordinates
+    {(0.663,{ghosts, one core}) (0.622,{ghosts, 8 copies})
+     (0.323,{adapt, one core}) (0.260,{adapt, 8 copies})};
+  \addlegendentry{+ 3': fused into the fill}
+\end{axis}
+\end{tikzpicture}
+\caption{The improvements, estimated: each call's time over today's.}
+\label{pf:fig:room}
+\end{figure}
+
+% ----------------------------------------------------------------------
+\section{The changes, made and measured}
+\label{pf:sec:made}
+
+Items 1 to 4 are made (2026-12-18), with no change to the API; 5 is a
+run, not a change. What each does:
+
+\begin{enumerate}
+  \item \textbf{The adaptation's ghosts.} \fn{adapt\_wavelet ()} updates
+    every node's ghosts for the scalars it adapts on, and, for the
+    others, restricts every parent and fills the leaves' ghosts only
+    (\fn{ghosts\_update\_list (n, s, 2)}, a new value of
+    \fn{parents}). Less than planned: refining prolongs every scalar
+    from the leaf's interior and ghosts, coarsening reads the parents'
+    interiors, and the adaptation leaves every leaf's ghosts valid. So
+    the other scalars still need their leaves' ghosts and every
+    parent's restriction; only their parents' ghosts are saved. Making
+    them only around the leaves that refine (the plan above) needs to
+    know, under MPI, which of another process's blocks a refinement
+    will read: not done.
+  \item \textbf{Walls.} \fn{block\_walls ()} tests the block's position
+    first and looks the block up only at a wall; the fill passes the
+    block's data.
+  \item \textbf{The restriction by bands} (README ``Restriction'', C).
+    In an update of the leaves, a parent restricts, for each leaf of its
+    level beside it, the band two cells deep and the whole side long
+    that the leaf's ghosts copy; the cells under it are in leaves (2:1
+    balance), so the bands need no order. Only cell scalars with
+    \fn{restriction\_mean}; any other restriction, and an update of the
+    parents too, restricts the whole parent. Where a neighbour cannot be
+    told here (a pruned subtree on a distributed tree), the whole parent.
+    The rule this sets: after \fn{ghosts\_update ()} a parent's cells are
+    valid only where a leaf of its level reads them. Code reading coarse
+    levels asks for them (\fn{ghosts\_update\_levels ()},
+    \fn{tree\_restrict ()}, \fn{ghosts\_update\_level ()}), as the
+    multigrid already does.
+  \item \textbf{Lookups and short rows.} The neighbours (the same level,
+    or the coarser leaf) are looked up once a block, not once a block
+    and scalar; rows of 2 cells copied by two assignments.
+  \item \textbf{Blocks of $32^2$}: \fn{BLOCKDEPTH=5}, one level less for
+    the same finest cell (strong at level 10, weak from 7, the controls
+    one level lower).
+\end{enumerate}
+
+\noindent Tests: \fn{tests/run.sh} (all 223), libvof's and
+liblinear-algebra's suites pass; \fn{tests/bit/compare.sh} gives every
+cell bit for bit as before in 1 to 3D, double and float. Its checksum
+has a second part, the leaves after \fn{ghosts\_update ()} and an
+adaptation on one scalar of three: it catches a band one cell too thin
+(6 of 6 builds) and the other scalars left without ghosts (4 of 6). The
+multigrid ends with the same residual. libhmesh's quick suite was
+stopped after 12 of its runs (the machine froze in an earlier attempt).
+
+\paragraph{Measured.} The bench of chapter~\ref{ch:scaling}, before
+(the library at HEAD) and after, the same bench source, one after the
+other on the idle laptop; medians of 3 runs. Strong: level 11, 27\,634
+leaves, 50 ghost updates of 4 scalars, 20 adaptations.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & \multicolumn{3}{c}{ghost update, 50 (s)} & \multicolumn{3}{c}{adaptation,
+    20 (s)} \\
+  processes & before & after & faster & before & after & faster \\
+  \midrule
+  1 & 4.901 & 3.624 & 1.35 & 3.497 & 3.108 & 1.13 \\
+  2 & 3.047 & 2.378 & 1.28 & 2.241 & 2.088 & 1.07 \\
+  4 & 2.800 & 2.226 & 1.26 & 2.029 & 1.923 & 1.06 \\
+  8 & 3.103 & 2.474 & 1.25 & 2.157 & 2.037 & 1.06 \\
+  \midrule
+  estimated (\S\ref{pf:sec:room}), 1 / 8 & & & 1.38 / 1.44 & & & 3.0 / 3.7 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \textbf{The ghost update} is 1.35 times faster on one core, near
+    the estimate (1.38); 1.25 on 8 processes, short of it (1.44). The
+    machine's control is unchanged: 8 copies at once take 5.6 times one
+    copy's time (5.5 before). The bus stays full, so the speedup on 8
+    falls from 1.58 to 1.46: one core gained more than the node.
+  \item \textbf{The adaptation} is 1.13 times faster, not 3. Its ghost
+    step went from 2.70 to 2.34\,s of the 3.50 (one core), 1.82 to 1.69
+    on 8: as item 1 says, the scalars not adapted on still need every
+    parent restricted and every leaf's ghosts. The rest of the gain is
+    items 2 and 4.
+  \item \textbf{Weak} (3\,304 leaves a process): the ghost update on 8
+    processes 3.121 to 2.416\,s, the adaptation 2.163 to 2.051.
+  \item \textbf{The multigrid} (level 10, 10 cycles, one process): 3.375
+    to 3.225\,s, 1.05 times faster, the same residual ($4.574\times10^{-5}$);
+    it restricts every parent itself, so items 2 and 4 only.
+\end{itemize}
+
+
+\paragraph{Speedup and efficiency.} Each update is faster, but the
+speedup is lower: the changes cut one core's time more than the node's,
+as the bus stays full on 8 (figures~\ref{pf:fig:made-speedup}
+and~\ref{pf:fig:made-weak}, today's runs, before and after in the same
+batch). A speedup is over the variant's own $T(1)$: after the changes
+each $T(p)$ is smaller, yet $T(1)/T(p)$ falls.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callspeed, ylabel={speedup $T(1)/T(p)$},
+    ymode=log, log basis y=2, ymin=0.9, ymax=9, ytick={1,2,4,8},
+    yticklabels={1,2,4,8}]
+  \addplot[blue!70!black, thick, mark=*] coordinates
+    {(1,1) (2,1.61) (4,1.75) (8,1.58)};
+  \addlegendentry{ghosts, before}
+  \addplot[blue!70!black, thick, dashed, mark=o] coordinates
+    {(1,1) (2,1.52) (4,1.63) (8,1.46)};
+  \addlegendentry{ghosts, after}
+  \addplot[blue!40, thick, dotted, mark=o] coordinates
+    {(1,1) (2,1.38) (4,1.36) (8,1.21)};
+  \addlegendentry{ghosts, after, $32^2$}
+  \addplot[red!75!black, thick, mark=square*] coordinates
+    {(1,1) (2,1.56) (4,1.72) (8,1.62)};
+  \addlegendentry{adapt, before}
+  \addplot[red!75!black, thick, dashed, mark=square] coordinates
+    {(1,1) (2,1.49) (4,1.62) (8,1.53)};
+  \addlegendentry{adapt, after}
+  \addplot[red!45, thick, dotted, mark=square] coordinates
+    {(1,1) (2,1.47) (4,1.58) (8,1.36)};
+  \addlegendentry{adapt, after, $32^2$}
+  \addplot[black!60, dotted, line width=1.1pt, domain=1:8, samples=2] {x};
+  \addlegendentry{ideal, $p$}
+\end{axis}
+\end{tikzpicture}
+\caption{The strong runs' speedup, before and after the changes
+(27\,634 leaves; 12\,928 of $32^2$ for the same finest cell). The
+times on 8 processes fall (ghosts 3.10 to 2.47\,s, adapt 2.16 to
+2.04), $T(1)$ more (4.90 to 3.62, 3.50 to 3.11), so the curves are
+lower.}
+\label{pf:fig:made-speedup}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, callspeed, ylabel={efficiency, a leaf},
+    ymin=0, ymax=1.1]
+  \addplot[blue!70!black, thick, mark=*] coordinates
+    {(1,1) (2,0.730) (4,0.378) (8,0.169)};
+  \addlegendentry{ghosts, before}
+  \addplot[blue!70!black, thick, dashed, mark=o] coordinates
+    {(1,1) (2,0.659) (4,0.321) (8,0.160)};
+  \addlegendentry{ghosts, after}
+  \addplot[blue!40, thick, dotted, mark=o] coordinates
+    {(1,1) (2,0.562) (4,0.274) (8,0.127)};
+  \addlegendentry{ghosts, after, $32^2$}
+  \addplot[red!75!black, thick, mark=square*] coordinates
+    {(1,1) (2,0.711) (4,0.379) (8,0.181)};
+  \addlegendentry{adapt, before}
+  \addplot[red!75!black, thick, dashed, mark=square] coordinates
+    {(1,1) (2,0.672) (4,0.336) (8,0.164)};
+  \addlegendentry{adapt, after}
+  \addplot[red!45, thick, dotted, mark=square] coordinates
+    {(1,1) (2,0.666) (4,0.352) (8,0.156)};
+  \addlegendentry{adapt, after, $32^2$}
+  \addplot[black!60, dotted, line width=1.1pt, domain=0.9:9, samples=2] {1};
+  \addlegendentry{ideal, $E = 1$}
+\end{axis}
+\end{tikzpicture}
+\caption{The weak runs' efficiency a leaf, before and after the
+changes, $(T(1)/N_1) / (T(p)/(N_p / p))$ (about 3\,400 leaves of
+$16^2$ a process, 1\,600 of $32^2$). On 8 processes a ghost update of
+a process's share takes 2.42\,s for 50 against 3.12 before, but one
+process gained more (0.37 against 0.51).}
+\label{pf:fig:made-weak}
+\end{figure}
+
+\paragraph{Blocks of $32^2$.} The same finest cell, so the same front;
+12\,928 leaves of 1\,024 cells against 27\,634 of 256: 1.87 times the
+cells, as the adaptation is coarser.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{ghost update, 50 (s)} &
+    \multicolumn{2}{c}{adaptation, 20 (s)} \\
+  processes & $16^2$ & $32^2$ & $16^2$ & $32^2$ \\
+  \midrule
+  1 & 3.624 & 3.356 & 3.108 & 3.510 \\
+  2 & 2.378 & 2.425 & 2.088 & 2.390 \\
+  4 & 2.226 & 2.470 & 1.923 & 2.228 \\
+  8 & 2.474 & 2.778 & 2.037 & 2.575 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent A cell costs about half (0.25 against 0.51\,$\mu$s for 50
+updates), but there are 1.87 times as many: the update is 7\,\% faster
+on one core and 12\,\% slower on 8, the adaptation 13 to 26\,\% slower.
+On 8 the adaptation's exchange takes 0.53\,s against 0.22: a block's
+ghost shell is 4 times larger, and the halo between processes too.
+Blocks of $16^2$ stay the better choice for a thin front like this
+one; $32^2$ pays off where the refined region is thick (most of the
+domain).
+
+\paragraph{The raw runs} are in \fn{doc/scaling/runs-2026-12-18/}
+(\fn{bs-old}, \fn{bs-new}, \fn{bs-new32}: the runs, the controls, the
+multigrid and \fn{model.txt}, the output of \fn{scaling-model.py}).
+Chapters~\ref{ch:scaling} and~\ref{ch:profile} above are the library
+before these changes.
+
+% ----------------------------------------------------------------------
+\section{Not done}
+\label{pf:sec:next}
+
+\begin{itemize}
+  \item Items 1 to 4 are made (\S\ref{pf:sec:made}); 3' (the restriction
+    fused into the fill) and the adaptation's ghosts made only around
+    the leaves that refine are not. The profile of
+    \S\ref{pf:sec:room} is not rerun on the new code.
+  \item Hardware counters (cache misses, bytes from memory): not
+    allowed here (\fn{perf\_event\_paranoid} 4). The traffic is a model,
+    checked against times only.
+  \item 3D: a block's ghost shell is a larger part of it ($20^3$ against
+    $16^3$), the lines wasted on its columns more; not run.
+  \item The multigrid's level ghosts (\fn{ghosts\_update\_level ()}, a
+    third of a cycle): the same restriction of every parent below the
+    level at each call, about 300 calls a cycle; not profiled here.
+\end{itemize}
+
+% ======================================================================
+\chapter{Every phase, scaled and profiled (2026-12-19)}
+\label{ch:phases}
+
+Chapters~\ref{ch:scaling} and \ref{ch:profile} timed the ghost update,
+the adaptation and the repartition, and the multigrid on one process.
+Since then the multigrid runs on a distributed tree (liblinear-algebra
+README, ``On a distributed tree'') and the restart from a \fn{.bamr} file
+builds the tree distributed (section~\ref{ops:sec:restart}). This chapter
+runs the bench again, every phase on 1 to 8 processes, and profiles each
+phase on its own: one section a phase, each with the same four pieces.
+
+\section{The runs, and how to read a section}
+\label{ph:sec:runs}
+
+\textbf{The bench} (\fn{tests/bench\_scaling.c}, 2D, blocks of $16^2$,
+real MPI, \fn{-O2}, every process pinned to a core) is chapter~\ref{ch:scaling}'s,
+with three phases more:
+\begin{itemize}
+  \item \textbf{mg}: \fn{mg\_poisson ()}, red-black, the defaults, 10
+    V-cycles on the tree as the earlier phases left it (balanced by the
+    repartition phase's last call); a call is a cycle;
+  \item \textbf{output}: \fn{tree\_output ()} of the 5 fields (MPI-IO), 3
+    calls;
+  \item \textbf{restart}: \fn{tree\_restart ()} of that file, 3 calls; the
+    file (283\,MB at level 11) in \fn{\$TMPDIR}, on an NVMe disk, but
+    written and read back within a second: the page cache's, not the
+    disk's speed.
+\end{itemize}
+The bench now carries two scalars more (the multigrid's $a$ and $b$), so
+its blocks are larger than in chapter~\ref{ch:scaling}: its ghost and
+adaptation times are not to be compared with those chapters' to the
+percent.
+
+\textbf{The runs} (\fn{bench\_scaling.sh runs}, 3 repeats, the median):
+strong at \fn{LEVEL} 11 (27\,634 leaves, 7.07\,M cells), weak at
+\fn{LEVEL} $8 + \log_2 p$ (3\,304 to 27\,634 leaves), and the control
+runs (one-process copies at once, section~\ref{sc:sec:control}). Then
+one profiled run of each $p$ (\fn{bench\_profile.sh phases}, the
+profiler of chapter~\ref{ch:profile}). \fn{phases.py} writes every table
+and figure of this chapter from them (\fn{doc/scaling/phases/}); the
+runs are in \fn{runs-2026-12-19/}. 15 minutes in all, the machine idle
+otherwise.
+
+\textbf{Each section} has:
+\begin{itemize}
+  \item \emph{strong}: $T$ a call (the slowest process), the speedup
+    $T(1)/T(p)$, what \emph{the machine} allows (the controls: one
+    process of \fn{LEVEL} 11 alone, against $p$ copies of
+    \fn{LEVEL} $11 - \log_2 p$ at once, the same cells a process and no
+    MPI), the efficiency, the busiest process's time in MPI, the
+    leaves' balance, the bytes and messages a call (all processes);
+  \item \emph{weak}: the efficiency a leaf, $\bigl(T(1)/N(1)\bigr) /
+    \bigl(T(p)/(N(p)/p)\bigr)$, against the machine's $1/s(p)$
+    ($p$ copies of \fn{LEVEL} 8 at once against one);
+  \item \emph{parts}: ms a call by part, from the profile's shares of
+    the mean process's own time (the profiler's distortion, 10--25\,\%,
+    spread evenly). ``MPI calls'' is the time inside MPI (the waits
+    mostly), ``pack, unpack'' the copies to and from the messages; the
+    other parts are the library's work, by the call they are under;
+  \item a figure of the parts stacked against $p$.
+\end{itemize}
+
+\pgfplotsset{
+  phasespeed/.style={width=0.62\linewidth, height=0.5\linewidth,
+    xlabel={processes $p$}, xtick={1,2,4,8},
+    xticklabels={1,2,4,8}, xmin=0.9, xmax=9, grid=major,
+    grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west, draw=none}},
+  phasearea/.style={width=0.6\linewidth, height=0.45\linewidth,
+    xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    xlabel={processes $p$}, ymin=0,
+    enlarge x limits=false, grid=major, grid style={gray!20},
+    axis on top, legend cell align=left, reverse legend,
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(1.03,1)}, anchor=north west, draw=none}}}
+
+\section{All the phases at once}
+\label{ph:sec:all}
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  phase & $T(1)$ (ms) & $T(8)$ (ms) & speedup on 8 & machine &
+    weak eff.\ on 8 & machine \\
+  \midrule
+  ghost update     &  73.2 &  49.0 & 1.49 & 1.75 & 0.16 & 0.18 \\
+  adaptation       & 202.5 & 138.9 & 1.46 & 1.58 & 0.16 & 0.17 \\
+  repartition      & 139.4$^*$ & 275.9 & 1.01$^*$ & -- & 0.12$^*$ & -- \\
+  multigrid, a cycle & 727.1 & 543.6 & 1.34 & 1.69 & 0.12 & 0.14 \\
+  output           & 211.8 &  68.8 & 3.08 & 3.44 & 0.37 & 0.39 \\
+  restart          & 672.6 & 209.7 & 3.21 & 4.35 & 0.38 & 0.51 \\
+  \bottomrule
+\end{tabular}
+
+\smallskip
+\footnotesize $^*$ the repartition from 2 processes: $T(2)$,
+$2T(2)/T(8)$, and the weak efficiency against 2.
+\end{center}
+
+\begin{figure}[ht]
+\centering
+\input{phases/speedup}
+\caption{Every phase's strong speedup (27\,634 leaves), log-log; dotted,
+the ideal. The two at the top write and read a file; the three below are
+the ghost update and what is made of it, held to 1.3--1.6 by the
+memory's bandwidth (the machine column above).}
+\label{ph:fig:speedup}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\input{phases/weak}
+\caption{Every phase's weak efficiency a leaf; dash-dotted, the
+machine's $1/s(p)$ for the ghost update (8 copies of one process at once
+run 5.7 times slower each than one alone).}
+\label{ph:fig:weak}
+\end{figure}
+
+What the table says, before the sections:
+\begin{itemize}
+  \item \textbf{The three phases made of ghost updates} (ghosts, adapt,
+    mg) follow the machine: the ghost update and the adaptation reach 85
+    and 92\,\% of the speedup it allows on 8 processes (91 and 94\,\% of
+    its weak efficiency), the multigrid 79 and 83\,\%. The limit is the laptop's
+    memory bus shared by 8 cores (chapter~\ref{ch:profile}), not the
+    distribution: a ghost update on 8 spends 4.2\,ms of 49 in MPI
+    calls.
+  \item \textbf{The multigrid} keeps 79\,\% of the machine's speedup on
+    8, the lowest of the four: its time in MPI grows to 42\,ms a cycle of
+    544 on the busiest process (8\,\%), 770 exchanges a cycle.
+  \item \textbf{The file phases} scale best (3.1 and 3.2 on 8): they
+    copy cells and build the tree, less bound to the bus.
+  \item \textbf{The repartition} does not scale at all: the time of its
+    messages grows with the bytes moved (section~\ref{ph:sec:repart}).
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{The ghost update}
+\label{ph:sec:ghosts}
+
+50 calls of \fn{ghosts\_update (h, u, v, zb)} (chapter~\ref{ch:scaling}),
+the phase ``ghosts''; the profile has ``ghosts2'' too, the same calls
+after the adaptation.
+
+\begin{center}\small\input{phases/ghosts-strong}\end{center}
+\begin{center}\small\input{phases/ghosts-weak}\end{center}
+\begin{center}\small\input{phases/ghosts-parts}\end{center}
+
+\begin{figure}[ht]
+\centering
+\input{phases/ghosts-fig}
+\caption{The ghost update's parts, ms a call, the mean process, strong.}
+\label{ph:fig:ghosts}
+\end{figure}
+
+\begin{itemize}
+  \item The work parts stop shrinking at 2 processes: the copies take
+    19.4\,ms on 2 and 18.7 on 8, with a quarter of the leaves each. A
+    process's cells cost 4 times more on 8 than on 2: the bus.
+  \item MPI calls and packing grow from 0.6 to 5.9\,ms (12\,\% of the call
+    on 8), 206 messages and 23\,MB a call: the transfers are cheap
+    (pingpong, chapter~\ref{ch:scaling}), the waits are the slowest
+    neighbour's work.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{The adaptation}
+\label{ph:sec:adapt}
+
+20 calls of \fn{adapt\_wavelet ()} on the moving disc's front
+(chapter~\ref{ch:scaling}), each refining and coarsening about 200
+leaves and, on several processes, repartitioning.
+
+\begin{center}\small\input{phases/adapt-strong}\end{center}
+\begin{center}\small\input{phases/adapt-weak}\end{center}
+\begin{center}\small\input{phases/adapt-parts}\end{center}
+
+\begin{figure}[ht]
+\centering
+\input{phases/adapt-fig}
+\caption{The adaptation's parts, ms a call, the mean process, strong.}
+\label{ph:fig:adapt}
+\end{figure}
+
+\begin{itemize}
+  \item The ghosts of every node (the wavelets' input and the scalars'
+    ghosts after the change) are 79\,\% of a call on one process and 68
+    on 8; they behave as the ghost update above.
+  \item The skeleton and plan made again (\fn{tree\_mpi\_redistribute
+    ()}) and the repartition cost 19\,ms together on 8, 14\,\%, and
+    shrink with $p$; the wavelets scale near the ideal (25.7 to 5.6\,ms).
+  \item MPI calls and packing: 17.8\,ms on 8, 2\,129 messages a call:
+    the most of any phase but the multigrid's.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{The repartition}
+\label{ph:sec:repart}
+
+5 times two calls of \fn{tree\_mpi\_repartition ()}: the leaves of $y <
+0.4$ weighted 4, then all 1 again (chapter~\ref{ch:scaling}). Every call
+moves a large share of the tree: 66\,MB a call on 8.
+
+\begin{center}\small\input{phases/repart-strong}\end{center}
+\begin{center}\small\input{phases/repart-weak}\end{center}
+\begin{center}\small\input{phases/repart-parts}\end{center}
+
+\begin{figure}[ht]
+\centering
+\input{phases/repart-fig}
+\caption{The repartition's parts, ms a call, the mean process, strong.}
+\label{ph:fig:repart}
+\end{figure}
+
+\begin{itemize}
+  \item MPI calls are 58 to 66\,\% of a call, and grow with $p$ (81 to
+    182\,ms): the bytes a call grow from 156\,MB on 2 to 663\,MB on 8 for
+    the same tree, as a new cut on more processes moves more of each
+    process's nodes. At the pingpong's 1.8\,GB/s a pair, the busiest
+    process's share takes most of that time.
+  \item The skeleton and plan made again shrink with $p$ (24 to 13\,ms);
+    the packing grows with the bytes.
+  \item A step of a simulation repartitions only when the imbalance
+    passes \fn{tree\_mpi\_imbalance\_max}: in the adaptation above,
+    about 5 to 15\,ms a step. This phase is a worst case.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{The multigrid, distributed}
+\label{ph:sec:mg}
+
+\textbf{How it runs on several processes.} A V-cycle (liblinear-algebra,
+\fn{multigrid.c}) restricts the residual to every level, then from the
+coarsest level up: the correction on a level from the one below,
+smoothed (red-black: each colour, then the level's ghosts). Its four
+steps on a distributed tree:
+\begin{itemize}
+  \item \fn{tree\_restrict (res)}: level by level from the finest, the
+    children other processes own received (RESTRICT, the plan of every
+    node), then each own parent restricted;
+  \item \fn{tree\_prolong\_level (da, l)}: the level's GHOSTS exchanged,
+    which brings each own node's parent with its ghost layers, then
+    \fn{block\_prolong ()} of every parent with a child of this
+    process's;
+  \item \fn{ghosts\_update\_level (da, l)}: the parents of levels $l-1$
+    down to the coarsest leaf's restricted, each level after a RESTRICT
+    exchange; then the ghosts of the coarser leaves and of level $l$,
+    coarsest first, each level after a GHOSTS exchange;
+  \item the relaxation and the residual: own blocks only (the level
+    loops skip others'); the residual's norm a reduction.
+\end{itemize}
+The levels are the whole tree's (\fn{tree\_mpi\_plan ()->depth}): a
+process with no node of a level still joins its exchanges. The result
+is the same, bit for bit, as on one process (here too: the residual
+after 10 cycles is $7.724\cdot 10^{-5}$ on 1, 2, 4 and 8 processes).
+
+The cost: about 310 level-ghost calls a cycle (two a sweep, 2 sweeps a
+level, $m^2/2$ sweeps on the coarsest), each one exchange a level it
+restricts or fills: 772 exchanges a cycle, 7\,688 messages on 8.
+Chapter~\ref{ch:scaling} predicted 3\,000 to 6\,000 rounds a cycle and
+up to 0.4--0.8\,s of waits on 8; measured, 772 rounds and 42\,ms of MPI on
+the busiest process, 51\,ms with the packing.
+
+\begin{center}\small\input{phases/mg-strong}\end{center}
+\begin{center}\small\input{phases/mg-weak}\end{center}
+\begin{center}\small\input{phases/mg-parts}\end{center}
+
+\begin{figure}[ht]
+\centering
+\input{phases/mg-fig}
+\caption{The multigrid's parts, ms a cycle, the mean process, strong.}
+\label{ph:fig:mg}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{The smoothing does not shrink at all} (219\,ms a cycle on
+    one process, 222 on 8, each of the 8 within 2\,\% of the others):
+    every process relaxes only its own blocks, an eighth of the cells,
+    at 8 times the cost a cell. \fn{relax\_colour ()} reads a block to
+    write half its cells, a stream with almost no arithmetic: on this
+    laptop it is the most bound to the bus of all the loops (the
+    machine's $1/s(8)$ is 0.144 for the multigrid, against 0.175 for
+    the ghost update; a check at \fn{LEVEL} 9: 133\,ms on 1, 104 on 4).
+  \item The level ghosts halve from 1 to 4 processes (255 to 129\,ms)
+    and stay; the leaves' ghosts (\fn{residual ()}'s) fall from 119 to
+    49.
+  \item MPI calls and packing: 44\,ms a cycle on 8, 8\,\% of it.
+  \item \textbf{What would help:} on this machine, fewer passes over
+    memory in the smoother (both colours of a block while it is in
+    cache, the ghosts between them made by the block's own rows), and
+    fewer exchanges (a level's ghosts after the last sweep only where
+    the next step reads them). On a cluster, whose nodes do not share
+    one bus, the smoothing would scale with the cells.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{The output}
+\label{ph:sec:output}
+
+\fn{tree\_output ()} of $f, h, u, v, z_b$ (283\,MB): each process copies
+its leaves' cells into a buffer, scalar by scalar, and writes it at its
+offset (MPI-IO, \fn{MPI\_File\_write\_at\_all}).
+
+\begin{center}\small\input{phases/output-strong}\end{center}
+\begin{center}\small\input{phases/output-weak}\end{center}
+\begin{center}\small\input{phases/output-parts}\end{center}
+
+\begin{figure}[ht]
+\centering
+\input{phases/output-fig}
+\caption{The output's parts, ms a call, the mean process, strong.}
+\label{ph:fig:output}
+\end{figure}
+
+\begin{itemize}
+  \item The gathering of the cells scales near the ideal (178 to
+    39\,ms); the write does not (34, 21, 16, then 30\,ms on 8): 8
+    writers into one file of the page cache.
+  \item 1.3\,GB/s on one process, 4.1 on 8: a disk would bound it long
+    before.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{The restart}
+\label{ph:sec:restart}
+
+\fn{tree\_restart ()} of that file (section~\ref{ops:sec:restart}): the
+file read and checked, run by run; the tree built distributed
+(\fn{tree\_mpi\_build ()}: the ancestors level by level, refinements,
+skeleton and plan, the final cut); the cells read into it. On one
+process the serial path: \fn{tree\_refine ()} leaf by leaf, then the
+cut, so the speedup on 2 compares two algorithms.
+
+\begin{center}\small\input{phases/restart-strong}\end{center}
+\begin{center}\small\input{phases/restart-weak}\end{center}
+\begin{center}\small\input{phases/restart-parts}\end{center}
+
+\begin{figure}[ht]
+\centering
+\input{phases/restart-fig}
+\caption{The restart's parts, ms a call, the mean process, strong.}
+\label{ph:fig:restart}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Half of a restart on one process is wasted}: the
+    refinements prolong every scalar into the new children (313\,ms of
+    673), which the file then overwrites. On 8, 49\,ms of 210 (23\,\%).
+    A refinement without prolongation while the tree is built (every
+    block zeroed, as \fn{tree\_restart ()} promises) would remove it;
+    not done (an internal flag of the refinement, no API change).
+  \item The skeleton and plan of each level (21\,ms on 8) and the final
+    cut (33) are the distributed build's own; MPI calls 27\,ms, 3\,285
+    messages and 36\,MB a call on 8 (the ancestors and the cut's moves).
+  \item The cells read (\fn{checks, fill the cells}, 142 to 40\,ms) and
+    the read (37 to 21\,ms) scale as the output.
+  \item Weak: 0.38 on 8 against the machine's 0.51.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\section{Memory}
+\label{ph:sec:memory}
+
+Each process's peak resident memory (VmHWM) at the end of a strong run,
+every phase included:
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r@{}}
+  \toprule
+  $p$ & mean (MB) & largest (MB) & sum (MB) \\
+  \midrule
+  1 & 1\,761 & 1\,761 & 1\,761 \\
+  2 &   902 &   903 & 1\,804 \\
+  4 &   629 &   743 & 2\,517 \\
+  8 &   413 &   720 & 3\,300 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The mean falls as $1/p$ plus a skeleton and buffers of a few
+tens of MB; the largest process on 8 holds 720\,MB, 1.7 times the mean.
+The peak is the whole run's, and the repartition phase (a quarter of
+the tree moved to its new owners before the old copies are freed) is
+the likely cause; the phases' peaks are not separated yet.
+
+% ----------------------------------------------------------------------
+\section{What it says}
+\label{ph:sec:says}
+
+\begin{itemize}
+  \item \textbf{The distribution is not the limit on this laptop}: every
+    phase built on ghost updates reaches 79 to 92\,\% of the speedup the
+    machine allows on 8 processes, with 8 to 13\,\% of its time in MPI
+    calls and packing.
+    The machine's bus is: 8 copies of one process run 5.7 to 6.9 times
+    slower each than one alone.
+  \item \textbf{The multigrid} works distributed, gives the same bits,
+    and costs 770 exchanges a cycle; its smoother is the most
+    bandwidth-bound loop measured.
+  \item \textbf{The restart} scales by 3.2 on 8; half of its time on one
+    process is a prolongation it does not need.
+  \item \textbf{The repartition} costs what it moves; it is rare in a
+    run.
+\end{itemize}
+
+\textbf{Next, if wanted}, in order of gain on this machine:
+\begin{enumerate}
+  \item no prolongation while a restart builds the tree (up to half of
+    a restart);
+  \item a smoother with one pass over memory a sweep (both colours of a
+    block in cache);
+  \item a level's ghosts updated only where the next step reads them
+    (fewer of the 770 exchanges a cycle);
+  \item the peak memory of each phase separated, and the repartition's
+    moves in rounds if it is the peak.
+\end{enumerate}
+A cluster run (nodes with their own buses) is what would show the
+distribution's own limits.
+
+% ======================================================================
+\chapter{Published scaling of other AMR codes, for a future comparison}
+\label{ch:others}
+
+What the major adaptive mesh frameworks report on large machines, read
+from their papers and pages (2026-12-18), to compare libb-amr with once
+it runs on a cluster. No comparison is made here: those runs are of
+other problems, operations and machines, on thousands of cores where
+libb-amr has been run on 8 of one laptop
+(chapter~\ref{ch:scaling}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.7\linewidth, height=0.5\linewidth,
+    xmode=log, log basis x=10, xmin=3, xmax=4e5,
+    xlabel={processes (cores; GPUs for AMReX on Summit)},
+    ymin=0, ymax=1.15, ylabel={parallel efficiency},
+    grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(0.5,-0.2)}, anchor=north, legend columns=2, draw=none}]
+  % Basilisk, weak: its chain from 256 (the others: figure ot:fig:chains)
+  \addplot[blue!70!black, thick, mark=*] coordinates
+    {(256,1) (2048,0.98) (16384,0.92)};
+  \addlegendentry{Basilisk, weak: 3D Poisson multigrid, 524\,k cells a core}
+  \addplot[blue!70!black, thick, dashed, mark=o] coordinates
+    {(1024,1) (2048,0.97) (4096,0.92) (8192,0.86) (16384,0.81)};
+  \addlegendentry{Basilisk, strong: the same, $2^{33}$ cells}
+  \addplot[blue!40, thick, dashdotted, mark=diamond*, mark size=1.5pt]
+    coordinates {(4,1) (8,0.91) (16,0.77) (32,0.75) (64,0.72) (128,0.69)
+    (256,0.65) (512,0.61) (1024,0.57) (2048,0.45) (4096,0.44) (8192,0.40)
+    (16384,0.29)};
+  \addlegendentry{Basilisk, strong: the same, $2^{27}$ cells (level 9)}
+  % p4est, weak, Jaguar
+  \addplot[red!70!black, thick, mark=square*] coordinates
+    {(12,1) (60,0.77) (432,0.74) (3444,0.72) (27540,0.70) (220320,0.65)};
+  \addlegendentry{p4est, weak: \fn{Balance}, 2.3\,M octants a core}
+  \addplot[red!70!black, thick, dashed, mark=square] coordinates
+    {(12,1) (60,0.90) (432,0.91) (3444,0.90) (27540,0.88) (220320,0.72)};
+  \addlegendentry{p4est, weak: \fn{Nodes}, the same}
+  % AMReX, weak, MLMG
+  \addplot[teal, thick, mark=triangle*] coordinates
+    {(6,1) (48,0.79) (384,0.67) (3072,0.54) (24576,0.39)};
+  \addlegendentry{AMReX, weak: multigrid solve, $256^3$ cells a node, Summit GPUs}
+  \addplot[teal, thick, dashed, mark=triangle] coordinates
+    {(32,1) (256,0.86) (2048,0.85)};
+  \addlegendentry{AMReX, weak: the same, Cori Haswell cores}
+  % Chombo, replication weak scaling, Jaguar XT4, Fig. 5 (exact, vector)
+  \addplot[orange!80!black, thick, mark=pentagon*] coordinates
+    {(128,1) (256,1.01) (512,1.03) (1024,1.01) (2048,1.01) (4096,0.96)
+    (8192,0.96)};
+  \addlegendentry{Chombo, weak: AMR gas dynamics step, 3 levels, replicated}
+  % libb-amr: future
+  \addplot[black, thick, dotted, no markers, domain=8:4e5, samples=2]
+    {1.11};
+  \addlegendentry{libb-amr: to be measured on a cluster (future)}
+\end{axis}
+\end{tikzpicture}
+\caption{Parallel efficiency against processes, as published: weak
+$E = T(p_0)/T(p)$ at a fixed size a process, strong $E = p_0 T(p_0) / (p
+T(p))$ at a fixed size; $p_0$ each study's smallest run, never one
+core: Basilisk weak 256 (its last chain; all six in
+figure~\ref{ot:fig:chains}), strong 1\,024 (level 11) and 4
+(level 9); p4est 12 (a node); AMReX 6 GPUs, 32 cores (a node each);
+Chombo 128 (64 nodes). The loss from 1 to $p_0$ is not in the curves.
+Different
+problems, operations and machines: not comparable with each other
+point by point. Basilisk's two strong curves show the size a process
+matters: at level 11 (8.6\,G cells) 0.81 on 16\,384 cores, at level 9
+(134\,M cells, 8\,k cells a core there) 0.29. libb-amr's place (dotted
+line at the top, no data) is kept for a cluster run. SAMRAI's
+clustering, a strong scaling whose time grows with $p$, is in
+figure~\ref{ot:fig:samrai}.}
+\label{ot:fig:published}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.7\linewidth, height=0.45\linewidth,
+    xmode=log, log basis x=2, xmin=5, xmax=3e4,
+    xtick={8,32,128,512,2048,8192}, xticklabels={8,32,128,512,2\,K,8\,K},
+    xlabel={cores (Occigen)}, ymin=0.8, ymax=1.03,
+    ylabel={weak efficiency, against the chain's first run},
+    grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(0.5,-0.22)}, anchor=north, legend columns=3, draw=none}]
+  \addplot[blue!30, thick, mark=*] coordinates {(8,1) (64,0.87)};
+  \addlegendentry{from 8 cores}
+  \addplot[blue!45, thick, mark=*] coordinates {(16,1) (128,0.97) (1024,0.95)};
+  \addlegendentry{from 16 cores}
+  \addplot[blue!60, thick, mark=*] coordinates {(32,1) (256,0.97) (2048,0.95)};
+  \addlegendentry{from 32 cores}
+  \addplot[blue!75, thick, mark=*] coordinates {(64,1) (512,0.97) (4096,0.94)};
+  \addlegendentry{from 64 cores}
+  \addplot[blue!90, thick, mark=*] coordinates {(128,1) (1024,0.97) (8192,0.92)};
+  \addlegendentry{from 128 cores}
+  \addplot[blue!70!black, thick, mark=*] coordinates {(256,1) (2048,0.98) (16384,0.92)};
+  \addlegendentry{from 256 cores}
+\end{axis}
+\end{tikzpicture}
+\caption{Basilisk's weak runs, all of them: six chains, each level 9
+on $p$ cores, level 10 on $8p$, level 11 on $64p$ (the cells a core
+fixed within a chain: $2^{27}/p$, from 16.8\,M for $p = 8$ to 524\,k for
+$p = 256$), each against its own first run. The chain from 8 has no
+third point (level 11 was not run on 512). Figure~\ref{ot:fig:published}
+keeps only the last. Read exactly from the page's SVG.}
+\label{ot:fig:chains}
+\end{figure}
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{0.11\linewidth} p{0.47\linewidth} p{0.34\linewidth}@{}}
+  \toprule
+  code & what was run & how the numbers were obtained \\
+  \midrule
+  Basilisk & 3D Poisson multigrid (one iteration) on a full octree,
+    levels 9 to 11 ($2^{27}$ to $2^{33}$ cells), Occigen (CINES), 4 to
+    16\,384 MPI processes over all runs. Weak: no single curve, six
+    chains of level 9 on $p$, 10 on $8p$, 11 on $64p$, $p = 8, 16,
+    \ldots, 256$ (the one from 8 has no level 11) & read exactly from the
+    page's gnuplot SVG (point coordinates on calibrated log axes): the
+    chain from 256: 0.479, 0.488, 0.522\,s; 6.77 to 0.522\,s (strong, level 11); 19.9 to 0.0167\,s
+    (strong, level 9, 4 to 16\,384) \\
+  p4est & \fn{New}, \fn{Refine}, \fn{Balance}, \fn{Partition},
+    \fn{Ghost}, \fn{Nodes} on a six-octree fractal forest, 2.3\,M
+    octants a process, Jaguar (Cray XT5), 12 to 220\,320 cores;
+    \fn{Balance} and \fn{Nodes} are over 90\,\% of the time & the end
+    points stated in the text (65\,\% \fn{Balance}, 72\,\% \fn{Nodes});
+    the others read off the bars of Fig.~7, $\pm 0.02$ \\
+  AMReX & the cell-centred multigrid linear solver
+    $a\alpha\phi - b\nabla\cdot(\beta\nabla\phi)$, $256^3$ cells a node,
+    Summit (6 GPUs a node, 1 to 4\,096 nodes) and Cori Haswell (32 cores
+    a node, 1 to 64 nodes); a single level & read off the plot of
+    Fig.~8 (times 0.22 to 0.57\,s on Summit, 1.40 to 1.64\,s on Cori),
+    $\pm 0.02$\,s \\
+  Chombo & one coarse time step (16 fine steps) of an unsplit PPM gas
+    dynamics on 3 levels (ratio 4) with the grids fixed: a 3D blast's
+    hierarchy ($16^3$ to $256^3$, the finest level covering 6.3\,\%)
+    replicated 2 to 128 times, Jaguar (Cray XT4), 128 to 8\,192 cores;
+    0.25 to 16\,G fine-cell updates & exact from the figure's vector
+    paths (Fig.~5, normalised time); the paper states 96\,\% at
+    8\,192 and $177 \pm 4$\,s \\
+  SAMRAI & the Berger--Rigoutsos clustering alone (no physics) of a 3D
+    advected sinusoidal front, 4 levels (ratio 2) regridded 5 times, a
+    fixed problem (strong), MCR (1\,K), Thunder (2\,K), BlueGene/L (16\,K
+    processors) & exact from the figure's vector paths (Fig.~7);
+    checked against the paper's Table~3 (36, 4.8\,s on 16\,K of BG/L
+    as read: 35.9, 4.78) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.7\linewidth, height=0.5\linewidth,
+    xmode=log, ymode=log, log basis x=2, xmin=0.7, xmax=3e4,
+    xtick={1,4,16,64,256,1024,4096,16384},
+    xticklabels={1,4,16,64,256,1\,K,4\,K,16\,K},
+    xlabel={processors}, ymin=0.08, ymax=60, ylabel={clustering time (s)},
+    grid=major, grid style={gray!20},
+    legend style={font=\scriptsize, cells={anchor=west},
+      at={(0.5,-0.2)}, anchor=north, legend columns=2, draw=none}]
+  \addplot[violet, thick, mark=*] coordinates
+    {(1,1.6) (4,0.755) (8,0.568) (16,0.421) (32,0.359) (64,0.321)
+    (128,0.319) (256,0.399) (512,0.478) (1024,0.66) (2048,0.664)
+    (4096,0.69) (8192,0.772) (16384,0.904)};
+  \addlegendentry{BG/L, multi-owner task parallel (the paper's best)}
+  \addplot[violet, thick, dashed, mark=o] coordinates
+    {(4,2.41) (8,2.1) (16,1.86) (32,1.67) (64,1.62) (128,1.74) (256,2.23)
+    (512,3.57) (1024,6.07) (2048,9.78) (4096,14.3) (8192,21.4)
+    (16384,35.9)};
+  \addlegendentry{BG/L, global sums (the simple parallel version)}
+  \addplot[brown!80!black, thick, mark=square*] coordinates
+    {(1,0.505) (2,0.36) (8,0.164) (16,0.125) (32,0.112) (64,0.11)
+    (128,0.119) (256,0.152) (512,0.198) (1024,0.28) (2048,0.309)};
+  \addlegendentry{Thunder, multi-owner task parallel}
+  \addplot[gray, thick, mark=triangle*] coordinates
+    {(1,0.27) (2,0.245) (8,0.158) (16,0.13) (32,0.14) (64,0.138)
+    (128,0.172) (256,0.254) (512,0.497) (1024,0.578)};
+  \addlegendentry{MCR, multi-owner task parallel}
+  \addplot[black, thick, dotted, no markers, domain=1:16384, samples=2]
+    {1.6/x};
+  \addlegendentry{ideal strong scaling from BG/L's 1 processor}
+\end{axis}
+\end{tikzpicture}
+\caption{SAMRAI, the time to cluster the tagged cells into boxes for a
+fixed problem (strong scaling), as published (Gunney et al.\ 2006,
+Fig.~7; points exact from its vector paths; $p = 2$ and 4 are hidden by
+the legend on some panels and left out). The time falls to 64--128
+processors, then rises: the clustering is a global operation whose
+work does not shrink with $p$. An efficiency would be $10^{-4}$ at
+16\,K, so the times are drawn, not an efficiency. libb-amr has no
+clustering (its blocks are the tree's nodes); its counterpart is
+\fn{adapt\_wavelet ()} with \fn{tree\_mpi\_repartition ()}, to be
+measured the same way (future).}
+\label{ot:fig:samrai}
+\end{figure}
+
+\textbf{The reference is not one core.} Each efficiency is measured
+against the study's own smallest run $p_0$, from one full node (p4est,
+AMReX) up to 64 nodes (Chombo); Basilisk's weak chains from 8 to 256
+cores. What is
+lost from 1 core to $p_0$ is left out: the cores of a node sharing its
+memory bandwidth, libb-amr's largest loss on this laptop, its bus full
+from two cores on (chapter~\ref{ch:profile}), and MPI starting to
+communicate. These curves thus show the scaling between nodes, from a
+machine already full. Chapter~\ref{ch:scaling}'s efficiencies are
+against one core and are not of the same kind. A comparison would give
+libb-amr's efficiency both ways: against one full node, as here, and
+against one core, which shows the part these leave out.
+
+\textbf{Chombo and SAMRAI.} Chombo's curve looks odd, above 1 from 256
+to 2\,048 cores (up to 1.03), then 0.96 from 4\,096 on; the points are
+the paper's (normalised times 0.974 to 1.043, its ``$177 \pm 4$\,s''
+and ``96\,\%''). Above 1 is not a gain: 2 to 5\,s in 177\,s is within
+the run-to-run variation the paper studies at length (heap management
+alone 3 to 14\,s), and the paper does not say whether a point is one run
+or the mean of its seven, nor gives error bars, so the 128-core
+reference is that uncertain too. The step at 4\,096 is not explained in
+the paper. Its 0.96 on 8\,192 cores is weak
+scaling by \emph{replication}: one hierarchy copied side by side, its
+grids fixed through the step, so no regridding and a load balanced by
+construction, like Basilisk's full tree. The communication-free part
+(``kernel'') stays at 0.85 of the total throughout; the loss is all in
+the communication. The paper's point is what it took: Morton-ordered
+load balance, metadata kept local, and runtime variation from the
+system's memory allocator (20\,\% faster once fixed). SAMRAI's
+clustering paper shows the other side of patch-based AMR: the regrid
+step's Berger--Rigoutsos clustering does not scale with a fixed problem;
+the best of four algorithms (task parallel, several root processors)
+cut it 13--48 times, to under 1\,s on 16\,K processors, yet its time
+still rises from 128 processors on. A block tree as libb-amr's has no
+such clustering; its regridding is local (marks, 2:1 balance, Morton
+cut).
+
+\textbf{Basilisk's weak scaling, read with care.} Its weak runs are
+six chains of three points, each over a factor 64 in cores (one level
+more is 8 times the cells in 3D, and only levels 9 to 11 were run), each
+against its own first run: 0.87 to 0.95 at the chain's end, 0.92 on
+16\,384 cores. There is no weak curve from a few cores to 16\,384. It is
+the best of the figure, but four things in the
+run make it so, and none of them holds for an adaptive solver:
+\begin{itemize}
+  \item \emph{The tree is not adaptive:} the test asserts a full octree
+    (\fn{tree\_is\_full ()}). There are no level jumps, no prolongation
+    at coarse-fine faces, no adaptation, no repartition; the load is
+    balanced by construction.
+  \item \emph{The work a core is large:} 524\,k cells (the chain from
+    256) to 16.8\,M (from 8), so a
+    process's ghost cells are a small part of its cells and the
+    communication stays small against the computation. Its own strong
+    runs show the other side: at level 9 the efficiency falls from 1 on
+    4 cores to 0.57 on 1\,024 and 0.29 on 16\,384, where a core holds
+    8\,k cells; at level 11 it is still 0.81 on 16\,384.
+  \item \emph{One operation:} a multigrid iteration, not a time step
+    with an adaptation in it.
+  \item \emph{The machine:} Occigen's nodes (two sockets each) give more
+    memory bandwidth a node than this laptop, whose bus is full from two
+    cores on (chapter~\ref{ch:profile}). Its chains from 8 and 16 cores
+    start inside one node and still keep 0.87 and 0.95: its node is not
+    full at a few cores as this laptop's is.
+\end{itemize}
+It is thus a solver scaling well on a uniform tree up to $2\cdot 10^4$
+cores; the published data say nothing of adaptive trees at that size. A
+report on the Basilisk mailing list (2025, a 3D adaptive run about ten
+times slower on two nodes than on one; cause not settled there) is an
+anecdote, not a measurement. A comparison with libb-amr would follow
+the same rules: weak at 524\,k cells a core or more, a uniform tree first,
+then the same with adaptation.
+
+\textbf{Where Basilisk's strong curves start: the memory.} No run is
+on one core: each strong curve starts at about the fewest cores whose
+memory holds the problem, 2 to 6\,GB a core. The page's ``Memory
+usage'' plot (\fn{\_plot0.svg}, memory a core against cores, read exactly
+as the times were) gives:
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  & & \multicolumn{3}{c}{first run} & \multicolumn{2}{c}{16\,384 cores} \\
+  \cmidrule(lr){3-5} \cmidrule(l){6-7}
+  level & cells & cores & GB a core & total, GB & GB a core & total, GB \\
+  \midrule
+  9  & $2^{27} = 134$\,M & 4     & 5.47 & 21.9  & 0.119 & 1\,942 \\
+  10 & $2^{30} = 1.07$\,G & 64   & 3.38 & 216   & 0.155 & 2\,542 \\
+  11 & $2^{33} = 8.6$\,G & 1\,024 & 2.16 & 2\,214 & 0.335 & 5\,482 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+At the first runs that is 163 to 258 bytes a cell, the multigrid's
+fields and the tree. Level 9 fits in one node (22\,GB): it could run on
+one core, slowly (about 80\,s an iteration against 19.9\,s on 4);
+levels 10 and 11 need several and dozens of nodes. So each strong
+curve's reference $p_0$ is set by memory, and level 11's 0.81 is against
+1\,024 cores, not against a small run. The total also grows with the
+cores: level 9 on 16\,384 cores takes 1.9\,TB, 89 times its 22\,GB on 4,
+about 0.12\,GB a process that does not shrink with the problem (likely
+MPI buffers, halos and each process's coarse levels of the tree; the
+page does not split it). Splitting a
+small problem over many processes costs memory as well as efficiency
+(0.29 there).
+
+\textbf{What they measure is not the same.} Basilisk's runs are a
+solver on a uniform tree; p4est's are the mesh operations alone (no
+field, no ghost values), the closest to libb-amr's \fn{adapt\_wavelet
+()} and \fn{tree\_mpi\_repartition ()}; AMReX's are a solver on one
+level, on GPUs. None is a ghost update of an adaptive tree as in
+chapter~\ref{ch:scaling}. A comparison would run libb-amr's bench, or a
+multigrid on it, under the same rules: weak with the cells a core of one
+of these (524\,k or more for Basilisk's), on hundreds to thousands of cores.
+Chombo's step and SAMRAI's clustering add two operations to match: a
+full adaptive step on fixed grids, and the regridding alone.
+
+\textbf{Not obtained:} SAMRAI's later scaling to 1.5\,M cores on
+Sequoia (Gunney and Anderson 2016) was not available here; its numbers
+are not given rather than guessed.
+
+\textbf{Sources.}
+\begin{itemize}
+  \item S. Popinet, \fn{mpi-laplacian.c}, ``Parallel scalability'',
+    Basilisk test suite, \url{https://basilisk.fr/src/test/mpi-laplacian.c}
+    (the plots \fn{\_plot1.svg}, ``Wall-clock time, Poisson'', and
+    \fn{\_plot0.svg}, ``Memory usage'').
+  \item C. Burstedde, L. C. Wilcox, O. Ghattas, p4est: scalable
+    algorithms for parallel adaptive mesh refinement on forests of
+    octrees, SIAM J. Sci. Comput. 33(3), 1103--1133, 2011 (section
+    4.1, Fig.~7).
+  \item W. Zhang, A. Myers, K. Gott, A. Almgren, J. Bell, AMReX:
+    block-structured adaptive mesh refinement for multiphysics
+    applications, Int. J. High Perform. Comput. Appl. 35(6), 508--526,
+    2021 (section 10, Fig.~8).
+  \item B. Van Straalen, J. Shalf, T. Ligocki, N. Keen, W.-S. Yang,
+    Scalability challenges for massively parallel AMR applications,
+    IEEE IPDPS 2009 (section 6, Fig.~5).
+  \item B. T. N. Gunney, A. M. Wissink, D. A. Hysom, Parallel
+    clustering algorithms for structured AMR, J. Parallel Distrib.
+    Comput., 2006 (read: the preprint UCRL-JRNL-216580, 2005; section
+    4.4, Fig.~7, Tables 3 and 4).
+\end{itemize}
+
+\end{document}

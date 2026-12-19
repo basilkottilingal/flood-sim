@@ -1,0 +1,17 @@
+% phases.py: every phase, weak
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, phasespeed, ylabel={efficiency, a leaf}, ymin=0, ymax=1.1]
+  \addplot[blue!70!black, thick, mark=*] coordinates {(1,1.000) (2,0.662) (4,0.328) (8,0.158)};
+  \addlegendentry{ghost update}
+  \addplot[red!75!black, thick, mark=square*] coordinates {(1,1.000) (2,0.680) (4,0.346) (8,0.164)};
+  \addlegendentry{adaptation}
+  \addplot[teal, thick, mark=diamond*] coordinates {(1,1.000) (2,0.662) (4,0.295) (8,0.118)};
+  \addlegendentry{multigrid}
+  \addplot[violet, thick, mark=pentagon*] coordinates {(1,1.000) (2,0.897) (4,0.694) (8,0.366)};
+  \addlegendentry{output}
+  \addplot[olive, thick, mark=o] coordinates {(1,1.000) (2,0.968) (4,0.682) (8,0.384)};
+  \addlegendentry{restart}
+  \addplot[black!60, dashdotted, thick] coordinates {(1,1.000) (2,0.696) (4,0.360) (8,0.175)};
+  \addlegendentry{machine, ghosts}
+\end{axis}
+\end{tikzpicture}

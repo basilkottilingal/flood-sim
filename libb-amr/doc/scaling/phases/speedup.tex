@@ -1,0 +1,17 @@
+% phases.py: every phase, strong
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, phasespeed, ylabel={speedup $T(1)/T(p)$}, ymode=log, log basis y=2, ymin=0.4, ymax=9, ytick={0.5,1,2,4,8}, yticklabels={0.5,1,2,4,8}]
+  \addplot[blue!70!black, thick, mark=*] coordinates {(1,1.000) (2,1.514) (4,1.598) (8,1.492)};
+  \addlegendentry{ghost update}
+  \addplot[red!75!black, thick, mark=square*] coordinates {(1,1.000) (2,1.499) (4,1.596) (8,1.458)};
+  \addlegendentry{adaptation}
+  \addplot[teal, thick, mark=diamond*] coordinates {(1,1.000) (2,1.494) (4,1.548) (8,1.338)};
+  \addlegendentry{multigrid}
+  \addplot[violet, thick, mark=pentagon*] coordinates {(1,1.000) (2,1.897) (4,2.873) (8,3.076)};
+  \addlegendentry{output}
+  \addplot[olive, thick, mark=o] coordinates {(1,1.000) (2,2.037) (4,2.907) (8,3.208)};
+  \addlegendentry{restart}
+  \addplot[black!60, dotted, line width=1.1pt, domain=1:8, samples=2] {x};
+  \addlegendentry{ideal, $p$}
+\end{axis}
+\end{tikzpicture}

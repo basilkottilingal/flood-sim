@@ -1,0 +1,13 @@
+% phases.py: ms a call by part (profile shares of the mean process)
+\begin{tabular}{@{}l r r r r @{}}
+  \toprule
+  part & $p=1$ & $p=2$ & $p=4$ & $p=8$ \\
+  \midrule
+  gather the cells & 177.64 & 90.97 & 57.79 & 38.55 \\
+  write (MPI-IO) & 34.13 & 20.65 & 15.91 & 30.26 \\
+  other & 0.00 & 0.01 & 0.01 & 0.02 \\
+  \midrule
+  total, mean process & 211.77 & 111.62 & 73.71 & 68.83 \\
+  $T$, slowest & 211.77 & 111.62 & 73.71 & 68.83 \\
+  \bottomrule
+\end{tabular}

@@ -1,0 +1,13 @@
+% phases.py: the parts stacked, ms a call
+\begin{tikzpicture}
+\begin{axis}[xmode=log, log basis x=2, stack plots=y, area style, phasearea, ylabel={ms a call, mean process}]
+  \addplot[fill=blue!30, draw=blue!70!black] coordinates {(2,80.7302) (4,152.6866) (8,182.3301)} \closedcycle;
+  \addlegendentry{MPI calls}
+  \addplot[fill=red!30, draw=red!75!black] coordinates {(2,15.8455) (4,32.1353) (8,45.1384)} \closedcycle;
+  \addlegendentry{move the nodes}
+  \addplot[fill=orange!40, draw=orange!85!black] coordinates {(2,18.3216) (4,32.2292) (8,35.7685)} \closedcycle;
+  \addlegendentry{pack, unpack}
+  \addplot[fill=teal!35, draw=teal] coordinates {(2,24.4797) (4,17.4209) (8,12.6440)} \closedcycle;
+  \addlegendentry{skeleton, plan}
+\end{axis}
+\end{tikzpicture}

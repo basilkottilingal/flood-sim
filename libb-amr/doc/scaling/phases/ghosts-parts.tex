@@ -1,0 +1,17 @@
+% phases.py: ms a call by part (profile shares of the mean process)
+\begin{tabular}{@{}l r r r r @{}}
+  \toprule
+  part & $p=1$ & $p=2$ & $p=4$ & $p=8$ \\
+  \midrule
+  copies & 29.84 & 19.38 & 18.49 & 18.70 \\
+  restriction & 16.56 & 10.88 & 9.42 & 8.00 \\
+  prolongation & 14.80 & 9.04 & 8.01 & 8.39 \\
+  walls & 8.56 & 6.11 & 5.83 & 6.05 \\
+  MPI calls & 0.00 & 0.32 & 1.29 & 4.18 \\
+  pack, unpack & 0.00 & 0.25 & 0.70 & 1.74 \\
+  other & 3.38 & 2.33 & 2.03 & 1.95 \\
+  \midrule
+  total, mean process & 73.15 & 48.31 & 45.77 & 49.02 \\
+  $T$, slowest & 73.15 & 48.31 & 45.77 & 49.02 \\
+  \bottomrule
+\end{tabular}
