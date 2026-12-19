@@ -144,6 +144,16 @@ static int leaf_cmp (const void * a, const void * b)
   return p.level - q.level;
 }
 
+/* a block's region, ghosts included, out to buf (a child's block is a
+ * view in its family's array: block-loops.h, Layout) */
+static void region_out (Real * b, Real * buf)
+{
+  BlockShape sh = tree_block_shape ();
+  int lo [3] = { -sh.g, -sh.g, -sh.g };
+  int hi [3] = { sh.m + sh.g, sh.m + sh.g, sh.m + sh.g };
+  block_region_copy (sh, lo, hi, b, buf, 1);
+}
+
 /* every leaf of the whole tree, f and g after a ghost update */
 static Snapshot snapshot (void)
 {
@@ -153,10 +163,8 @@ static Snapshot snapshot (void)
   for (int q = 0; q < v.n; q++) {
     v.a [q].p = tc->leaves [q].p;
     v.a [q].b = malloc (2 * (size_t) cells * sizeof (Real));
-    memcpy (v.a [q].b, block_data (tc->leaves [q].node->s, f),
-            (size_t) cells * sizeof (Real));
-    memcpy (v.a [q].b + cells, block_data (tc->leaves [q].node->s, g),
-            (size_t) cells * sizeof (Real));
+    region_out (block_data (tc->leaves [q].node->s, f), v.a [q].b);
+    region_out (block_data (tc->leaves [q].node->s, g), v.a [q].b + cells);
   }
   qsort (v.a, (size_t) v.n, sizeof (Leaf), leaf_cmp);
   return v;
@@ -177,13 +185,15 @@ static void compare (const Snapshot * v, const char * what)
     if (!r)
       continue;
     found++;
-    const Real * bf = block_data (tc->owned [q].node->s, f);
-    const Real * bg = block_data (tc->owned [q].node->s, g);
+    Real * bf = malloc (2 * (size_t) cells * sizeof (Real)), * bg = bf + cells;
+    region_out (block_data (tc->owned [q].node->s, f), bf);
+    region_out (block_data (tc->owned [q].node->s, g), bg);
     for (long c = 0; c < cells; c++) {
       wrong += memcmp (&bf [c], &r->b [c], sizeof (Real)) != 0;
       wrong += memcmp (&bg [c], &r->b [cells + c], sizeof (Real)) != 0;
       compared += 2;
     }
+    free (bf);
   }
   long mine [4] = { tc->nowned, found, wrong, compared }, all [4];
   MPI_Allreduce (mine, all, 4, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
@@ -279,7 +289,7 @@ int main (void)
   build ();
   MPI_Comm_rank (MPI_COMM_WORLD, &rank);
   MPI_Comm_size (MPI_COMM_WORLD, &npe);
-  cells = tree_block_shape ().cells;
+  cells = block_region_cells (tree_block_shape ());
 
   /* the reference: one process's adaptations of the whole tree, the
    * front's tree (after step 2) and the last */

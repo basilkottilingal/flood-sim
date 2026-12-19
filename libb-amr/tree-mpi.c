@@ -1263,6 +1263,18 @@ static void pack_structure (Index x, void * arg)
   bytes_push (arg, head, sizeof (head));
 }
 
+/* the upper bounds of p's own cells (from 0): m, and m + 1 along the axes
+.. with no sibling above in the family's array; how many */
+static long own_box (Index p, BlockShape sh, int hi [3])
+{
+  int above = block_sibling_above (p);
+  long n = 1;
+  hi [0] = hi [1] = hi [2] = 1;
+  for (int a = 0; a < dimension; a++)
+    hi [a] = sh.m + !((above >> a) & 1), n *= hi [a];
+  return n;
+}
+
 /*
 .. Cut the distributed tree again and move every node that changes hands,
 .. in one pass; no process holds the whole tree. weight [q] is the cost of
@@ -1479,7 +1491,16 @@ int tree_mpi_repartition (const double * weight)
   int ns = 0, ids [NSCALAR_MAX];
   foreach_scalar (s)                  /* ascending: both sides' order */
     ids [ns++] = s;
-  size_t bytes = (size_t) tree_block_shape ().cells * sizeof (Real);
+  /* each block's own cells: its interior, and m along the axes with no
+     sibling above (a face's or vertex's there, its own; block-loops.h,
+     Layout); the ghosts are made again (distribute_again () marks every
+     scalar stale) */
+  BlockShape sh = tree_block_shape ();
+  int ilo [3] = { 0, 0, 0 }, ihi [3];
+  long ncell = 1;
+  for (int a = 0; a < dimension; a++)
+    ncell *= sh.m + 1;
+  Real * one = malloc ((size_t) ncell * sizeof (Real));
   int * to = malloc ((size_t) (tc->nall + 1) * sizeof (int)), nto = 0;
   /* the old owners of the new piece: a range of processes */
   int lo = 0, hi = -1;
@@ -1487,7 +1508,7 @@ int tree_mpi_repartition (const double * weight)
     lo = owner_of_key (old, npe, key [me]),
     hi = owner_of_key (old, npe, key [me + 1] - 1);
   int * from = malloc ((size_t) (hi - lo + 2) * sizeof (int)), nfrom = 0;
-  if (!to || !from)
+  if (!to || !from || !one)
     BAMR_ABORT ("out of memory");
   for (int q = 0; q < tc->nall; q++)
     if (tc->all [q].node->pid == me)
@@ -1530,8 +1551,13 @@ int tree_mpi_repartition (const double * weight)
     int head [6] = { node->flags & BAMR_NODE_LEAF ? 1 : 2, 1 };
     put_index (head + 2, p);
     bytes_push (&box [k], head, sizeof (head));
+    own_box (p, sh, ihi);
     for (int j = 0; j < ns; j++)
-      bytes_push (&box [k], block_data (node->s, ids [j]), bytes);
+    {
+      long nc = block_region_copy (sh, ilo, ihi, block_data (node->s, ids [j]),
+                                   one, 1);
+      bytes_push (&box [k], one, (size_t) nc * sizeof (Real));
+    }
     related (p, node, pack_structure, &box [k]);
     sent++;
   }
@@ -1551,8 +1577,13 @@ int tree_mpi_repartition (const double * weight)
         continue;
       activate_one (p);
       BAMRNode * node = index_node (p);
-      for (int j = 0; j < ns; j++, b += bytes)
-        memcpy (block_data (node->s, ids [j]), in [k] + b, bytes);
+      long nc = own_box (p, sh, ihi);
+      for (int j = 0; j < ns; j++, b += (size_t) nc * sizeof (Real))
+      {
+        memcpy (one, in [k] + b, (size_t) nc * sizeof (Real));
+        block_region_copy (sh, ilo, ihi, block_data (node->s, ids [j]), one,
+                           0);
+      }
     }
 
   /* 3. every node's owner by the new keys; then the skeleton and plan */
@@ -1567,7 +1598,7 @@ int tree_mpi_repartition (const double * weight)
     cache_free (box [k]);
   for (int k = 0; k < nfrom; k++)
     free (in [k]);
-  free (box), free (out), free (nout), free (in), free (nin);
+  free (box), free (out), free (nout), free (in), free (nin), free (one);
   free (to), free (from), free (old);
   return sent;
 }
@@ -1677,6 +1708,40 @@ static void start_around (Index p, int L)
 }
 
 /*
+.. A block travels as its region, (m + 2 g)^dimension Reals, ghosts
+.. included (a coarse leaf's first ghost layer feeds a prolongation), the
+.. cells at x (-g ... m + g - 1 along each axis) in order, i fastest.
+*/
+static Real * region_at (BlockShape sh, Real * reg, const int x [3])
+{
+  long w = sh.m + 2 * sh.g, k = 0, st = 1;
+  for (int a = 0; a < dimension; a++, st *= w)
+    k += (x [a] + sh.g) * st;
+  return reg + k;
+}
+
+/* the box lo <= x < hi between a block and its region (out 1: to it) */
+static void region_box (BlockShape sh, Real * blk, Real * reg,
+                        const int lo [3], const int hi [3], int out)
+{
+  int x [3] = { lo [0], 0, 0 };
+  size_t len = (size_t) (hi [0] - lo [0]) * sizeof (Real);
+  #if dimension > 2
+  for (x [2] = lo [2]; x [2] < hi [2]; x [2]++)
+  #endif
+  #if dimension > 1
+  for (x [1] = lo [1]; x [1] < hi [1]; x [1]++)
+  #endif
+  {
+    Real * b = blk + block_at (sh, x), * r = region_at (sh, reg, x);
+    if (out)
+      memcpy (r, b, len);
+    else
+      memcpy (b, r, len);
+  }
+}
+
+/*
 .. The distributed tree of a uniform level L, made by each process alone:
 .. tree () on several processes, after tree_replicated () made level 1.
 .. 1. the cut, a formula of L and npe (start_pid ()): every process's first
@@ -1765,7 +1830,15 @@ int tree_mpi_start (int L)
 
   /* 3. */
   distribute_again ();
-  size_t bytes = (size_t) tree_block_shape ().cells * sizeof (Real);
+  /* every block zeroed, ghosts included: each node's region (a family's
+     array is the union of its children's) */
+  BlockShape sh = tree_block_shape ();
+  long nb = block_region_cells (sh);
+  Real * zero = calloc ((size_t) nb, sizeof (Real));
+  if (!zero)
+    BAMR_ABORT ("out of memory");
+  int lo [3] = { -sh.g, -sh.g, -sh.g };
+  int hi [3] = { sh.m + sh.g, sh.m + sh.g, sh.m + sh.g };
   tc = tree_caches ();
   for (int q = 0; q < tc->nall; q++)
   {
@@ -1773,8 +1846,9 @@ int tree_mpi_start (int L)
     foreach_scalar (s)
       if (t [s / SCALAR_ARRAY_WIDTH]
           && t [s / SCALAR_ARRAY_WIDTH][s % SCALAR_ARRAY_WIDTH])
-        memset (block_data (t, s), 0, bytes);
+        region_box (sh, block_data (t, s), zero, lo, hi, 0);
   }
+  free (zero);
   part.generation = tree_generation;
   return 0;
 }
@@ -1968,18 +2042,130 @@ long tree_mpi_build (long n, const Index * leaves)
 }
 
 /* the blocks of s [0..n) of each node of a list, to or from buf */
-static void pack (const TreeMpiList * list, int n, const int * s, char * buf,
-                  size_t bytes, int out)
+/* the sends of a list: each node's blocks, region by region */
+static void pack (const TreeMpiList * list, int n, const int * s, Real * buf)
 {
+  BlockShape sh = tree_block_shape ();
+  long nb = block_region_cells (sh);
+  int lo [3] = { -sh.g, -sh.g, -sh.g };
+  int hi [3] = { sh.m + sh.g, sh.m + sh.g, sh.m + sh.g };
   for (int q = 0; q < list->n; q++)
-    for (int k = 0; k < n; k++, buf += bytes)
+    for (int k = 0; k < n; k++, buf += nb)
+      region_box (sh, block_data (list->item [q].node->s, s [k]), buf, lo,
+                  hi, 1);
+}
+
+static int node_cmp (const void * a, const void * b)
+{
+  const BAMRNode * x = * (BAMRNode * const *) a, * y = * (BAMRNode * const *) b;
+  return (x > y) - (x < y);
+}
+
+/*
+.. The receives of an exchange, into the blocks. A received node's family
+.. array may hold this process's nodes, and the windows of siblings
+.. overlap (block-loops.h, Layout): a child's ghosts towards a sibling are
+.. that sibling's interior, or its part of the ghost frame (a corner
+.. reaching along the family and out of it). Of a node received:
+..   - its own cells, always: the interior, and m along the axes with no
+..     sibling above (a face's or a vertex's there, its own);
+..   - the rest of its window only if its sender made its ghosts before
+..     sending (valid: a coarse source of a ghost exchange, a node below
+..     the exchange's level, which a prolongation reads; a leaf, or any
+..     node in the parents' update), by the sibling the part lies in (the
+..     host: the child with the bits of the axes pointing into the family
+..     flipped):
+..       no host (its own frame)          written
+..       a sibling's interior             skipped if the host is this
+..                                        process's or received (its own
+..                                        message), else written
+..       a sibling's part of the frame    written, unless the host is this
+..                                        process's and filled here (the
+..                                        same values, made after)
+*/
+static void unpack (const TreeMpiExchange * ex, int parents, int kind,
+                    int level, int n, const int * s, Real ** buf)
+{
+  BlockShape sh = tree_block_shape ();
+  int m = sh.m, gl = sh.g, me = tree_rank ();
+  long nb = block_region_cells (sh);
+  int total = 0;
+  for (int k = 0; k < ex->nrecv; k++)
+    total += ex->recv [k].n;
+  BAMRNode ** got = malloc ((size_t) (total + 1) * sizeof (BAMRNode *));
+  if (!got)
+    BAMR_ABORT ("out of memory");
+  int ng = 0;
+  for (int k = 0; k < ex->nrecv; k++)
+    for (int q = 0; q < ex->recv [k].n; q++)
+      got [ng++] = ex->recv [k].item [q].node;
+  qsort (got, (size_t) ng, sizeof (BAMRNode *), node_cmp);
+  enum { NDIR = dimension == 1 ? 3 : dimension == 2 ? 9 : 27 };
+  for (int k = 0; k < ex->nrecv; k++)
+    for (int q = 0; q < ex->recv [k].n; q++)
     {
-      Real * b = block_data (list->item [q].node->s, s [k]);
-      if (out)
-        memcpy (buf, b, bytes);
-      else
-        memcpy (b, buf, bytes);
+      Index p = ex->recv [k].item [q].p;
+      BAMRNode * node = ex->recv [k].item [q].node;
+      int leaf = node->flags & BAMR_NODE_LEAF;
+      int valid = kind == TREE_MPI_GHOSTS && p.level < level
+                  && (parents || leaf);
+      int above = block_sibling_above (p);
+      int P [3] = { p.i, 0, 0 };
+      #if dimension > 1
+      P [1] = p.j;
+      #endif
+      #if dimension > 2
+      P [2] = p.k;
+      #endif
+      Real * reg = buf [k] + (long) q * n * nb;
+      for (int dir = 0; dir < NDIR; dir++)
+      {
+        int lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 }, t = dir, flip = 0;
+        int pure = 1, own = 1;
+        int olo [3] = { 0, 0, 0 }, ohi [3] = { 1, 1, 1 };
+        for (int a = 0; a < dimension; a++)
+        {
+          int d = t % 3 - 1;
+          t /= 3;
+          lo [a] = d < 0 ? -gl : d == 0 ? 0 : m;
+          hi [a] = d < 0 ? 0 : d == 0 ? m : m + gl;
+          int in = p.level > 0 && d && ((P [a] + d) >> 1) == (P [a] >> 1);
+          flip |= in << a;
+          pure &= !d || in;
+          /* its own cells in the part: [0, m), or m with no sibling above */
+          own &= d == 0 || (d > 0 && !((above >> a) & 1));
+          olo [a] = lo [a], ohi [a] = d > 0 ? m + 1 : hi [a];
+        }
+        if (own)
+          for (int j = 0; j < n; j++)
+            region_box (sh, block_data (node->s, s [j]), reg + j * nb, olo,
+                        ohi, 0);
+        if (!valid || dir == NDIR / 2)
+          continue;                 /* the centre: the interior, done */
+        if (flip)
+        {
+          Index h = p;
+          h.i ^= flip & 1;
+          #if dimension > 1
+          h.j ^= (flip >> 1) & 1;
+          #endif
+          #if dimension > 2
+          h.k ^= (flip >> 2) & 1;
+          #endif
+          BAMRNode * host = index_node (h);
+          int mine = host->pid == me;
+          if (pure && (mine || bsearch (&host, got, (size_t) ng,
+                                        sizeof (BAMRNode *), node_cmp)))
+            continue;
+          if (!pure && mine && (parents || (host->flags & BAMR_NODE_LEAF)))
+            continue;
+        }
+        for (int j = 0; j < n; j++)
+          region_box (sh, block_data (node->s, s [j]), reg + j * nb, lo, hi,
+                      0);
+      }
     }
+  free (got);
 }
 
 /*
@@ -1997,11 +2183,12 @@ void tree_mpi_exchange (int parents, int kind, int level, int n, const int * s)
   int nm = ex->nsend + ex->nrecv;
   if (!nm)
     return;
-  size_t bytes = (size_t) tree_block_shape ().cells * sizeof (Real);
+  size_t bytes = (size_t) block_region_cells (tree_block_shape ())
+                 * sizeof (Real);
   int tag = ((parents != 0) * TREE_MPI_KINDS + kind) * (BAMR_MAX_DEPTH + 2)
             + level;
   MPI_Request * req = malloc ((size_t) nm * sizeof (MPI_Request));
-  char ** buf = malloc ((size_t) nm * sizeof (char *));
+  Real ** buf = malloc ((size_t) nm * sizeof (Real *));
   if (!req || !buf)
     BAMR_ABORT ("out of memory");
   for (int k = 0; k < nm; k++)
@@ -2018,14 +2205,13 @@ void tree_mpi_exchange (int parents, int kind, int level, int n, const int * s)
                  &req [k]);
     else
     {
-      pack (list, n, s, buf [k], bytes, 1);
+      pack (list, n, s, buf [k]);
       MPI_Isend (buf [k], (int) len, MPI_BYTE, list->peer, tag, MPI_COMM_WORLD,
                  &req [k]);
     }
   }
   MPI_Waitall (nm, req, MPI_STATUSES_IGNORE);
-  for (int k = 0; k < ex->nrecv; k++)
-    pack (&ex->recv [k], n, s, buf [k], bytes, 0);
+  unpack (ex, parents != 0, kind, level, n, s, buf);
   for (int k = 0; k < nm; k++)
     free (buf [k]);
   free (buf), free (req);

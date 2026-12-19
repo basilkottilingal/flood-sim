@@ -58,7 +58,7 @@ static State record (scalar b)
   State st;
   memset (&st, 0, sizeof (st));
   const TreeCaches * tc = tree_caches ();
-  long cells = tree_block_shape ().cells;
+  BlockShape sh = tree_block_shape ();
   st.n = tc->nall, st.nowned = tc->nowned;
   st.tdepth = tree_get_depth (), st.tmin = tree_get_depth_min ();
   st.node = malloc ((size_t) st.n * sizeof (Node));
@@ -71,8 +71,9 @@ static State record (scalar b)
     for (int k = 0; k < 2; k++)
     {
       Real * z = k ? y : x;
-      for (long c = 0; z && c < cells; c++)
-        st.nonzero += z [c] != 0;
+      if (z)
+        block_cells (sh, sh.g)    /* the region, ghosts included */
+          st.nonzero += z [c] != 0;
     }
   }
   const TreePartition * P = tree_get_partition ();

@@ -62,6 +62,19 @@ static int is_ghost (BlockShape shape, const int x [3])
   return gh;
 }
 
+/* a ghost of p that is a sibling's interior, in the family's array
+ * (block-loops.h, Layout) */
+static int is_sibling (BlockShape shape, Index p, const int x [3])
+{
+  int P [3], in = p.level > 0;
+  coords (p, P);
+  for (int a = 0; a < dimension; a++) {
+    int f = x [a] + (P [a] & 1) * shape.m;
+    in &= f >= 0 && f < 2 * shape.m;
+  }
+  return in && is_ghost (shape, x);
+}
+
 static double linear (const double r [3]) { return 1 + 2 * r [0] + 3 * r [1] + 5 * r [2]; }
 static double wavy (const double r [3])
 {
@@ -240,10 +253,13 @@ static long jump_ghosts (void)
 /* every leaf's block of scalar s, ghosts included, copied */
 static Real * snapshot (int s, long * n)
 {
-  long cells = tree_block_shape ().cells, k = 0;
+  BlockShape sh = tree_block_shape ();
+  long cells = block_region_cells (sh), k = 0;
+  int lo [3] = { -sh.g, -sh.g, -sh.g };
+  int hi [3] = { sh.m + sh.g, sh.m + sh.g, sh.m + sh.g };
   Real * all = malloc ((size_t) tree_get_nblocks () * cells * sizeof (Real));
   foreach_leaf () {
-    memcpy (all + k * cells, block_data (sblocks, s), cells * sizeof (Real));
+    block_region_copy (sh, lo, hi, block_data (sblocks, s), all + k * cells, 1);
     k++;
   }
   *n = k * cells;
@@ -618,7 +634,8 @@ int main (void)
       }
       ghosts_update (u);                  /* clean: then marked by it */
       /* every ghost wrong, and the parents coarser than l: what a coarse
-       * leaf reads of them must come from the grid, restricted */
+       * leaf reads of them must come from the grid, restricted (not the
+       * ghosts that are a sibling's interior: no ghost of theirs) */
       morton (TREE_ROOT_INDEX) {
         Real * b = block_data (sblocks, u);
         int parent = level < l && !(node->flags & BAMR_NODE_LEAF);
@@ -627,7 +644,7 @@ int main (void)
           int out = parent;
           for (int a = 0; a < dimension; a++)
             out |= x [a] < 0 || x [a] >= sh.m;
-          if (out)
+          if (out && !is_sibling (sh, (Index) {IJKL}, x))
             b [c] = (Real) 1e30;
         }
       }
@@ -651,7 +668,8 @@ int main (void)
   /* 9d. the colours of the grid at each depth: red then black visit every
    * cell once, each of the colour of its global index; BAMR_BOTH every
    * cell, in place and in order: q[] = q[-1] + 1 counts 1 .. m along a
-   * row from a zero ghost */
+   * row from a zero ghost, and on along the family's row (a child's ghost
+   * the sibling before it), 1 .. 2 m below the root */
   {
     scalar cnt, q;
     int ok = 1;
@@ -688,7 +706,7 @@ int main (void)
       double lo = 1e30, hi = 0;
       foreach_level_or_leaf (l, reduction (max:hi) reduction (min:lo))
         lo = fmin (lo, q[]), hi = fmax (hi, q[]);
-      ok &= lo == 1 && hi == tree_block_shape ().m;
+      ok &= lo == 1 && hi == (l ? 2 : 1) * tree_block_shape ().m;
     }
     CHECK (ok);
   }
@@ -775,10 +793,15 @@ int main (void)
     ghost_ops (a, prolongation (prolong_pair, t),
                restriction (restriction_pair, t));
     BlockShape shape = tree_block_shape ();
+    /* the ghosts first, then the interiors: a ghost may be a sibling's
+     * interior cell */
     foreach_leaf () {
       Real * pa = block_data (sblocks, a), * pt = block_data (sblocks, t);
       block_cells (shape, GHOSTS)
         pa [c] = 1, pt [c] = -1;
+    }
+    foreach_leaf () {
+      Real * pt = block_data (sblocks, t);
       block_cells (shape, 0)
         pt [c] = 1;
     }

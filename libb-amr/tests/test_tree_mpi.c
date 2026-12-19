@@ -79,16 +79,19 @@ int main (void)
 #if dimension > 2
     o [2] = (long) k * m;
 #endif
-    for (long c = 0; c < sh.cells; c++) {
+    /* the block's region, ghosts included (block-loops.h, Layout: a
+     * child's in its family's array) */
+    long w = m + 2 * g, nr = block_region_cells (sh);
+    for (long c = 0; c < nr; c++) {
       int x [3] = { 0, 0, 0 };
       long r = c;
-      x [0] = (int) (r % sh.nx) - sh.ox;
+      x [0] = (int) (r % w) - g;
 #if dimension > 1
-      r /= sh.nx;
-      x [1] = (int) (r % (m + 2 * g)) - g;
+      r /= w;
+      x [1] = (int) (r % w) - g;
 #endif
 #if dimension > 2
-      r /= (m + 2 * g);
+      r /= w;
       x [2] = (int) r - g;
 #endif
       long gi [3] = { 0, 0, 0 };
@@ -102,7 +105,7 @@ int main (void)
       if (!in || !ghost)
         continue;
       compared++;
-      wrong += b [c] != value (gi);
+      wrong += b [block_at (sh, x)] != value (gi);
     }
   }
   long w [2] = { compared, wrong }, ws [2];

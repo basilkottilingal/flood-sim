@@ -68,7 +68,69 @@ static int list [1 + 3 + 1], nlist;
 static TreeItem * nodes;         /* every node of the whole tree */
 static int nnodes;
 static char * alive;             /* still there: not pruned away */
-static long cells;
+static long cells;               /* a block's region, ghosts included */
+
+/*
+.. A block's region, (m + 2 g)^dimension cells, numbered c as in a compact
+.. block (block_shape (m, g)): cell c of the block b of node p's, and
+.. whether that is one of its siblings' interior (block-loops.h, Layout:
+.. the family's array), not p's.
+*/
+static Real * region_cell (Real * b, long c)
+{
+  BlockShape sh = tree_block_shape (), cs = block_shape (sh.m, sh.g);
+  int x [3] = { 0, 0, 0 };
+  x [0] = (int) (c % cs.nx) - cs.ox;
+#if dimension > 1
+  x [1] = (int) (c / cs.nx % (sh.m + 2 * sh.g)) - sh.g;
+#endif
+#if dimension > 2
+  x [2] = (int) (c / cs.nx / (sh.m + 2 * sh.g)) - sh.g;
+#endif
+  return b + block_at (sh, x);
+}
+
+static int ghost_cell (long c)
+{
+  BlockShape sh = tree_block_shape ();
+  long w = sh.m + 2 * sh.g;
+  int gh = 0;
+  for (int a = 0; a < dimension; a++, c /= w)
+    gh |= c % w < sh.g || c % w >= sh.g + sh.m;
+  return gh;
+}
+
+/* cell c of p at m or beyond along an axis with a sibling above: the
+ * sibling's (its 0 ...), not p's own, in the family's array */
+static int above_cell (Index p, long c)
+{
+  BlockShape sh = tree_block_shape ();
+  long w = sh.m + 2 * sh.g;
+  int above = block_sibling_above (p), mine = 1;
+  for (int a = 0; a < dimension; a++, c /= w)
+    mine &= !((above >> a) & 1) || c % w < sh.g + sh.m;
+  return !mine;
+}
+
+static int sibling_cell (Index p, long c)
+{
+  BlockShape sh = tree_block_shape (), cs = block_shape (sh.m, sh.g);
+  int x [3] = { (int) (c % cs.nx) - cs.ox, 0, 0 }, P [3] = { p.i, 0, 0 };
+#if dimension > 1
+  long w = sh.m + 2 * sh.g;
+  x [1] = (int) (c / w % w) - sh.g, P [1] = p.j;
+#endif
+#if dimension > 2
+  x [2] = (int) (c / w / w) - sh.g, P [2] = p.k;
+#endif
+  int in = p.level > 0, gh = 0;
+  for (int a = 0; a < dimension; a++) {
+    int f = x [a] + (P [a] & 1) * sh.m;
+    in &= f >= 0 && f < 2 * sh.m;
+    gh |= x [a] < 0 || x [a] >= sh.m;
+  }
+  return in && gh;
+}
 
 /* the block of scalar s in node n, NULL if none: an inactive family's */
 static Real * blk (BAMRNode * n, int s)
@@ -85,7 +147,7 @@ static void prefill (Real value)
     for (int k = 0; k < nlist; k++) {
       Real * b = block_data (nodes [q].node->s, list [k]);
       for (long c = 0; c < cells; c++)
-        b [c] = value;
+        *region_cell (b, c) = value;
     }
 }
 
@@ -107,8 +169,9 @@ static Real * snapshot (void)
   for (int q = 0; q < nnodes; q++)
     if (alive [q])
     for (int k = 0; k < nlist; k++)
-      memcpy (s + ((size_t) q * nlist + k) * cells,
-              block_data (nodes [q].node->s, list [k]), cells * sizeof (Real));
+      for (long c = 0; c < cells; c++)
+        s [((size_t) q * nlist + k) * cells + c]
+          = *region_cell (block_data (nodes [q].node->s, list [k]), c);
   return s;
 }
 
@@ -203,7 +266,7 @@ static int position (Index p)
 /* one update on npe processes against the same on one: parents 0 or 1 */
 static void compare (int parents)
 {
-  BlockShape sh = tree_block_shape ();
+  BlockShape sh = block_shape (tree_get_block_m (), GHOSTS);   /* compact */
   /* every block kept but not owned poisoned, and the ghosts of owned
    * leaves; owned parents wholly (their restriction) */
   prefill (R (-1e30)), fill ();
@@ -217,9 +280,11 @@ static void compare (int parents)
       int loc = scalar_location (list [k]);
       for (long c = 0; c < cells; c++)
         if (!mine || !leaf || !owned (sh, loc, c))
-          b [c] = (Real) NAN;
+          *region_cell (b, c) = (Real) NAN;
     }
   }
+  fill ();          /* the owned cells again: a ghost poisoned may have been
+                       a sibling's (block-loops.h, Layout) */
   ghosts_update_list (nlist, list, parents);
 
   /* each owned node: every cell the update writes, as on one process */
@@ -230,13 +295,19 @@ static void compare (int parents)
       continue;
     nmine++;
     for (int k = 0; k < nlist; k++) {
-      const Real * b = block_data (node->s, list [k]);
+      Real * b = block_data (node->s, list [k]);
       size_t o = ((size_t) q * nlist + k) * cells;
       for (long c = 0; c < cells; c++) {
         if (memcmp (&r1 [parents][o + c], &r2 [parents][o + c], sizeof (Real)))
           continue;                 /* not written by the update */
+        if (sibling_cell (nodes [q].p, c))
+          continue;                 /* a sibling's: compared as its own */
+        if (!parents && !(node->flags & BAMR_NODE_LEAF) && ghost_cell (c))
+          continue;                 /* a parent's ghost, not updated: on one
+                                       process a sibling leaf's may be */
         compared++;
-        wrong += memcmp (&b [c], &r1 [parents][o + c], sizeof (Real)) != 0;
+        wrong += memcmp (region_cell (b, c), &r1 [parents][o + c],
+                         sizeof (Real)) != 0;
       }
     }
   }
@@ -584,7 +655,7 @@ int main (void)
   nnodes = tc->nall;
   nodes = malloc ((size_t) nnodes * sizeof (TreeItem));
   memcpy (nodes, tc->all, (size_t) nnodes * sizeof (TreeItem));
-  cells = tree_block_shape ().cells;
+  cells = block_region_cells (tree_block_shape ());
 
   alive = malloc ((size_t) nnodes);
   memset (alive, 1, (size_t) nnodes);
@@ -663,9 +734,14 @@ int main (void)
       int mine = node->pid == rank;
       Real * b = block_data (node->s, d);
       for (long c = 0; c < cells; c++)
-        if (!mine || !owned (tree_block_shape (), CWRAP_CENTRE, c))
-          b [c] = (Real) NAN;
+        if (!mine || !owned (block_shape (tree_get_block_m (), GHOSTS),
+                             CWRAP_CENTRE, c))
+          *region_cell (b, c) = (Real) NAN;
     }
+  /* the owned again: a ghost poisoned may have been a sibling's */
+  for (int l = 0; l <= BAMR_MAX_DEPTH; l++)
+    foreach_level (l)
+      d[] = sin (5 * x + 0.3) + cos (3 * y) * z;
   long moved = tree_mpi_repartition (NULL), allmoved;
   MPI_Allreduce (&moved, &allmoved, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
   CHECK (allmoved == 0);
@@ -693,25 +769,27 @@ int main (void)
     /* every other scalar too, on the leaves: the values the last update
      * left, which fill () and the same update make again (a refluxed face
      * is the mean of the fine faces beside it) */
-    BlockShape sh = tree_block_shape ();
+    BlockShape sh = block_shape (tree_get_block_m (), GHOSTS);   /* compact */
     const TreeCaches * tc = tree_caches ();
     Real * kept = malloc ((size_t) (tc->nowned ? tc->nowned : 1) * nlist
                           * cells * sizeof (Real));
     for (int q = 0; q < tc->nowned; q++)
       for (int k = 0; k < nlist; k++)
-        memcpy (kept + ((size_t) q * nlist + k) * cells,
-                block_data (tc->owned [q].node->s, list [k]),
-                cells * sizeof (Real));
+        for (long c = 0; c < cells; c++)
+          kept [((size_t) q * nlist + k) * cells + c]
+            = *region_cell (block_data (tc->owned [q].node->s, list [k]), c);
     fill ();
     ghosts_update_list (nlist, list, 1);
     tc = tree_caches ();
     for (int q = 0; q < tc->nowned; q++)
       for (int k = 0; k < nlist; k++) {
-        const Real * b = block_data (tc->owned [q].node->s, list [k]);
+        Real * b = block_data (tc->owned [q].node->s, list [k]);
         const Real * o = kept + ((size_t) q * nlist + k) * cells;
         for (long c = 0; c < cells; c++)
-          if (owned (sh, scalar_location (list [k]), c))
-            bad += memcmp (&b [c], &o [c], sizeof (Real)) != 0, seen++;
+          if (owned (sh, scalar_location (list [k]), c)
+              && !above_cell (tc->owned [q].p, c))  /* m: a sibling's 0 */
+            bad += memcmp (region_cell (b, c), &o [c], sizeof (Real)) != 0,
+            seen++;
       }
     free (kept);
     mine [0] = bad, mine [1] = seen;

@@ -59,10 +59,34 @@ scalar u, v, w;
 
 static const char * prec = sizeof (Real) == 8 ? "double" : "float";
 static const char * mode;
-static BlockShape store;          /* tree_block_shape (): each function
-                                       takes it as a local, shape, as the
-                                       device reads no file-scope variable */
-static long cells;                  /* Reals a stored block */
+static BlockShape store;          /* a block of the device arrays, apart
+                                       (the tree's are views in a family's
+                                       array: block-loops.h, Layout); each
+                                       function takes it as a local, shape,
+                                       as the device reads no file-scope
+                                       variable */
+static long cells;                  /* Reals a device block */
+
+/* cell x of a block, ghosts included: in a tree's block, in a device one */
+static inline long host_at (const int x [3])
+{
+  return block_at (tree_block_shape (), x);
+}
+
+/* block from (tree's) to to (device's), or back (out 0), ghosts included */
+static void block_move (Real * dev, Real * host, int out)
+{
+  BlockShape d = store;
+  int x [3] = { 0, 0, 0 }, lo = -d.g, hi = d.m + d.g;
+  int lo2 = dimension > 2 ? lo : 0, hi2 = dimension > 2 ? hi : 1;
+  for (x [2] = lo2; x [2] < hi2; x [2]++)
+    for (x [1] = lo; x [1] < hi; x [1]++)
+      for (x [0] = lo; x [0] < hi; x [0]++)
+        if (out)
+          dev [block_at (d, x)] = host [host_at (x)];
+        else
+          host [host_at (x)] = dev [block_at (d, x)];
+}
 static int depth, dmin;
 
 #if dimension == 2
@@ -160,7 +184,7 @@ static void build (int base, int dmax, int blockdepth)
 /* u smooth on every leaf; every node and ghost of u, v, w defined */
 static void fill (void)
 {
-  BlockShape shape = store;
+  BlockShape shape = tree_block_shape ();   /* the tree's blocks */
   int m = shape.m;
   foreach_leaf () {
     Real * a = block_data (sblocks, u);
@@ -183,8 +207,11 @@ static void fill (void)
   const TreeCaches * tc = tree_caches ();
   for (int q = 0; q < tc->nall; q++) {
     void *** s = tc->all [q].node->s;
-    memcpy (block_data (s, v), block_data (s, u), cells * sizeof (Real));
-    memcpy (block_data (s, w), block_data (s, u), cells * sizeof (Real));
+    Real * bu = block_data (s, u), * bv = block_data (s, v);
+    Real * bw = block_data (s, w);
+    BlockShape t = tree_block_shape ();
+    block_cells (t, t.g)
+      bv [c] = bw [c] = bu [c];
   }
 }
 
@@ -229,7 +256,7 @@ static void cpu_prolong (void)
 
 static void cpu_stencil (void)
 {
-  BlockShape shape = store;
+  BlockShape shape = tree_block_shape ();   /* the tree's blocks */
   foreach_leaf_parallel () {
     const Real * a = block_data (sblocks, u);
     Real * b = block_data (sblocks, v);
@@ -429,9 +456,9 @@ static void dev_setup (void)
   W = malloc (NU * sizeof (Real));
   for (int n = 0; n < nall; n++) {
     void *** s = nodes [n].node->s;
-    memcpy (U + n * cells, block_data (s, u), cells * sizeof (Real));
-    memcpy (V + n * cells, block_data (s, v), cells * sizeof (Real));
-    memcpy (W + n * cells, block_data (s, w), cells * sizeof (Real));
+    block_move (U + n * cells, block_data (s, u), 1);
+    block_move (V + n * cells, block_data (s, v), 1);
+    block_move (W + n * cells, block_data (s, w), 1);
   }
   LF = malloc (nleaves * sizeof (int));
   int nl = 0, np = tc->parent_first [depth + 1] - tc->parent_first [0];
@@ -680,8 +707,8 @@ static void dev_step (void)
 static int fails;
 
 /* the largest |device - host| of scalar s's blocks in D: over the leaves
-.. (leaves 1), the parents (0), or every node finer than dmin (-1); the
-.. whole block or the interior */
+.. (leaves 1), the parents (0), every node finer than dmin (-1), or those
+.. of level dmin + 1 only (-2); the whole block or the interior */
 static double diff (const Real * D, scalar s, int leaves, int interior)
 {
   BlockShape shape = store;
@@ -692,9 +719,19 @@ static double diff (const Real * D, scalar s, int leaves, int interior)
       continue;
     if (leaves < 0 && nodes [n].p.level <= dmin)
       continue;
+    if (leaves == -2 && nodes [n].p.level != dmin + 1)
+      continue;
     const Real * h = block_data (nodes [n].node->s, s), * d = D + n * cells;
-    block_cells (shape, interior ? 0 : shape.g)
-      e = fmax (e, fabs ((double) d [c] - h [c]));
+    block_cells (shape, interior ? 0 : shape.g) {
+      int x [3] = { ci - shape.ox, 0, 0 };
+#if dimension > 1
+      x [1] = cj - shape.g;
+#endif
+#if dimension > 2
+      x [2] = ck - shape.g;
+#endif
+      e = fmax (e, fabs ((double) d [c] - h [host_at (x)]));
+    }
   }
   return e;
 }
@@ -734,8 +771,16 @@ static void dev_check (void)
   for (int n = 0; n < nall; n++)
     if (!(nodes [n].node->flags & BAMR_NODE_LEAF) && nodes [n].p.level >= dmin) {
       const Real * h = block_data (nodes [n].node->s, u), * d = U + n * cells;
-      block_cells (shape, 0)
-        e = fmax (e, fabs ((double) d [c] - h [c]));
+      block_cells (shape, 0) {
+        int x [3] = { ci - shape.ox, 0, 0 };
+#if dimension > 1
+        x [1] = cj - shape.g;
+#endif
+#if dimension > 2
+        x [2] = ck - shape.g;
+#endif
+        e = fmax (e, fabs ((double) d [c] - h [host_at (x)]));
+      }
     }
   check ("restriction", e);
   dev_stencil ();
@@ -746,7 +791,10 @@ static void dev_check (void)
   dev_prolong ();
   cpu_prolong ();
 #pragma omp target update from (W [0:NU])
-  check ("prolongation", diff (W, w, -1, 1));
+  /* the first level only: below it the host's parents read their siblings'
+   * cells as the level above just made them (a family's array, block-
+   * loops.h, Layout), the device's blocks apart their ghosts as they were */
+  check ("prolongation", diff (W, w, -2, 1));
 }
 
 /* ---------------------------------------------------------------------- */
@@ -759,7 +807,7 @@ int main (int argc, char ** argv)
   int dmax = argc > 3 ? atoi (argv [3]) : dimension == 2 ? 8 : 5;
   int bd = argc > 4 ? atoi (argv [4]) : dimension == 2 ? 5 : 4;
   build (base, dmax, bd);
-  store = tree_block_shape ();
+  store = block_shape_aligned (tree_get_block_m (), GHOSTS, BAMR_ALIGN);
   BlockShape shape = store;
   cells = shape.cells;
   depth = tree_get_depth (), dmin = tree_get_depth_min ();

@@ -15,10 +15,13 @@ const int BAMR_REAL_TAG = 1;
 
 static Pool * pool_table  = NULL;  /* a node's NGROUPS group pointers  */
 static Pool * pool_group  = NULL;  /* w block pointers                 */
-static Pool * pool_block  = NULL;  /* one block of Reals: the root's   */
-static Pool * pool_family = NULL;  /* TREE_NCHILDREN blocks, the blocks
-                                      of a family of children, at once */
-static size_t block_reals = 0;     /* Reals in a block                 */
+static Pool * pool_block  = NULL;  /* the root's array: a family's,
+                                      child 0's place used             */
+static Pool * pool_family = NULL;  /* a family's array: TREE_NCHILDREN
+                                      blocks side by side, one ghost
+                                      frame (block-loops.h, Layout)    */
+static size_t block_reals = 0;     /* Reals in a family's array        */
+static long child_offset [TREE_NCHILDREN];  /* child c's start in it   */
 
 /*
 .. used as the constructor for creating blocks for scalar 's'. It will be
@@ -60,10 +63,14 @@ void grid_scalar_init (size_t blocksize)
 {
   assert (!pool_block);
   block_reals = blocksize;
+  BlockShape sh = tree_block_shape ();
+  assert ((size_t) sh.cells == blocksize);
+  for (int c = 0; c < TREE_NCHILDREN; c++)
+    child_offset [c] = block_child_offset (sh, c);
   pool_table  = pool_new (NGROUPS * sizeof (void **));
   pool_group  = pool_new (w * sizeof (void *));
   pool_block  = pool_new (blocksize * sizeof (Real));
-  pool_family = pool_new (TREE_NCHILDREN * blocksize * sizeof (Real));
+  pool_family = pool_new (blocksize * sizeof (Real));
   scalar_new_hook  = grid_scalar_new;
   scalar_free_hook = grid_scalar_free;
 }
@@ -124,15 +131,16 @@ void grid_scalar_root_free (void *** t)
 
 /*
 .. The blocks of scalar s for a family of children, tables t [0..], as one
-.. object of the family pool: child c's block is the c-th of it. uninit:
-.. the caller writes every cell (prolongation), so no zeroing.
+.. object of the family pool, the family's array: child c's block starts
+.. child_offset [c] into it (child 0's at its start). uninit: the caller
+.. writes every cell (prolongation), so no zeroing.
 */
 static void family_block (void *** t [TREE_NCHILDREN], int s, int uninit)
 {
   Real * base = uninit ? pool_alloc_uninit (pool_family)
                        : pool_alloc (pool_family);
   for (int c = 0; c < TREE_NCHILDREN; c++)
-    group_of (t [c], s) [s%w] = base + (size_t) c * block_reals;
+    group_of (t [c], s) [s%w] = base + child_offset [c];
 }
 
 void grid_scalar_family_new (void *** t [], int uninit)

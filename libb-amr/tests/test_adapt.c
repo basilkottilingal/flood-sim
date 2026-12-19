@@ -147,18 +147,18 @@ static void refine_all (void)
 int main (void)
 {
   int nc = TREE_NCHILDREN;
-  long cells;
   tree (6, 4);
-  cells = tree_block_shape ().cells;
 
-  /* 1. a family is allocated at once: nodes, and the blocks of a scalar */
+  /* 1. a family is allocated at once: nodes, and the blocks of a scalar,
+   * one array, child c at its offset (block-loops.h, Layout) */
   {
     BAMRNode * first = index_node (index_child (TREE_ROOT_INDEX, 0));
     Real * b0 = block_data (first->s, u);
     int ok = 1;
     for (int c = 0; c < nc; c++) {
       BAMRNode * n = index_node (index_child (TREE_ROOT_INDEX, c));
-      ok &= n == first + c && block_data (n->s, u) == b0 + c * cells;
+      ok &= n == first + c && block_data (n->s, u)
+            == b0 + block_child_offset (tree_block_shape (), c);
     }
     CHECK (ok);
   }
@@ -177,8 +177,15 @@ int main (void)
               1,
 #endif
               2 };
-  Real * before = malloc (cells * sizeof (Real));
-  memcpy (before, block_data (index_node (p)->s, u), cells * sizeof (Real));
+  /* p's region, ghosts included (a child's block is not contiguous) */
+  BlockShape sr = tree_block_shape ();
+  int rlo [3] = { -sr.g, -sr.g, -sr.g };
+  int rhi [3] = { sr.m + sr.g, sr.m + sr.g, sr.m + sr.g };
+  long region = block_region_cells (sr);
+  Real * before = malloc (region * sizeof (Real));
+  Real * now = malloc (region * sizeof (Real));
+  block_region_copy (sr, rlo, rhi, block_data (index_node (p)->s, u), before,
+                     1);
   CHECK (tree_refine (p) == 1);
   {
     double err = 0;
@@ -203,12 +210,13 @@ int main (void)
     /* the mean of the children is the parent as it was */
     block_restrict (p, u);
     double d = 0;
-    const Real * now = block_data (index_node (p)->s, u);
-    for (long q = 0; q < cells; q++)
+    block_region_copy (sr, rlo, rhi, block_data (index_node (p)->s, u), now, 1);
+    for (long q = 0; q < region; q++)
       d = fmax (d, fabs (now [q] - before [q]));
     CHECK (d < 1e-5);
   }
   free (before);
+  free (now);
 
   /* 3. coarsening gives the parent the mean, and frees the family */
   CHECK (tree_coarsen (p) == 1);

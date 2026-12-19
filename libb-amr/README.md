@@ -2,8 +2,12 @@
 
 ## Ghost cells
 
-Every block stores its m^d interior cells and `GHOSTS` (default 2) ghost
-layers around them, as PARAMESH/FLASH, Athena++ and Parthenon do. A stencil
+Every block has its m^d interior cells and `GHOSTS` (default 2) ghost
+layers around them, as PARAMESH/FLASH, Athena++ and Parthenon do. The blocks
+of a family of 2^d children are stored together, one array of (2m + 2g)^d
+cells a scalar, with one ghost frame around them all: a child's ghosts
+towards a sibling are that sibling's cells, never copied (see [A family's
+blocks in one array](#a-familys-blocks-in-one-array-2026-12-19)). A stencil
 reads its neighbours in place:
 
 ```c
@@ -40,6 +44,85 @@ For multigrid, one level at a time: `ghosts_update_level (s, l)` (the
 ghosts of the grid at depth l), `tree_prolong_level (s, l)` (level l from
 its parents) and `tree_restrict (s)`; all three work on a distributed
 tree, exchanging level by level (liblinear-algebra README).
+
+### A family's blocks in one array (2026-12-19)
+
+A family's 2^d children used to have a block each, (m + 2g)^d cells, side
+by side in one pool object: a child's ghosts towards a sibling were a copy
+of the sibling's cells, made at every ghost update. Now the family has one
+array of (2m + 2g)^d cells a scalar: the children's interiors side by side
+and one frame of g layers around them. A child's block is a view into it,
+at `block_child_offset (shape, c)`, with the family's strides, so
+`block_data ()`, `block_at ()` and every loop work as before. The root,
+alone, has a family's array too (child 0's place used).
+
+Counted on the 2D benchmark trees before the change, siblings were the
+source of 47 % of all ghost cells of an update (58 % of the copies at a
+level, the rest from other families; about 19 % prolonged from coarser
+leaves, under 1 % walls). Those copies are gone.
+
+| storage per block, relative to the interior | m = 16, g = 2 | m = 32, g = 2 |
+|---|---|---|
+| 1D: blocks apart, a family's array | 1.25×, 1.13× | 1.13×, 1.06× |
+| 2D | 1.56×, 1.27× (19 % less) | 1.27×, 1.13× (11 % less) |
+| 3D | 1.95×, 1.42× (**27 % less**) | 1.42×, 1.20× (16 % less) |
+
+What changes, and what the code does about it:
+
+| | |
+|---|---|
+| a child's ghost region towards a sibling | not filled: the sibling's interior already (`block_ghosts_cells ()` skips a direction whose node is in the family) |
+| a ghost written by hand | may be a sibling's interior: write ghosts first, then interiors (tests 9c, 11 of `test_ghosts.c`) |
+| threads | siblings share their array, and a fill writes the frame they share and saves and restores the faces and vertices of theirs it reaches: with OpenMP a level's blocks go in 2^d rounds, one rank of child (`block_child_rank ()`) a round, so no two siblings run at once; without, one round in Morton order |
+| a block is not `shape.cells` contiguous Reals | copy a block's region row by row, `block_region_copy (shape, lo, hi, blk, buf, out)`; `block_region_cells (shape)` = (m + 2g)^d |
+| faces and vertices at m (their own on a wall, or where no node of their level is above) | at m along an axis with a sibling above they are the sibling's at 0: `restriction_face`, `restriction_vertex` leave them (`block_sibling_above (p)`); the first phase of a ghost fill keeps the siblings' as well as its own (`face_rows ()`, `vertex_walls_row ()`); the vertices' second phase covers the window's parts towards siblings, so a frame cell comes out the same whichever process makes it |
+| Gauss-Seidel in place (`BAMR_BOTH`) | reads a sibling's cells as just swept: child 1's first cell follows child 0's last. Still the same for any threads (the block loop is serial). On a distributed tree a sibling on another process is the last exchange's copy: not one process's bits (liblinear-algebra, `test_mpi`: residual 0.56 to 1.16 times one process's) |
+| MPI exchanges | a block travels as its region, (m + 2g)^d; on receipt a node's own cells are written, and the rest of its window only from a coarse source (its sender made its ghosts first), never over a sibling of this process or one received too (`unpack ()` in `tree-mpi.c`) |
+| repartition | moves each node's own cells: the interior, and m along the axes with no sibling above |
+| `tree_mpi_start ()` | zeroes each node's region |
+
+**Bit for bit.** `tests/bit/compare.sh` against the commit before (every
+cell of every block, ghosts included, read through `block_at ()`, after
+level updates and two adaptations, 1-3D, double and float): the same in
+all six builds. `test_mpi.c` (every cell an update writes, on 3, 4, 6 and
+13 processes against one, before and after a repartition): the same.
+
+Costs (`tests/bench_scaling.c`, 2D, level 11, 7.07 M cells, real MPI,
+-O2, pinned, median of 3, before and after run alternately):
+
+| phase (2D, level 11, 7.07 M cells, median of 3; s) | np | before | after | after/before |
+|---|---|---|---|---|
+| ghost update, 50 calls | 1 | 3.79 | 3.29 | 0.87 |
+|  | 2 | 2.52 | 2.03 | 0.81 |
+|  | 4 | 2.41 | 1.85 | 0.77 |
+|  | 8 | 2.54 | 2.00 | 0.79 |
+| adapt_wavelet, 20 calls | 1 | 4.19 | 3.67 | 0.88 |
+|  | 8 | 2.86 | 2.38 | 0.83 |
+| repartition | 8 | 2.92 | 2.40 | 0.82 |
+| multigrid | 1 | 7.51 | 6.88 | 0.92 |
+|  | 8 | 5.62 | 4.70 | 0.84 |
+| restart | 1 | 2.08 | 1.93 | 0.93 |
+| output | 1-8 | 0.21-0.65 | the same | 0.96-1.01 |
+| peak memory, 1 process (MB) | 1 | 1719 | 1410 | 0.82 |
+| peak memory, largest of 8 (MB) | 8 | 703 | 558 | 0.79 |
+
+The bytes MPI sends are the same: the regions sent did not change.
+
+Deliberate breaks, one line each in a copy, and the failed checks they
+gave (2D and 3D; MPI on 3 and 4 processes, then 6 and 13):
+
+| break | caught by |
+|---|---|
+| every same-level neighbour taken for a sibling | ghosts, adapt, faces, vertices, adapt_mpi (3 to 24 each) |
+| a child's offset without its y part | every test but tree (1 to 48) |
+| `restriction_vertex`, `restriction_face` write m over a sibling | vertices 4; mpi 3 to 12 |
+| the fill keeps only its own vertices, faces at m | vertices 4, faces 2; mpi 6 to 20 |
+| the vertices' second phase over its own window only | mpi, 3D, 4 to 6 |
+| unpack writes every window whole; only interiors | mpi 3 to 12; 15 to 20 |
+| unpack writes over a sibling owned or received | liblinear-algebra test_mpi 2 to 10 |
+| the repartition moves interiors only | mpi 3 to 4 |
+| (found by the full suite) every block of a level at once on threads | faces 2, vertices 2-4, OpenMP builds |
+| unpack takes any coarse node's ghosts as valid | none: a guard (the plans send no parent as a coarse source in a leaves' update) |
 
 **Per-scalar operations**, anywhere, at any time: a prolongation and a
 restriction (`ScalarOps`, `scalar_set_ops ()`), and a boundary condition per
@@ -1917,8 +2000,9 @@ The fix:
 ### 2. Allocate the children of a node as one group
 
 **Done.** `tree_refine ()` allocates a family at once: one object of
-TREE_NCHILDREN nodes, and for each scalar one object of TREE_NCHILDREN
-blocks, which `tree_coarsen ()` frees together. Children are filled by linear
+TREE_NCHILDREN nodes, and for each scalar one object, the family's array
+(since 2026-12-19 one array with one ghost frame, not TREE_NCHILDREN blocks
+apart), which `tree_coarsen ()` frees together. Children are filled by linear
 prolongation, which writes every cell, so their blocks are not zeroed
 (`pool_alloc_uninit ()`).
 
@@ -1937,6 +2021,11 @@ allocate per family, and each child's pointer would be an offset into the
 family's object.
 
 ### 3. Ghost cells are a large share of memory in 3D
+
+**A family's blocks share one ghost frame (2026-12-19):** 27 % less in 3D,
+19 % in 2D at m = 16, and no copies between siblings (see [A family's
+blocks in one array](#a-familys-blocks-in-one-array-2026-12-19)). The table
+below is for blocks apart.
 
 **Tried, then reverted: blocks are stored with their ghosts again** (see
 [Ghost cells](#ghost-cells)).

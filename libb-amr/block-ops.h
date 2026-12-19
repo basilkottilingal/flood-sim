@@ -70,8 +70,9 @@ static inline RealSum minmod (RealSum a, RealSum b)
 .. (scalar_location ()):
 ..
 .. restriction_face: a parent's faces 0 .. m along a (its upper face m too,
-.. in its ghost layer), each the mean of the 2^(d-1) fine faces on it: the
-.. flux through a coarse face is the fluxes through its fine faces.
+.. in its ghost layer, unless a sibling's: block_sibling_above ()), each the
+.. mean of the 2^(d-1) fine faces on it: the flux through a coarse face is
+.. the fluxes through its fine faces.
 ..
 .. prolong_face: a fine cell's lower face along a lies on the coarse cell's
 .. lower face (the lower half along a), which it takes; or across the
@@ -85,8 +86,9 @@ static inline RealSum minmod (RealSum a, RealSum b)
   int m = sh.m, hi [3] = { 1, 1, 1 };
   assert (a >= 0 && a < dimension && tree_has_children (index_node (p)));
   Real * b = block_data (index_node (p)->s, s);
+  /* face m: a sibling's face 0 if one is above along a (block-loops.h) */
   for (int d = 0; d < dimension; d++)
-    hi [d] = d == a ? m + 1 : m;
+    hi [d] = d == a ? m + !((block_sibling_above (p) >> a) & 1) : m;
   int X [3];
   for (X [2] = 0; X [2] < hi [2]; X [2]++)
   for (X [1] = 0; X [1] < hi [1]; X [1]++)
@@ -135,8 +137,9 @@ enum { face_location_x = CWRAP_FACE_X, face_location_y = CWRAP_FACE_Y,
 .. Vertices: a vertex_scalar holds, at a cell, its lower corner.
 ..
 .. restriction_vertex: a parent's vertices 0 .. m along each axis (m too,
-.. in its ghost layer), each the fine vertex at the same place: every coarse
-.. vertex is one of the fine ones.
+.. in its ghost layer, unless a sibling's: block_sibling_above ()), each the
+.. fine vertex at the same place: every coarse vertex is one of the fine
+.. ones.
 ..
 .. prolong_vertex: a fine vertex at a coarse one takes it; between two, or
 .. four, or eight, their mean: multilinear, exact for a linear field.
@@ -147,8 +150,11 @@ enum { face_location_x = CWRAP_FACE_X, face_location_y = CWRAP_FACE_Y,
   int m = sh.m, hi [3] = { 1, 1, 1 };
   assert (tree_has_children (index_node (p)));
   Real * b = block_data (index_node (p)->s, s);
+  /* vertices at m: a sibling's at 0 along the axes one is above
+   * (block-loops.h) */
+  int sib = block_sibling_above (p);
   for (int d = 0; d < dimension; d++)
-    hi [d] = m + 1;
+    hi [d] = m + !((sib >> d) & 1);
   int X [3];
   for (X [2] = 0; X [2] < hi [2]; X [2]++)
   for (X [1] = 0; X [1] < hi [1]; X [1]++)

@@ -570,6 +570,92 @@ processes exchange.}
 \end{figure}
 
 % ----------------------------------------------------------------------
+\section{One ghost update with MPI, step by step}
+\label{ops:sec:mpiorder}
+
+The order in which \fn{ghosts\_update\_list ()} (\fn{ghosts\_update ()}
+and the adaptation's ghosts) restricts, exchanges, copies and
+interpolates, on each process (\fn{block-ghosts-impl.h},
+\fn{tree\_mpi\_exchange ()} and \fn{pack ()} in \fn{tree-mpi.c}):
+
+\begin{center}
+\begin{minipage}{0.93\linewidth}
+\small
+\begin{verbatim}
+ghosts_update_list (n scalars)
+|
++- 1. RESTRICTION, finest level first: l = depth-1 ... lowest
+|     for each level l:
+|       tree_mpi_exchange (RESTRICT, l)      <- children others own
+|         for each receive list: malloc buf; MPI_Irecv
+|         for each send list:    malloc buf; PACK (each block's
+|                                region, row by row -> buf);
+|                                MPI_Isend
+|         MPI_Waitall (all)                  <- transfer + waiting
+|         for each receive list: UNPACK (a node's own cells; the
+|                                rest of its window from a coarse
+|                                source only)
+|         free the buffers
+|       for each own parent of level l:      (OpenMP)
+|         restrict: the mean of the children (the bands a leaf reads)
+|
++- 2. GHOSTS, coarsest level first: l = 0 ... depth
+      for each level l:
+        tree_mpi_exchange (GHOSTS, l)        <- neighbours others own,
+        tree_mpi_exchange (FACES, l)            the same 4 steps
+        for each own block of level l:       (OpenMP)
+          ghost_sources ()                   <- who is beside: once a
+                                                block, all the scalars
+          for each scalar:
+            for each of the 3^D - 1 directions:
+              a sibling    -> nothing: its cells, in the family's
+                              array
+              same level   -> COPY rows (memcpy, or 2 assignments)
+              coarser leaf -> INTERPOLATE (prolongation) from its
+                              interior and first ghost layer
+              outside      -> skipped here
+            walls -> the boundary conditions, one axis after another
+        (faces and vertices: a second pass once the level's first is
+         done)
+\end{verbatim}
+\end{minipage}
+\end{center}
+
+What follows from that order:
+\begin{itemize}
+  \item \textbf{A family's blocks share one array} (since 2026-12-19,
+    README ``A family's blocks in one array''): a child's ghosts towards
+    a sibling are the sibling's cells, so that direction is skipped, 47\,\%
+    of all ghost cells of an update before. A block is sent as its
+    region, interior and ghost layers, $(m + 2g)^D$ Reals a scalar, packed
+    row by row (it is a view into its family's array). On receipt its own
+    cells are written (the interior; faces and vertices at $m$ with no
+    sibling above), the rest of its window only if it is a coarse source,
+    whose ghosts are complete when it is sent at level $l$ (its own level
+    was done the iteration before), and never over a sibling this process
+    owns or received too.
+  \item \textbf{No interpolation before sending}: the receiver
+    interpolates from the unpacked coarse block. A remote value is
+    copied 4 times (pack; into Open MPI's shared memory; out of it;
+    unpack), then once more by the fill (a row copy, or read by the
+    interpolation).
+  \item \textbf{Within an exchange}: every receive posted first; the
+    sends packed and posted one list after another (packing the next
+    while the last is under way); one \fn{MPI\_Waitall}; then every
+    unpack. No overlap of the messages with the ghost fill: level $l$'s
+    fill starts once its exchange is finished.
+  \item \textbf{Rounds}: one exchange a level in the restriction, one or
+    two (GHOSTS, FACES when a face scalar is updated) in the ghosts; the
+    buffers allocated and freed every round, $n$ scalars at a time.
+  \item The repartition (\fn{tree\_mpi\_repartition ()}) follows the same
+    pattern with its own packing of each node's own cells
+    (\fn{bytes\_push ()}):
+    pack all, \fn{MPI\_Isend}/\fn{MPI\_Irecv}, \fn{MPI\_Waitall}, unpack
+    and insert; no interpolation. On 8 processes its time is mostly the
+    waits for its largest sender (section~\ref{ph:sec:repart}).
+\end{itemize}
+
+% ----------------------------------------------------------------------
 \section{The start: each process makes its part}
 \label{ops:sec:start}
 

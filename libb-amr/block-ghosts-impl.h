@@ -577,41 +577,68 @@ static void block_ghosts_cells (Index p, BAMRNode * self, int s,
                                 const GhostSources * g);
 static void block_walls (Index p, int s, Real * own);
 
-/* the faces along a at X of block b, out to buffer (put 0) or back (put 1):
-.. every transverse interior place */
-static void face_row (BlockShape sh, Real * b, int a, int X, Real * buf, int put)
+/* the faces along a at m of block b, out to buffer (put 0) or back (put 1):
+.. those its fill must leave, in the parts of the row (t, an offset along
+.. each other axis: -1, 0, 1) that are p's (t = 0) or a sibling's (t
+.. towards it, in the family's array: its -g ... -1 or m ... m + g - 1,
+.. its sibling's rows at m), each kept where no node of that block's level
+.. is above along a (g, p's sources: the direction +a, t). The faces kept */
+static long face_rows (Index p, BlockShape sh, Real * b, int a,
+                       const GhostSources * g, Real * buf, int put)
 {
-  int hi [3] = { 1, 1, 1 }, x [3] = { 0, 0, 0 }, k = 0;
+  int above = block_sibling_above (p);
+  int below = p.level ? ~above & ((1 << dimension) - 1) : 0;
+  long k = 0;
+  int nt = 1;
   for (int d = 0; d < dimension; d++)
-    hi [d] = d == a ? X + 1 : sh.m;
-  for (x [2] = a == 2 ? X : 0; x [2] < hi [2]; x [2]++)
-  for (x [1] = a == 1 ? X : 0; x [1] < hi [1]; x [1]++)
-  for (x [0] = a == 0 ? X : 0; x [0] < hi [0]; x [0]++)
+    nt *= 3;
+  for (int t = 0; t < nt; t++)
   {
-    long c = block_at (sh, x);
-    if (put)
-      b [c] = buf [k++];
-    else
-      buf [k++] = b [c];
+    int lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 }, dir = 0, w = 1, ok = 1;
+    for (int d = 0, u = t; d < dimension; d++, u /= 3, w *= 3)
+    {
+      int o = u % 3 - 1;
+      if (d == a)
+      {
+        ok &= o == 0;
+        lo [d] = sh.m, hi [d] = sh.m + 1, dir += 2 * w;   /* +1 along a */
+        continue;
+      }
+      ok &= !o || (o < 0 ? (below >> d) & 1 : (above >> d) & 1);
+      lo [d] = o < 0 ? -sh.g : o == 0 ? 0 : sh.m;
+      hi [d] = o < 0 ? 0 : o == 0 ? sh.m : sh.m + sh.g;
+      dir += (o + 1) * w;
+    }
+    if (!ok || !g->coarse [dir])
+      continue;              /* not a sibling's; a node of its level above */
+    k += block_region_copy (sh, lo, hi, b, buf + k, !put);
   }
+  return k;
 }
 
 /* the vertices of a block at m along some axes, all of them upper walls
-.. (walls, a mask): those it owns there; out to buf (put 0) or back (1) */
-static int vertex_walls_row (BlockShape sh, Real * b, int walls, Real * buf,
-                             int put)
+.. (walls, a mask): those it owns there; out to buf (put 0) or back (1).
+.. With its siblings (below, above: the axes along which one is, in the
+.. family's array) those its fill reaches too: the siblings' own at m on
+.. the same walls, at -g ... -1 along an axis with one below, m ... m + g -
+.. 1 along one above (m: the sibling's 0, its interior) */
+static int vertex_walls_row (BlockShape sh, Real * b, int walls, int below,
+                             int above, Real * buf, int put)
 {
-  int hi [3] = { 1, 1, 1 }, x [3] = { 0, 0, 0 }, k = 0;
+  int lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 }, x [3] = { 0, 0, 0 }, k = 0;
   for (int d = 0; d < dimension; d++)
-    hi [d] = sh.m + 1;
-  for (x [2] = 0; x [2] < hi [2]; x [2]++)
-  for (x [1] = 0; x [1] < hi [1]; x [1]++)
-  for (x [0] = 0; x [0] < hi [0]; x [0]++)
+    lo [d] = (below >> d) & 1 ? -sh.g : 0,
+    hi [d] = (above >> d) & 1 ? sh.m + sh.g : sh.m + 1;
+  for (x [2] = lo [2]; x [2] < hi [2]; x [2]++)
+  for (x [1] = lo [1]; x [1] < hi [1]; x [1]++)
+  for (x [0] = lo [0]; x [0] < hi [0]; x [0]++)
   {
-    int at_m = 0;
+    int at_m = 0, beyond = 0;
     for (int d = 0; d < dimension; d++)
-      at_m |= (x [d] == sh.m) << d;
-    if (!at_m || (at_m & ~walls))
+      at_m |= (x [d] == sh.m) << d,
+      beyond |= (x [d] >= sh.m) << d;
+    /* on a wall, at m; m and beyond elsewhere only towards a sibling */
+    if (!(at_m & walls) || (beyond & ~walls & ~above))
       continue;
     long c = block_at (sh, x);
     if (put)
@@ -681,13 +708,15 @@ static void block_ghosts_first_from (Index p, BAMRNode * self, int s,
     }
     long n = 1;
     for (int d = 0; d < dimension; d++)
-      n *= sh.m + 1;
+      n *= sh.m + 2 * sh.g;
     Real * buf = malloc ((size_t) n * sizeof (Real));
     if (!buf)
       BAMR_ABORT ("out of memory");
-    vertex_walls_row (sh, b, walls, buf, 0);
+    int above = block_sibling_above (p);
+    int below = p.level ? ~above & ((1 << dimension) - 1) : 0;
+    vertex_walls_row (sh, b, walls, below, above, buf, 0);
     block_ghosts_cells (p, self, s, g);
-    vertex_walls_row (sh, b, walls, buf, 1);
+    vertex_walls_row (sh, b, walls, below, above, buf, 1);
     free (buf);
     return;
   }
@@ -699,16 +728,13 @@ static void block_ghosts_first_from (Index p, BAMRNode * self, int s,
   int a = loc - CWRAP_FACE_X, row = 1;
   assert (a < dimension);
   for (int d = 0; d < dimension; d++)
-    row *= d == a ? 1 : sh.m;
+    row *= d == a ? 1 : sh.m + 2 * sh.g;
   Real saved [row];
-  /* the direction +a: the centre's index, 3^a further */
-  int up = GHOST_NDIR / 2 + (a == 0 ? 1 : a == 1 ? 3 : 9);
-  int keep = g->coarse [up] != 0;    /* no node of p's level above */
-  if (keep)
-    face_row (sh, b, a, sh.m, saved, 0);
+  /* p's faces at m where no node of its level is above, and its
+   * siblings' its fill reaches */
+  face_rows (p, sh, b, a, g, saved, 0);
   block_ghosts_cells (p, self, s, g);
-  if (keep)
-    face_row (sh, b, a, sh.m, saved, 1);
+  face_rows (p, sh, b, a, g, saved, 1);
 }
 
 static void block_ghosts_second (Index p, int s)
@@ -719,18 +745,25 @@ static void block_ghosts_second (Index p, int s)
   Real * b = block_data (index_node (p)->s, s);
   if (loc == CWRAP_VERTEX)
   {
-    int walls = block_upper_walls (p), hi [3] = { 1, 1, 1 }, x [3] = { 0, 0, 0 };
+    /* towards a sibling, its rows too (block-loops.h, Layout): the frame
+     * there is p's ghosts as much as the sibling's, made the same by p
+     * (the sibling may be another process's) */
+    int walls = block_upper_walls (p), lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 };
+    int x [3] = { 0, 0, 0 };
     if (!walls)
       return;
+    int above = block_sibling_above (p);
+    int below = p.level ? ~above & ((1 << dimension) - 1) : 0;
     for (int d = 0; d < dimension; d++)
-      hi [d] = m + 1;
-    for (x [2] = 0; x [2] < hi [2]; x [2]++)
-    for (x [1] = 0; x [1] < hi [1]; x [1]++)
-    for (x [0] = 0; x [0] < hi [0]; x [0]++)
+      lo [d] = (below >> d) & 1 ? -sh.g : 0,
+      hi [d] = (above >> d) & 1 ? m + sh.g : m + 1;
+    for (x [2] = lo [2]; x [2] < hi [2]; x [2]++)
+    for (x [1] = lo [1]; x [1] < hi [1]; x [1]++)
+    for (x [0] = lo [0]; x [0] < hi [0]; x [0]++)
     {
       int at_m = 0;
-      for (int d = 0; d < dimension; d++)
-        at_m |= (x [d] == m) << d;
+      for (int d = 0; d < dimension; d++)       /* m: p's, not a sibling's */
+        at_m |= (x [d] == m && !((above >> d) & 1)) << d;
       int across = at_m & ~walls;
       if (!(at_m & walls) || !across)
         continue;
@@ -880,14 +913,19 @@ static void block_ghosts_cells (Index p, BAMRNode * self, int s,
     if (g->coarse [dir] < 0)
       continue;
     int d [3] = { 0, 0, 0 };
-    int lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 }, t = dir;
+    int lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 }, t = dir, sibling = p.level > 0;
     for (int a = 0; a < dimension; a++)
     {
       d [a] = t % 3 - 1;
       t /= 3;
       lo [a] = d [a] < 0 ? -gl : d [a] == 0 ? 0 : m;
       hi [a] = d [a] < 0 ? 0 : d [a] == 0 ? m : m + gl;
+      sibling &= ((P [a] + d [a]) >> 1) == (P [a] >> 1);
     }
+    /* a sibling's: its interior, in the family's array (block-loops.h,
+     * Layout), so nothing to copy */
+    if (sibling)
+      continue;
 
     if (!g->coarse [dir])
     {
@@ -1306,6 +1344,15 @@ void ghosts_update_list (int n, const int * given, int parents)
     depth = mp->depth, lowest = parents ? 0 : mp->depth_min;
   #endif
   #define BLOCK_MINE(node) ((node)->pid == me)
+  /* the rounds of a level's blocks: one, or with threads one a rank of
+   * child (block_child_rank ()) */
+  #ifdef _OPENMP
+  #define ROUNDS TREE_NCHILDREN
+  #define IN_ROUND(p, r) (block_child_rank (p) == (r))
+  #else
+  #define ROUNDS 1
+  #define IN_ROUND(p, r) 1
+  #endif
 
   /* 1. restriction, finest first; within a level, at once: the scalars
    * whose restriction does something (restriction_none: no parent visited),
@@ -1360,16 +1407,23 @@ void ghosts_update_list (int n, const int * given, int parents)
       tree_mpi_exchange (parents != 0, TREE_MPI_FACES, l, nf, faces);
     }
     #endif
-    BLOCK_PRAGMA (omp parallel for schedule (dynamic))
-    for (int b = first [l]; b < first [l + 1]; b++)
-      if ((parents == 1 || (at [b].node->flags & BAMR_NODE_LEAF))
-          && BLOCK_MINE (at [b].node))
-      {
-        GhostSources g;
-        ghost_sources (at [b].p, &g);
-        for (int q = 0; q < n; q++)
-          block_ghosts_first_from (at [b].p, at [b].node, s [q], &g);
-      }
+    /* with threads, the children of one rank a round: siblings share
+     * their family's array (block-loops.h, Layout), and a fill writes the
+     * frame they share and keeps the faces and vertices it reaches of
+     * theirs (save, fill, restore), so no two run at once */
+    for (int r = 0; r < ROUNDS; r++)
+    {
+      BLOCK_PRAGMA (omp parallel for schedule (dynamic))
+      for (int b = first [l]; b < first [l + 1]; b++)
+        if ((parents == 1 || (at [b].node->flags & BAMR_NODE_LEAF))
+            && BLOCK_MINE (at [b].node) && IN_ROUND (at [b].p, r))
+        {
+          GhostSources g;
+          ghost_sources (at [b].p, &g);
+          for (int q = 0; q < n; q++)
+            block_ghosts_first_from (at [b].p, at [b].node, s [q], &g);
+        }
+    }
     /* faces and vertices: their second phase, once the level's first is
      * done (it reads what the first leaves) */
     int located = 0;
@@ -1377,19 +1431,24 @@ void ghosts_update_list (int n, const int * given, int parents)
       located |= block_ghosts_located (s [q]);
     if (located)
     {
-      BLOCK_PRAGMA (omp parallel for schedule (dynamic))
-      for (int b = first [l]; b < first [l + 1]; b++)
-        if ((parents == 1 || (at [b].node->flags & BAMR_NODE_LEAF))
-            && BLOCK_MINE (at [b].node))
-          for (int q = 0; q < n; q++)
-            if (block_ghosts_located (s [q]))
-              block_ghosts_second (at [b].p, s [q]);
+      for (int r = 0; r < ROUNDS; r++)
+      {
+        BLOCK_PRAGMA (omp parallel for schedule (dynamic))
+        for (int b = first [l]; b < first [l + 1]; b++)
+          if ((parents == 1 || (at [b].node->flags & BAMR_NODE_LEAF))
+              && BLOCK_MINE (at [b].node) && IN_ROUND (at [b].p, r))
+            for (int q = 0; q < n; q++)
+              if (block_ghosts_located (s [q]))
+                block_ghosts_second (at [b].p, s [q]);
+      }
     }
   }
   for (int q = 0; q < n; q++)
     ghosts_dirty [s [q] / 64] &= ~(1ull << (s [q] % 64));
   free (o);
   #undef BLOCK_MINE
+  #undef ROUNDS
+  #undef IN_ROUND
 }
 
 void ghosts_update_dirty_located (int n, const int * s)

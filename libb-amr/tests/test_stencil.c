@@ -68,15 +68,38 @@ int main (void)
     total += s[];
   CHECK (total == 2. * cells);
 
-  /* the ghosts are not written */
-  long ghosts = 0;
+  /* the ghosts are not written: those of the family's frame (the others,
+   * a sibling's interior, are; block-loops.h, Layout) */
+  long ghosts = 0, frame = 0;
   foreach_leaf () {
     const Real * a = block_data (sblocks, s);
-    block_cells (shape, shape.g)
-      ghosts += a [c] == 0;
+    int P [3] = { i, 0, 0 };
+#if dimension > 1
+    P [1] = j;
+#endif
+#if dimension > 2
+    P [2] = k;
+#endif
+    block_cells (shape, shape.g) {
+      int x [3] = { ci - shape.ox, 0, 0 }, ghost = 0, out = 0;
+#if dimension > 1
+      x [1] = cj - shape.g;
+#endif
+#if dimension > 2
+      x [2] = ck - shape.g;
+#endif
+      for (int d = 0; d < dimension; d++) {
+        int f = x [d] + (P [d] & 1) * shape.m;
+        ghost |= x [d] < 0 || x [d] >= shape.m;
+        out |= level == 0 ? x [d] < 0 || x [d] >= shape.m
+                          : f < 0 || f >= 2 * shape.m;
+      }
+      frame += out;
+      ghosts += out ? a [c] == 0 : !ghost || a [c] == 2;
+    }
   }
-  CHECK (ghosts == tree_get_nleaves () * (ipow (shape.m + 2 * shape.g, dimension)
-                                          - ipow (shape.m, dimension)));
+  CHECK (frame > 0 && ghosts == tree_get_nleaves ()
+                                * ipow (shape.m + 2 * shape.g, dimension));
 
   /* 2. a stencil, offsets left out being 0, against cell_at */
   fill_t ();

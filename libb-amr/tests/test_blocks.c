@@ -113,6 +113,59 @@ int main (void)
   CHECK (par == tree_get_nleaves ());
   Real * table [64];
   CHECK (block_table (s, table, NULL) == tree_get_nleaves ());
+
+  /* the family's array (block-loops.h, Layout): (2 m + 2 g)^dimension
+   * cells and rows of 2 m + 2 g (padded); child c at its offset; a child's
+   * ghosts towards a sibling are the sibling's cells, the same addresses;
+   * the frame (ghosts outside the family) of no child's interior */
+  {
+    int m = store.m, g = store.g, w = 2 * m + 2 * g, ok = 1;
+    ok &= store.nx >= w && store.nx - store.ox - 2 * m >= g;
+    long want = store.nx;
+    for (int a = 1; a < dimension; a++)
+      want *= w;
+    ok &= store.cells == want;
+    Index p0 = index_child (TREE_ROOT_INDEX, 0);
+    Real * base = block_data (index_node (p0)->s, s);
+    long hits = 0, ghosts = 0;
+    for (int ch = 0; ch < TREE_NCHILDREN; ch++) {
+      Index pc = index_child (TREE_ROOT_INDEX, ch);
+      Real * b = block_data (index_node (pc)->s, s);
+      ok &= b == base + block_child_offset (store, ch);
+      ok &= block_sibling_above (pc) == (~ch & ((1 << dimension) - 1));
+      block_cells (store, g) {
+        int x [3] = { ci - store.ox, 0, 0 }, f [3] = { 0, 0, 0 };
+        int in = 1, gh = 0;
+#if dimension > 1
+        x [1] = cj - g;
+#endif
+#if dimension > 2
+        x [2] = ck - g;
+#endif
+        for (int a = 0; a < dimension; a++) {
+          f [a] = x [a] + ((ch >> a) & 1) * m;
+          in &= f [a] >= 0 && f [a] < 2 * m;
+          gh |= x [a] < 0 || x [a] >= m;
+        }
+        long at = (b + c) - base;
+        ok &= at >= 0 && at < store.cells;
+        if (!gh || !in)
+          continue;
+        /* the sibling holding f, and f there */
+        int h = 0, y [3] = { 0, 0, 0 };
+        for (int a = 0; a < dimension; a++)
+          h |= (f [a] >= m) << a, y [a] = f [a] - (f [a] >= m) * m;
+        Index ph = index_child (TREE_ROOT_INDEX, h);
+        Real * bh = block_data (index_node (ph)->s, s);
+        ghosts++;
+        hits += b + c == bh + block_at (store, y);
+      }
+    }
+    long each = 1, inner = 1;               /* m + g towards the sibling */
+    for (int a = 0; a < dimension; a++)
+      each *= m + g, inner *= m;
+    CHECK (ok && ghosts == TREE_NCHILDREN * (each - inner) && hits == ghosts);
+  }
   tree_destroy ();
   printf ("dimension %d: %d checks, %d failed\n", dimension, checks, fails);
   return fails != 0;

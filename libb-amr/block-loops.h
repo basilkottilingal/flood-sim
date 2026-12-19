@@ -5,11 +5,14 @@
   ..  Traversals of the cells of a block, as cwrap @loops: a reference.
   ..
   ..  A block has m interior cells per side, m a power of 2 (2^blockdepth),
-  ..  and g = GHOSTS ghost layers on every side, stored with it: libb-amr
-  ..  stores (m + 2 g)^dimension cells a block (more with padding), and
-  ..  ghosts_update () (block-ghosts.h) fills the ghosts from the neighbours.
-  ..  A stencil reads its neighbours in place. The loops here work on any
-  ..  block, as a BlockShape says what it holds.
+  ..  and g = GHOSTS ghost layers on every side. libb-amr stores the blocks
+  ..  of a family of 2^dimension children together, as one array of
+  ..  (2 m + 2 g)^dimension cells a scalar (more with padding): the
+  ..  children's interiors side by side, one ghost frame around them all.
+  ..  A child's ghosts towards a sibling are that sibling's own cells, never
+  ..  copied; ghosts_update () (block-ghosts.h) fills the frame from the
+  ..  neighbours. A stencil reads its neighbours in place. The loops here
+  ..  work on any block, as a BlockShape says what it holds.
   ..
   ..
   ..  1. Layout
@@ -34,15 +37,25 @@
   ..              power of 2, m / V vectors cover it with no remainder. It
   ..              costs some padding, (ox - g) cells before each row and the
   ..              rest after, and the block must then be allocated with
-  ..              shape.cells Reals. The pool aligns a family's object of
-  ..              blocks to 64 bytes (a page, from 16 KiB), and shape.cells
-  ..              is then a multiple of V, so every block of the family
-  ..              starts on a V boundary too.
+  ..              shape.cells Reals. The pool aligns a family's array to
+  ..              64 bytes (a page, from 16 KiB); a child starts m or m sy
+  ..              (sz) further, multiples of V (m >= 16), so every child's
+  ..              interior rows start on a V boundary too.
   ..
-  ..  Stored blocks have the shape tree_block_shape (): compact by default,
-  ..  aligned to BAMR_ALIGN Reals with -DBAMR_ALIGN=V (tree.h). In 3D with
-  ..  m = 16, g = 2, compact is 20^3 cells; aligned to 4 doubles, rows of 24
-  ..  and 24 x 20 x 20 cells, 20% more, for aligned vector loads.
+  ..  Stored blocks have the shape tree_block_shape (), a family's
+  ..  (block_shape_family ()): rows of the family's width, 2 m + 2 g, and
+  ..  cells the Reals of the family's array; a child's block starts
+  ..  block_child_offset (shape, c) into it, so that block_at () of a child
+  ..  and every loop here work as for a block of its own, the strides
+  ..  being the family's. Compact by default, aligned to BAMR_ALIGN Reals
+  ..  with -DBAMR_ALIGN=V (tree.h). In 3D with m = 16, g = 2: 36^3 cells a
+  ..  family, against 8 x 20^3 for blocks apart (27% less; 2D 36^2 against
+  ..  4 x 20^2, 19% less). The root, alone, has a family's array too.
+  ..
+  ..  What a child must not assume: that its region, ghosts included, is
+  ..  shape.cells contiguous Reals (copy it row by row: block_region_copy
+  ..  ()), or that its ghosts are its own (towards a sibling they are the
+  ..  sibling's interior: written there, they change the sibling).
   ..
   ..  Every loop here reads the layout from a BlockShape, so code written with
   ..  them works with either, and with any other that keeps i fastest. Code
@@ -140,9 +153,12 @@
   ..      index them as u [blk][c]; with unified shared memory
   ..      (#pragma omp requires unified_shared_memory, on recent NVIDIA and
   ..      AMD GPUs) host pool memory is usable as it is;
-  ..    - otherwise copy the blocks of a scalar into one device array of
-  ..      nblocks * shape.cells Reals, index it u [blk * shape.cells + c],
-  ..      and map it with #pragma omp target data map (...) around the loops.
+  ..    - otherwise copy the blocks of a scalar into one device array, each
+  ..      block in a shape of its own (block_shape_aligned (m, g, V): a
+  ..      stored block is a view into its family's array, block_region_copy
+  ..      () or block_at () cell by cell), index it u [blk * cells + c]
+  ..      with that shape, and map it with #pragma omp target data map
+  ..      (...) around the loops (tests/bench_gpu.c).
   ..
   ..  Stored blocks hold their ghosts, so after ghosts_update () on the host
   ..  a stencil runs on the stored blocks as they are: gpu_cells over the
@@ -234,10 +250,45 @@
     return block_shape_aligned (m, g, 1);
   }
 
-  /* the shape of every stored block: m, GHOSTS layers, BAMR_ALIGN */
+  /*
+  .. A family's array: 2^dimension blocks of m^dimension cells side by side
+  .. (child c at (c & 1, c >> 1 & 1, c >> 2 & 1) blocks), g layers around
+  .. them, rows padded to v Reals. The shape is a child's: m and g its own,
+  .. the strides and cells the family's.
+  */
+  static inline BlockShape block_shape_family (int m, int g, int v)
+  {
+    assert (m > 0 && bits_is_pow2_u32 ((uint32_t) m) && g >= 0 && v > 0);
+    BlockShape b;
+    b.m = m;
+    b.g = g;
+    b.ox = block_round_up (g, v);
+    b.nx = block_round_up (b.ox + 2 * m + g, v);
+    int ny = 2 * m + 2 * g;
+    b.sy = dimension > 1 ? b.nx : 0;
+    b.sz = dimension > 2 ? b.nx * ny : 0;
+    b.cells = (long) b.nx * (dimension > 1 ? ny : 1) * (dimension > 2 ? ny : 1);
+    return b;
+  }
+
+  /* where child c's block starts in its family's array */
+  static inline long block_child_offset (BlockShape b, int c)
+  {
+    long o = (long) (c & 1) * b.m;
+  #if dimension > 1
+    o += (long) ((c >> 1) & 1) * b.m * b.sy;
+  #endif
+  #if dimension > 2
+    o += (long) ((c >> 2) & 1) * b.m * b.sz;
+  #endif
+    return o;
+  }
+
+  /* the shape of every stored block: a family's, m, GHOSTS layers,
+     BAMR_ALIGN */
   static inline BlockShape tree_block_shape (void)
   {
-    return block_shape_aligned (tree_get_block_m (), GHOSTS, BAMR_ALIGN);
+    return block_shape_family (tree_get_block_m (), GHOSTS, BAMR_ALIGN);
   }
 
   /* the stride of axis a (0, 1, 2) in a block: 0 beyond the dimension */
@@ -267,6 +318,46 @@
   static inline Real * block_data (void *** sblocks, int s)
   {
     return (Real *) sblocks [s / SCALAR_ARRAY_WIDTH][s % SCALAR_ARRAY_WIDTH];
+  }
+
+  /*
+  .. block_region_copy (shape, lo, hi, blk, buf, out): the box of cells lo
+  .. [a] <= x [a] < hi [a] (interior coordinates, as block_at ()'s; the
+  .. axes beyond the dimension not read) of block blk, row by row, out to
+  .. the contiguous buf (out 1) or back from it (out 0). The Reals copied.
+  */
+  static inline long block_region_copy (BlockShape b, const int lo [3],
+                                        const int hi [3], Real * blk,
+                                        Real * buf, int out)
+  {
+    int x [3] = { lo [0], 0, 0 }, n0 = hi [0] - lo [0];
+    long k = 0;
+    if (n0 <= 0)
+      return 0;
+  #if dimension > 2
+    for (x [2] = lo [2]; x [2] < hi [2]; x [2]++)
+  #endif
+  #if dimension > 1
+    for (x [1] = lo [1]; x [1] < hi [1]; x [1]++)
+  #endif
+    {
+      Real * row = blk + block_at (b, x);
+      for (int i = 0; i < n0; i++, k++)
+        if (out)
+          buf [k] = row [i];
+        else
+          row [i] = buf [k];
+    }
+    return k;
+  }
+
+  /* a block's whole region, its ghosts included: (m + 2 g)^dimension */
+  static inline long block_region_cells (BlockShape b)
+  {
+    long n = 1;
+    for (int a = 0; a < dimension; a++)
+      n *= b.m + 2 * b.g;
+    return n;
   }
 
   /* the storage indices a cell loop gives its block, and a row loop */
@@ -516,7 +607,7 @@
   .. gpu_cells (shape, nblocks, halo): every cell of blocks 0 to nblocks - 1
   .. as one offloaded region, one thread per cell; the block gets the block
   .. number blk, to index its data: u [blk][c] from block_table (), or
-  .. u [blk * shape.cells + c] from one device array. See 3. Which one.
+  .. u [blk * cells + c] from one device array (blocks apart). See 3.
   .. Without offload, it runs on the host, in the same order as block_cells.
   ..
   .. One flat simd loop over block x cell: gcc's nvptx back end makes an
@@ -922,6 +1013,40 @@
     w |= (p.k == n - 1) << 2;
   #endif
     return w;
+  }
+
+  /*
+  .. The axes along which p has a sibling above, in its family's array: its
+  .. cells at m along those (the ghost layer, for a block apart) are that
+  .. sibling's at 0, its own interior. An operator writing p's faces or
+  .. vertices at m (restriction_face, restriction_vertex) leaves those.
+  */
+  static inline int block_sibling_above (Index p)
+  {
+    if (!p.level)
+      return 0;
+    int w = !(p.i & 1);
+  #if dimension > 1
+    w |= !(p.j & 1) << 1;
+  #endif
+  #if dimension > 2
+    w |= !(p.k & 1) << 2;
+  #endif
+    return w;
+  }
+
+  /* p's rank among its siblings, c of index_child (parent, c); 0 for the
+     root */
+  static inline int block_child_rank (Index p)
+  {
+    int c = p.i & 1;
+  #if dimension > 1
+    c |= (p.j & 1) << 1;
+  #endif
+  #if dimension > 2
+    c |= (p.k & 1) << 2;
+  #endif
+    return c;
   }
 
   @loop foreach_leaf_vertices () : IJKL, node, sblocks, vertex_walls

@@ -39,25 +39,38 @@ static void set_fields (void)
   }
 }
 
+/* a block's region, (m + 2 g)^dimension cells, ghosts included, i
+ * fastest, by block_at (): the same for any storage of the blocks (apart,
+ * or a family's array) */
+static void add_block (const Real * blk)
+{
+  BlockShape sh = tree_block_shape ();
+  int x [3] = { 0, 0, 0 }, lo = -sh.g, hi = sh.m + sh.g;
+  int lo1 = dimension > 1 ? lo : 0, hi1 = dimension > 1 ? hi : 1;
+  int lo2 = dimension > 2 ? lo : 0, hi2 = dimension > 2 ? hi : 1;
+  for (x [2] = lo2; x [2] < hi2; x [2]++)
+    for (x [1] = lo1; x [1] < hi1; x [1]++)
+      for (x [0] = lo; x [0] < hi; x [0]++)
+        add (&blk [block_at (sh, x)], sizeof (Real));
+}
+
 static void hash_leaves (void)
 {
-  BlockShape shape = tree_block_shape ();
   foreach_leaf () {
     add (&level, sizeof level);
-    add (block_data (sblocks, a), shape.cells * sizeof (Real));
-    add (block_data (sblocks, b), shape.cells * sizeof (Real));
-    add (block_data (sblocks, h), shape.cells * sizeof (Real));
+    add_block (block_data (sblocks, a));
+    add_block (block_data (sblocks, b));
+    add_block (block_data (sblocks, h));
   }
 }
 
 static void hash_all (void)
 {
-  BlockShape shape = tree_block_shape ();
   morton (TREE_ROOT_INDEX) {
     add (&level, sizeof level);
-    add (block_data (sblocks, a), shape.cells * sizeof (Real));
-    add (block_data (sblocks, b), shape.cells * sizeof (Real));
-    add (block_data (sblocks, h), shape.cells * sizeof (Real));
+    add_block (block_data (sblocks, a));
+    add_block (block_data (sblocks, b));
+    add_block (block_data (sblocks, h));
   }
 }
 
