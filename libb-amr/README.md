@@ -36,6 +36,10 @@ foreach_leaf_parallel () {
 
 Within a level the blocks are independent and run on all threads.
 `ghosts_update_levels ()` fills parents too, for coarse-level stencils.
+For multigrid, one level at a time: `ghosts_update_level (s, l)` (the
+ghosts of the grid at depth l), `tree_prolong_level (s, l)` (level l from
+its parents) and `tree_restrict (s)`; all three work on a distributed
+tree, exchanging level by level (liblinear-algebra README).
 
 **Per-scalar operations**, anywhere, at any time: a prolongation and a
 restriction (`ScalarOps`, `scalar_set_ops ()`), and a boundary condition per
@@ -948,6 +952,7 @@ cut of the whole tree and an `MPI_Bcast` of every node's pid. The stand-in
 | `tree_mpi_repartition ()`, families received | O(\|R\| n): each scans the own leaves | O(k \|Leaf\|) |
 | `tree_mpi_repartition ()`, migration | O(moved (B s + 3^D)) | the data moved |
 | `tree_mpi_start ()` | table O(P log N), own leaves O(n d), pids O(n_h), zeroing O(n_h B s), then the skeleton | O(\|Leaf\| \|depth\| + P log N) |
+| `tree_mpi_build ()` (restart) | a level: the run's ancestors O(n), owners O(n log P), then `tree_mpi_refine ()`, the skeleton, a repartition if unbalanced; one `MPI_Allgather` of the runs' first keys | O(\|Leaf\| \|depth\| + P) |
 | `tree_partition ()` (irregular start, rank 0) | O(N) | |
 
 Every term is at most O(|Leaf| |depth|) or O(|Leaf| log |Leaf|), with
@@ -1123,11 +1128,11 @@ What the distributed tree cannot do yet, most important first.
 
 **Wrong or missing under MPI**
 
-1. **Multigrid.** `ghosts_update_level ()` and the level loops make no
-   exchange, so `mg_helmholtz ()` (liblinear-algebra) is wrong on a
-   distributed tree. The level loops already skip other processes' nodes,
-   and the residual norm is a reduction; the per-level exchange is the
-   missing piece (milestone 5).
+1. **Multigrid: done (2026-12-19).** `ghosts_update_level ()`,
+   `tree_restrict ()` and the new `tree_prolong_level ()` exchange level
+   by level by the plan of every node; `mg_helmholtz ()` gives the same
+   bits on any number of processes (liblinear-algebra README, "On a
+   distributed tree").
 2. **`block_ghosts ()` called alone** makes no exchange: only
    `ghosts_update_list ()` and what calls it do.
 3. **Refining or coarsening by hand:** `tree_refine ()` and
@@ -1160,7 +1165,9 @@ What the distributed tree cannot do yet, most important first.
    `tree ()` makes a uniform level distributed (`tree_mpi_start ()`), but
    a mesh refined before distributing is `tree_replicated ()` and
    `tree_mpi_partition ()` (rank 0 cuts, `MPI_Bcast` of every node's
-   pid). Grow it after distributing instead, by `adapt_wavelet ()`.
+   pid). Grow it after distributing instead, by `adapt_wavelet ()`, or
+   give its leaves in runs to `tree_mpi_build ()`, as `tree_restart ()`
+   does (2026-12-19).
 10. **O(npe) on each process:** the partition table (`key_first`,
     `leaf_first`, `load`: 20 (npe + 1) bytes, kept, as p4est's
     `global_first_quadrant`: the owner of any index with no message), and
@@ -1291,15 +1298,26 @@ int n = tree_restart ("step-120.bamr");  /* the scalars filled, or -1 */
 1. **Read and checked, before anything changes:** the header (version,
    byte order, codec 0), the dimension and `m` the tree's, the file's size
    what the sections need; the leaves' levels at most the tree's depth
-   max, their indices in range, strictly along the curve, covering the
-   domain (an integer sum). A failed check returns -1 with **the
-   program's tree as it was**.
+   max, their indices in range, each after the end of the one before
+   along the curve (so none inside another), covering the domain (an
+   integer sum): in order, apart and covering, an exact tiling. Under MPI
+   each process reads and checks only its run of the leaves (N / npe of
+   them) and the leaf before it (the order across runs). A failed check
+   returns -1 with **the program's tree as it was**.
 2. **The tree replaced:** the same depth max and blocks, the file's
    domain, refined level by level to the file's leaves. The file's tree is
    2:1 balanced, so the refinements the balance adds stay within it, and
    the tree is checked leaf for leaf against the file. Under MPI it is
-   made whole, then partitioned (`tree_mpi_partition ()`): the number of
-   processes need not be the writer's.
+   distributed from the start (`tree_mpi_build ()`, tree-mpi.h): uniform
+   at the file's coarsest level (`tree_mpi_start ()`), then level by
+   level each process sends the ancestors its run of leaves needs divided
+   to their owners (point to point, with the processes whose part of the
+   curve meets its own), which divide them (`tree_mpi_refine ()`); the
+   leaves cut again when a process holds more than a cut leaves it, and
+   at the end as `tree_partition ()` cuts them (unit weights, the cut the
+   old whole-tree path gave). No process holds more than its part and the
+   skeleton around it; each finds its leaves in the file by a prefix sum
+   of the counts. The number of processes need not be the writer's.
 3. **The scalars filled by name:** each name in the file that is a global
    scalar in use (`scalar_find ()`, an id below `n_global_scalars`) gets its
    cells, converted if the file is in the other precision, and its ghosts
@@ -1323,8 +1341,17 @@ restarted onto another tree (uniform, another domain): 2 filled (`f`, `g`;
 the local one and `h`, not written, not), the domain and the leaves the
 file's, `f` the function and `g` the cell's size at every cell bit for
 bit, their ghosts marked stale; from a copy in the other precision, within
-a float's rounding; a tree of one leaf, the root (serial); refused with no
-tree. Bugs made on purpose, each caught (checks failed: serial, 3
+a float's rounding; a tree of one leaf, the root; refused with no
+tree. Since 2026-12-19 (the distributed restart), also: each process owns
+the leaves it owned when the file was written (the unit cut), and a
+stencil sum over `f` (reading every ghost, so the skeleton and plan) is
+the same bit for bit; a restart with no cut while building
+(`tree_mpi_imbalance_max` 1e9), the final cut alone placing the leaves;
+two leaves swapped across process 0's and 1's runs; hand-made files, one
+not 2:1 balanced (refused), one with a leaf inside another and a gap
+elsewhere, in order with the cover right (refused before the tree is
+touched; the old check let it through to the leaf-for-leaf comparison,
+after the tree was replaced). Bugs made on purpose, each caught (checks failed: serial, 3
 processes):
 
 | Bug | serial | 3 processes |
@@ -1339,21 +1366,45 @@ processes):
 | the domain not restored | 3 of 33 | 3 of 31 |
 | another `m` accepted | 1 of 33 | 1 of 31 |
 
+The distributed restart's own bugs, each in a copy (checks failed of 40,
+1D on 3, 4, 13 processes; 2D, 3D on 3, 4):
+
+| Bug | 1D 3 / 4 / 13 | 2D 3 / 4 | 3D 3 / 4 |
+|---|---|---|---|
+| no final cut | 2 / 1 / 1 | 2 / 2 | 2 / 2 |
+| each ancestor divided by its asker, not its owner | 6 / 7 / 7 | 7 / 7 | 7 / 7 |
+| no leaf before the run (order across runs unchecked) | 2 / 2 / abort | 1 / 1 | 1 / 1 |
+| the prefix sum of the counts 0 | 5 / 5 / 5 | 5 / 5 | 5 / 5 |
+| ancestors asked by the wrong run (filter inverted) | 6 / 7 / 0 | 7 / 7 | 6 / 7 |
+| no order or overlap check | 5 / 5 / abort (and 5 of 39 serial) | 5 / 5 | 5 / 5 |
+
+"abort": a file out of order reaches `tree_mpi_build ()`, whose guard
+stops the run (an owner its process does not meet); the check prevents
+it. The inverted filter on 13 processes of 11 leaves goes unnoticed: no
+ancestor there has its first leaf in another process's run.
+
 Two bugs found by these tests and fixed: `tree_output ()` wrote a tree not
 partitioned yet once a process (each owned every leaf), now once (a
 check in `test_output.c`, caught when undone: 1 of 27 on 3 processes); and
 `tree_restart ()` took a process holding no leaf for "no tree" (the 1D run
 on 13 processes, caught when undone).
 
-**Scalability.** The restart builds the whole tree on every process before
-partitioning it, as `tree_replicated ()` does: fine for the meshes of the
-tests and of a workstation, not for a tree larger than one process's
-memory. A restart that makes only each process's part (as
-`tree_mpi_start ()` does for a uniform start) is the next step there.
+**Scalability (2026-12-19).** Until then the restart built the whole tree
+on every process and partitioned it. Now no process holds more than its
+part: measured, a 2D file of level 8 (65,536 leaves of 16^2 cells, one
+scalar, 135 MB), restarted with Open MPI, -O2, every cell checked:
+
+| | 1 process | 4 processes, each |
+|---|--:|--:|
+| before (whole tree, then `tree_mpi_partition ()`) | 439 MB | 342 MB |
+| after (`tree_mpi_build ()`) | 439 MB | 128 MB |
+
+128 MB against (439 - 20) / 4 + 20 = 125 MB for a perfect split (20 MB
+the program before the restart). What stays O(npe) a process: the first
+keys of the runs (one `MPI_Allgather`) and the partition table.
 
 Not done yet: the time and step in the file; compression; ghosts, faces
-and vertex scalars; a restart that builds only each process's part; a
-converter to VTK for ParaView (from `tools/bamr.py`).
+and vertex scalars; a converter to VTK for ParaView (from `tools/bamr.py`).
 
 ## Tests
 

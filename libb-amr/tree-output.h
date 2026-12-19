@@ -30,14 +30,18 @@
   ..   1. the file read and checked, before anything changes: the header
   ..      (version, byte order, codec 0), the dimension and m the tree's,
   ..      the size the sections need; the leaves' levels at most the
-  ..      tree's depth max, their indices in range, along the curve
-  ..      (strictly), covering the domain (an integer sum)
+  ..      tree's depth max, their indices in range, each after the end of
+  ..      the one before along the curve, covering the domain (an integer
+  ..      sum): an exact tiling. Under MPI each process reads and checks
+  ..      its run of the leaves (N / npe of them) and the leaf before it
   ..   2. the tree replaced: the same depth max and blocks, the file's
   ..      domain, refined level by level to the file's leaves (the file's
   ..      tree is 2:1 balanced, so the balancing refinements stay within
-  ..      it), every block 0; under MPI made whole, then partitioned
-  ..      (tree_mpi_partition (): the number of processes need not be the
-  ..      writer's)
+  ..      it), every block 0. Under MPI distributed from the start
+  ..      (tree_mpi_build (), tree-mpi.h): no process holds more than its
+  ..      part and the skeleton around it; the leaves cut as
+  ..      tree_partition () cuts them, unit weights (the number of
+  ..      processes need not be the writer's)
   ..   3. each name in the file that is a global scalar in use
   ..      (scalar_find (), an id below n_global_scalars) gets its cells,
   ..      converted if the file's Reals are the other precision, its

@@ -24,6 +24,7 @@
 #endif
 
 #include "tree.h"
+#include "bamr-error.h"
 #include "block-ghosts.h"
 #include "tree-output.h"
 
@@ -400,27 +401,62 @@ static int same_index (Index a, const int32_t * v)
   return same;
 }
 
-/* the file's header and leaves, checked: 0, or -1 (nothing kept) */
+/* over every process: the largest, the sum, the sum over those before */
+static int all_max (int v)
+{
+#ifdef _MPI
+  int m = v;
+  MPI_Allreduce (&v, &m, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+  return m;
+#else
+  return v;
+#endif
+}
+
+static uint64_t all_sum (uint64_t v)
+{
+#ifdef _MPI
+  unsigned long long a = v, s = 0;
+  MPI_Allreduce (&a, &s, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
+  return s;
+#else
+  return v;
+#endif
+}
+
+static uint64_t sum_before (uint64_t v)
+{
+#ifdef _MPI
+  unsigned long long a = v, s = 0;
+  MPI_Exscan (&a, &s, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
+  return tree_rank () ? s : 0;        /* Exscan leaves rank 0's undefined */
+#else
+  (void) v;
+  return 0;
+#endif
+}
+
+/* the file's header and this process's run of its leaves, checked */
 typedef struct {
   int m, rs, n;
   uint64_t N, H;
   double origin [3], size;
   char ** names;
-  int32_t * leaf;              /* 4 N */
-  uint64_t * key;              /* N */
-  int depth;                   /* the finest level */
+  uint64_t lo, nl;             /* the leaves lo ... lo + nl - 1 here */
+  int32_t * leaf;              /* 4 nl */
+  int depth;                   /* the finest level, of the whole file */
 } File;
 
 static void file_free (File * F)
 {
   for (int k = 0; F->names && k < F->n; k++)
     free (F->names [k]);
-  free (F->names), free (F->leaf), free (F->key);
+  free (F->names), free (F->leaf);
 }
 
-static int read_file (In * in, File * F)
+/* the header and the names: 0, or -1 */
+static int read_head (In * in, File * F)
 {
-  memset (F, 0, sizeof (File));
   unsigned char h [HEAD];
   read_at (in, 0, h, HEAD);
   if (in->failed || memcmp (h, "BAMRGRID", 8) || get32 (h + 8) != VERSION ||
@@ -436,7 +472,6 @@ static int read_file (In * in, File * F)
   F->size = get_double (h + 64);
   if (F->N < 1 || F->N > (1ull << 40) || !(F->size > 0.))
     return -1;
-  /* the names */
   F->names = calloc ((size_t) (F->n ? F->n : 1), sizeof (char *));
   uint64_t at = HEAD;
   for (int k = 0; F->names && k < F->n; k++) {
@@ -459,17 +494,36 @@ static int read_file (In * in, File * F)
   if (in->size != F->H + 16 * F->N + (uint64_t) F->n * F->N * mm *
       (uint64_t) F->rs)
     return -1;
-  /* the leaves: in range, along the curve, covering the domain */
-  unsigned char * raw = malloc (16 * F->N);
-  F->leaf = malloc (16 * F->N);
-  F->key = malloc (8 * F->N);
-  if (!raw || !F->leaf || !F->key) {
-    free (raw);
+  return 0;
+}
+
+/*
+.. Collective: the header, then this process's run of the leaves (the
+.. r-th of npe nearly equal runs) and the leaf before it, checked: levels
+.. at most depth max, indices in range, each leaf after the end of the one
+.. before along the curve (across the runs too, by the leaf before),
+.. covering the domain (the integer sums of the runs). 0, or -1 on every
+.. process (nothing kept)
+*/
+static int read_file (In * in, File * F)
+{
+  memset (F, 0, sizeof (File));
+  int bad = read_head (in, F) || in->failed;
+  if (!all_ok (bad))
     return -1;
-  }
-  read_at (in, F->H, raw, 16 * F->N);
-  int bad = in->failed, depthmax = tree_get_depth_max ();
-  for (uint64_t q = 0; !bad && q < F->N; q++)
+  uint64_t r = (uint64_t) tree_rank (), npe = (uint64_t) tree_npe ();
+  uint64_t q0 = F->N / npe, rem = F->N % npe;
+  F->lo = q0 * r + (r < rem ? r : rem);
+  F->nl = q0 + (r < rem);
+  uint64_t extra = F->lo > 0, m = F->nl + extra;   /* the one before too */
+  unsigned char * raw = malloc (16 * (m ? m : 1));
+  F->leaf = malloc (16 * (m ? m : 1));
+  bad = !raw || !F->leaf;
+  if (!bad)
+    read_at (in, F->H + 16 * (F->lo - extra), raw, 16 * m);
+  bad |= in->failed;
+  int depthmax = tree_get_depth_max (), L = 0;
+  for (uint64_t q = 0; !bad && q < m; q++)
     for (int c = 0; c < 4; c++) {
       int32_t v = (int32_t) get32 (raw + 16 * q + 4 * (uint64_t) c);
       F->leaf [4 * q + (uint64_t) c] = v;
@@ -480,26 +534,39 @@ static int read_file (In * in, File * F)
                          bad || v >= (1 << F->leaf [4 * q]));
     }
   free (raw);
-  if (bad)
-    return -1;
-  int L = 0;
-  for (uint64_t q = 0; q < F->N; q++)
+  for (uint64_t q = 0; !bad && q < m; q++)
     L = F->leaf [4 * q] > L ? F->leaf [4 * q] : L;
-  F->depth = L;
-  uint64_t cover = 0;
-  for (uint64_t q = 0; q < F->N; q++) {
-    F->key [q] = leaf_key (F->leaf + 4 * q, L);
-    if (q && F->key [q] <= F->key [q - 1])
-      return -1;
-    cover += 1ull << (dimension * (L - F->leaf [4 * q]));
+  if (!all_ok (bad))
+    return -1;
+  F->depth = L = all_max (L);
+  /*
+  .. along the curve, each after the end of the one before (so none inside
+  .. another), and the cover of this run: in order, apart and covering, the
+  .. leaves are the domain's exact tiling
+  */
+  uint64_t cover = 0, end = 0;
+  for (uint64_t q = 0; q < m; q++) {
+    uint64_t k = leaf_key (F->leaf + 4 * q, L);
+    uint64_t size = 1ull << (dimension * (L - F->leaf [4 * q]));
+    bad |= q > 0 && k < end;
+    end = k + size;
+    if (q >= extra)
+      cover += size;
   }
-  return cover == 1ull << (dimension * L) ? 0 : -1;
+  if (extra)                   /* the leaves of this run first */
+    memmove (F->leaf, F->leaf + 4, 16 * F->nl);
+  cover = all_sum (cover);
+  return all_ok (bad || cover != 1ull << (dimension * L)) ? 0 : -1;
 }
 
-/* the file's leaves made: from level 1, each leaf's ancestor at each
-   level refined, coarser levels first (the file's tree is 2:1 balanced, so
-   the balancing refinements stay within it) */
-static void rebuild (const File * F)
+/*
+.. The file's tree made, every block 0: from level 1, on one process each
+.. leaf's ancestor at each level refined, coarser levels first (the file's
+.. tree is 2:1 balanced, so the balancing refinements stay within it); on
+.. several, distributed from the start (tree_mpi_build ()), each process
+.. giving its run of the leaves. The leaves made, on every process, or -1
+*/
+static long rebuild (const File * F)
 {
   int blockdepth = 0;
   while ((1 << blockdepth) < F->m)
@@ -508,11 +575,22 @@ static void rebuild (const File * F)
   tree_destroy ();
   tree_replicated (depthmax, blockdepth);
   tree_shift_resize (F->origin [0], F->origin [1], F->origin [2], F->size);
+#ifdef _MPI
+  if (tree_npe () > 1) {
+    Index * p = malloc ((size_t) (F->nl ? F->nl : 1) * sizeof (Index));
+    if (!p)
+      BAMR_ABORT ("out of memory");
+    for (uint64_t q = 0; q < F->nl; q++)
+      p [q] = index_of (F->leaf + 4 * q);
+    long n = tree_mpi_build ((long) F->nl, p);
+    free (p);
+    return n;
+  }
+#endif
   if (F->depth == 0) {               /* one leaf: the root */
     Index root;
     memset (&root, 0, sizeof (root));
     tree_coarsen (root);
-    return;
   }
   for (int l = 1; l < F->depth; l++) {
     int32_t prev [4] = { -1, -1, -1, -1 };
@@ -528,6 +606,11 @@ static void rebuild (const File * F)
       }
     }
   }
+#ifdef _MPI
+  if (tree_mpi_partition (NULL))
+    return -1;
+#endif
+  return tree_get_nleaves ();
 }
 
 /* 1 if a tree is there: leaves on some process (a process may hold none
@@ -549,52 +632,36 @@ int tree_restart (const char * path)
   if (in_open (&in, path))
     return -1;
   File F;
-  int failed = read_file (&in, &F) || in.failed;
-  if (!all_ok (failed)) {
+  if (read_file (&in, &F)) {
     file_free (&F);
     in_close (&in);
     return -1;
   }
 
   /* past this point the program's tree is replaced */
-  rebuild (&F);
+  int failed = rebuild (&F) != (long) F.N;
+  free (F.leaf), F.leaf = NULL;
+
+  /* this process's leaves: the run of the file after the others' */
   const TreeCaches * tc = tree_caches ();
-  failed = (uint64_t) tc->nleaves != F.N;
-  for (uint64_t q = 0; !failed && q < F.N; q++)
-    failed = !same_index (tc->leaves [q].p, F.leaf + 4 * q);
-#ifdef _MPI
-  if (all_ok (failed))
-    failed = tree_mpi_partition (NULL) != 0;
-  tc = tree_caches ();
-#endif
+  uint64_t own = failed ? 0 : (uint64_t) tc->nowned;
+  uint64_t first = sum_before (own);
+  unsigned char * idx = malloc ((size_t) (own ? own : 1) * 16);
+  failed |= !idx;
+  if (!failed)
+    read_at (&in, F.H + 16 * first, idx, 16 * own);
+  for (uint64_t q = 0; !failed && !in.failed && q < own; q++) {
+    int32_t v [4];
+    for (int c = 0; c < 4; c++)
+      v [c] = (int32_t) get32 (idx + 16 * q + 4 * (uint64_t) c);
+    failed = !same_index (tc->owned [q].p, v);
+  }
+  free (idx);
+  failed |= in.failed;
   if (!all_ok (failed)) {
     file_free (&F);
     in_close (&in);
     return -1;
-  }
-
-  /* this process's leaves: a run of the file's, found by its first key */
-  uint64_t own = (uint64_t) tc->nowned, first = 0;
-  if (own) {
-    int32_t v [4] = { tc->owned [0].p.level, tc->owned [0].p.i, 0, 0 };
-#if dimension > 1
-    v [2] = tc->owned [0].p.j;
-#endif
-#if dimension > 2
-    v [3] = tc->owned [0].p.k;
-#endif
-    uint64_t k = leaf_key (v, F.depth), lo = 0, hi = F.N;
-    while (lo < hi) {
-      uint64_t c = lo + (hi - lo) / 2;
-      if (F.key [c] < k)
-        lo = c + 1;
-      else
-        hi = c;
-    }
-    first = lo;
-    for (uint64_t q = 0; !failed && q < own; q++)
-      failed = first + q >= F.N ||
-        !same_index (tc->owned [q].p, F.leaf + 4 * (first + q));
   }
 
   /* each global scalar named in the file, its cells */

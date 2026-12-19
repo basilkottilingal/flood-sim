@@ -126,6 +126,33 @@ static long bad_cells (double tol, scalar a)
   return bad;
 }
 
+/* a sum that reads every cell's neighbours: the ghosts, so the skeleton
+   and plan, by the same partition the same bit for bit */
+static double stencil_sum (void)
+{
+  ghosts_update (f);
+  double sum = 0;
+  foreach (reduction (+:sum)) {
+#if dimension == 1
+    double v = f [1] - f [-1];
+#elif dimension == 2
+    double v = f [1] - f [-1] + 2 * f [0,1] - f [0,-1];
+#else
+    double v = f [1] - f [-1] + 2 * f [0,1] - f [0,-1] + 3 * f [0,0,1];
+#endif
+    sum += v * (1 + 1e-3 * x);
+  }
+  return sum;
+}
+
+/* this process's leaves: how many, the first one's key (0 if none) */
+static void own_leaves (long * n, uint64_t * first)
+{
+  const TreeCaches * tc = tree_caches ();
+  *n = tc->nowned;
+  *first = tc->nowned ? key_of (tc->owned [0].p) : 0;
+}
+
 static unsigned char * read_all (const char * path, size_t * n)
 {
   FILE * fp = fopen (path, "rb");
@@ -163,6 +190,36 @@ static void put32 (unsigned char * p, uint32_t v)
     p [b] = (unsigned char) (v >> (8 * b));
 }
 
+/* a file made by hand, no scalar: N leaves (level, i, j, k), domain [0,1] */
+static void write_leaves (const char * path, int32_t (* leaf) [4], int N)
+{
+  unsigned char * c = calloc (1, (size_t) (80 + 16 * N));
+  memcpy (c, "BAMRGRID", 8);
+  put32 (c + 8, 1), put32 (c + 12, 0x01020304u);
+  put32 (c + 16, dimension), put32 (c + 20, 16);
+  put32 (c + 24, (uint32_t) sizeof (Real)), put32 (c + 28, 0);
+  put32 (c + 32, (uint32_t) N);
+  double one = 1.;
+  memcpy (c + 64, &one, 8);
+  for (int q = 0; q < N; q++)
+    for (int k = 0; k < 4; k++)
+      put32 (c + 80 + 16 * q + 4 * k, (uint32_t) leaf [q][k]);
+  write_all (path, c, (size_t) (80 + 16 * N));
+  free (c);
+}
+
+/* leaf (level, the child c of the child p of the root, or of the root if
+   p < 0) */
+static void child_leaf (int32_t * v, int p, int c)
+{
+  int l = p < 0 ? 1 : 2;
+  int b [3] = { c & 1, c >> 1 & 1, c >> 2 & 1 };
+  int a [3] = { p & 1, p >> 1 & 1, p >> 2 & 1 };
+  v [0] = l;
+  for (int d = 0; d < 3; d++)
+    v [1 + d] = d < dimension ? (p < 0 ? b [d] : 2 * a [d] + b [d]) : 0;
+}
+
 int main (void)
 {
   const char * out = getenv ("BAMR_OUT");
@@ -192,6 +249,11 @@ int main (void)
   }
   scalar list [3] = { f, g, loc };
   CHECK (tree_output (path, list, 3) == 0, "tree_output (%s)", path);
+  /* the cut of the tree written (tree_mpi_partition ()), and its ghosts */
+  long own0;
+  uint64_t first0;
+  own_leaves (&own0, &first0);
+  double sum0 = stencil_sum ();
 
   /* refused: the tree and its values as they were */
   long n_before = tree_get_nleaves ();
@@ -200,13 +262,14 @@ int main (void)
   unsigned char * file = tree_rank () == 0 ? read_all (path, &len) : NULL;
   const int H = (int) ((80 + 3 * 4 + strlen ("f") + strlen ("g") +
                         strlen ("loc") + 7) / 8 * 8);
-  const char * what [8] = { "the magic", "the dimension", "m", "cut short",
+  const char * what [9] = { "the magic", "the dimension", "m", "cut short",
                             "a level past depth max", "two leaves swapped",
-                            "a codec", "a leaf missing" };
+                            "a codec", "a leaf missing",
+                            "two leaves swapped across two processes' runs" };
   uint64_t mm = 1;
   for (int d = 0; d < dimension; d++)
     mm *= 16;
-  for (int b = 0; b < 8; b++) {
+  for (int b = 0; b < 9; b++) {
     snprintf (broken, sizeof (broken), "%s.broken%d", path, b);
     if (tree_rank () == 0 && file) {
       unsigned char * c = malloc (len);
@@ -226,6 +289,18 @@ int main (void)
         break;
       }
       case 6: put32 (c + 72, 1); break;
+      case 8: {
+        /* the last leaf of process 0's run and the first of process 1's
+           (tree-output.c: runs of N / npe, the first N % npe one more) */
+        long npe = tree_npe (), q = N0 / npe + (N0 % npe > 0);
+        if (npe == 1)
+          q = N0 / 2;
+        unsigned char t [16];
+        memcpy (t, c + H + 16 * (q - 1), 16);
+        memcpy (c + H + 16 * (q - 1), c + H + 16 * q, 16);
+        memcpy (c + H + 16 * q, t, 16);
+        break;
+      }
       case 7: {
         /* the last leaf out, the file consistent otherwise: only the
            leaves' cover tells */
@@ -309,7 +384,15 @@ int main (void)
   tree_shift_resize (0., 0., 0., 1.);
   ghosts_update (f), ghosts_update (g);
   CHECK (!ghosts_is_dirty (f) && !ghosts_is_dirty (g), "marks cleared");
+#ifdef _MPI
+  /* no cut while the tree is built (tree_mpi_build ()): the last one alone
+     gives the leaves to the processes; the next restarts cut as they go */
+  tree_mpi_imbalance_max = 1e9;
+#endif
   int r = tree_restart (path);
+#ifdef _MPI
+  tree_mpi_imbalance_max = 1;
+#endif
   CHECK (r == 2, "%d scalars filled, not 2 (f, g)", r);
   CHECK (tree_get_origin (0) == X0 && tree_get_size () == H0
          && (dimension < 2 || tree_get_origin (1) == Y0)
@@ -335,7 +418,17 @@ int main (void)
   CHECK (bad == 0, "%ld cells wrong (f, g bit for bit; h, loc zero)", bad);
   CHECK (ghosts_is_dirty (f) && ghosts_is_dirty (g), "f, g's ghosts not "
          "marked stale");
-  ghosts_update (f);
+  /* the same cut as the tree written had, unit weights: each process
+     its leaves; the ghosts the same, bit for bit */
+  long own1;
+  uint64_t first1;
+  own_leaves (&own1, &first1);
+  CHECK (own1 == own0 && first1 == first0, "the cut: %ld leaves from key "
+         "%llu, written with %ld from %llu", own1,
+         (unsigned long long) first1, own0, (unsigned long long) first0);
+  double sum1 = stencil_sum ();
+  CHECK (sum1 == sum0, "the ghosts: a stencil sum %.17g, written %.17g",
+         sum1, sum0);
 
   /* from the other precision */
   r = tree_restart (other);
@@ -345,7 +438,6 @@ int main (void)
   if (tree_rank () == 0)
     remove (other);
 
-#ifndef _MPI
   /* one leaf, the root: written, then restarted onto a tree of level 1 */
   tree_destroy ();
   tree_replicated (to + 1, 4);
@@ -360,10 +452,61 @@ int main (void)
   CHECK (tree_output (path, two, 2) == 0, "the root written");
   tree_destroy ();
   tree_replicated (to + 1, 4);
-  CHECK (tree_restart (path) == 2 && tree_get_nleaves () == 1 &&
-         tree_caches ()->leaves [0].p.level == 0 && bad_cells (0., -1) == 0,
-         "the root restarted");
-#endif
+  CHECK (tree_restart (path) == 2 && total_leaves () == 1 &&
+         (tree_caches ()->nowned == 0 ||
+          tree_caches ()->owned [0].p.level == 0) &&
+         bad_cells (0., -1) == 0, "the root restarted");
+  /*
+  .. leaves not 2:1 balanced, a file made by hand (no scalar): level 1;
+  .. in child 0, level 2; in its last child, the one touching the other
+  .. level 1 leaves, level 3. Refused: the balance divides more
+  */
+  char unbal [540];
+  snprintf (unbal, sizeof (unbal), "%s.unbalanced.bamr", path);
+  if (tree_rank () == 0) {
+    int nc = 1 << dimension, at = 0;
+    int32_t leaf [64][4];
+    for (int q = 0; q < nc - 1; q++)          /* level 2, in child 0 */
+      child_leaf (leaf [at++], 0, q);
+    for (int q = 0; q < nc; q++) {            /* level 3, in its last */
+      int32_t * v = leaf [at++];
+      child_leaf (v, 0, nc - 1);
+      v [0] = 3;
+      for (int d = 0; d < dimension; d++)
+        v [1 + d] = 2 * v [1 + d] + (q >> d & 1);
+    }
+    for (int q = 1; q < nc; q++)              /* level 1, the others */
+      child_leaf (leaf [at++], -1, q);
+    write_leaves (unbal, leaf, at);
+  }
+  barrier ();
+  tree_destroy ();
+  tree_replicated (to + 1, 4);
+  CHECK (tree_restart (unbal) == -1, "refused: leaves not 2:1 balanced");
+  /*
+  .. a leaf inside another, a gap elsewhere, in order and the cover right:
+  .. child 0 of the root, children 1 ... of child 0, child 0 of child 1,
+  .. the root's children 2 ... Refused before the tree is touched
+  */
+  if (tree_rank () == 0) {
+    int nc = 1 << dimension, at = 0;
+    int32_t leaf [64][4];
+    child_leaf (leaf [at++], -1, 0);
+    for (int q = 1; q < nc; q++)
+      child_leaf (leaf [at++], 0, q);
+    child_leaf (leaf [at++], 1, 0);
+    for (int q = 2; q < nc; q++)
+      child_leaf (leaf [at++], -1, q);
+    write_leaves (unbal, leaf, at);
+  }
+  barrier ();
+  tree_destroy ();
+  tree_replicated (to + 1, 4);
+  long n1 = total_leaves ();
+  CHECK (tree_restart (unbal) == -1 && total_leaves () == n1,
+         "refused, the tree left as it was: a leaf inside another");
+  if (tree_rank () == 0)
+    remove (unbal);
 
   /* no tree */
   tree_destroy ();

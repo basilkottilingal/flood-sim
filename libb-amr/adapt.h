@@ -18,9 +18,11 @@
   ..
   .. adapt_wavelet (n, s, max, minlevel, maxlevel) then, for scalars s [0..n):
   ..
-  ..   0. fills the ghosts of every scalar, at every node
-  ..      (ghosts_update_scalars (1)): the values may have changed since the
-  ..      last step;
+  ..   0. fills the ghosts, as the values may have changed since the last
+  ..      step: of the scalars s, at every node (their wavelets read the
+  ..      parents and their ghosts); of every other scalar, the leaves'
+  ..      only, every parent restricted (what refining and coarsening
+  ..      read: ghosts_update_list (.., 2), block-ghosts-impl.h);
   ..   1. flags every leaf: BAMR_NODE_REFINE where some error > max [i]
   ..      (or the leaf is coarser than minlevel), BAMR_NODE_COARSEN where
   ..      every error < max [i] / 1.5, so a leaf just past the threshold

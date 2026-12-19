@@ -1779,6 +1779,194 @@ int tree_mpi_start (int L)
   return 0;
 }
 
+/* ---------------------------------------------------------------------- */
+/* a tree from its leaves, given in slices                                */
+/* ---------------------------------------------------------------------- */
+
+/* the ranks of a list of first keys k [0..npe] (empty ones the next's)
+.. whose part of the curve meets [lo, hi): the non-empty ones of the run
+.. owner_of_key (lo) ... owner_of_key (hi - 1), other than me, into r */
+static int meeting (const uint64_t * k, int npe, uint64_t lo, uint64_t hi,
+                    int me, int * r)
+{
+  int n = 0;
+  if (lo >= hi)
+    return 0;
+  for (int o = owner_of_key (k, npe, lo); o <= owner_of_key (k, npe, hi - 1);
+       o++)
+    if (o != me && k [o] < k [o + 1])
+      r [n++] = o;
+  return n;
+}
+
+/*
+.. The distributed tree whose leaves are, together, every process's
+.. leaves [0..n): the r-th run of the whole tree's leaves along the curve
+.. (any lengths, some empty). Collective, after tree_replicated () (level
+.. 1). No process holds more than its part of the tree and the skeleton
+.. around it:
+.. 1. the levels of the leaves (one MPI_Allreduce); the tree uniform at the
+..    coarsest (tree_mpi_start ()), the root's family merged if the root is
+..    the one leaf;
+.. 2. level by level from there: each process's ancestors at level l of
+..    its finer leaves, each sent to its owner (tree_partition_owner ())
+..    and divided there (tree_mpi_refine ()), then the skeleton and plan
+..    again; the leaves cut again (tree_mpi_repartition ()) when a process
+..    holds more than a cut leaves it, as adapt_wavelet () does. An
+..    ancestor is asked for by the process holding its first leaf alone:
+..    its key falls in that process's part of the curve, so the owners
+..    asked are those whose part meets it, and each owner knows who asks:
+..    the processes whose part meets its own (their first keys, one
+..    MPI_Allgather). Point to point with those, one round a level;
+.. 3. the leaves cut as tree_partition () cuts them, unit weights
+..    (tree_mpi_repartition (NULL)).
+.. A 2:1 balanced set of leaves comes out as given: the balance asks for
+.. no other division. The leaves must be a tiling of the domain along the
+.. curve (tree_restart () checks it): out of order, an ancestor may be
+.. asked of an owner its process does not meet, and the run stops there.
+.. Returns the leaves of the tree made (the same on every process; not n
+.. summed if they were not 2:1 balanced), -1 if there are none.
+*/
+long tree_mpi_build (long n, const Index * leaves)
+{
+  int me = tree_rank (), npe = tree_npe ();
+  assert (tree_get_depth () == 1 && !tree_pruned ());
+
+  /* 1. */
+  int lv [2] = { -(BAMR_MAX_DEPTH + 1), -1 }, all [2];
+  for (long q = 0; q < n; q++)
+  {
+    lv [0] = -leaves [q].level > lv [0] ? -leaves [q].level : lv [0];
+    lv [1] = leaves [q].level > lv [1] ? leaves [q].level : lv [1];
+  }
+  MPI_Allreduce (lv, all, 2, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+  if (all [1] < 0)
+    return -1;
+  int lmin = -all [0], depth = all [1];
+  /* tree_mpi_start () is exact up to 2^30 leaves: finer, refined below */
+  int start = lmin < 1 ? 1 : lmin;
+  start = start > 30 / dimension ? 30 / dimension : start;
+  tree_mpi_start (start);
+  if (lmin == 0)
+  {
+    Index root = TREE_ROOT_INDEX;
+    tree_mpi_coarsen (1, &root);
+    tree_mpi_redistribute ();
+  }
+
+  /* each process's first key; an empty one's the next one's, those before
+   * the first one with leaves 0: k [r] .. k [r + 1] - 1, the keys of r */
+  uint64_t first = n ? tree_morton_key (leaves [0]) : UINT64_MAX;
+  uint64_t * sk = malloc ((size_t) (npe + 1) * sizeof (uint64_t));
+  int * to = malloc ((size_t) npe * sizeof (int));
+  int * from = malloc ((size_t) npe * sizeof (int));
+  char ** out = malloc ((size_t) npe * sizeof (char *));
+  char ** in = malloc ((size_t) npe * sizeof (char *));
+  int * nout = calloc ((size_t) npe, sizeof (int));
+  int * nin = calloc ((size_t) npe, sizeof (int));
+  cache (char) * box = calloc ((size_t) npe, sizeof * box);
+  if (!sk || !to || !from || !out || !in || !nout || !nin || !box)
+    BAMR_ABORT ("out of memory");
+  MPI_Allgather (&first, 1, MPI_UNSIGNED_LONG_LONG, sk, 1,
+                 MPI_UNSIGNED_LONG_LONG, MPI_COMM_WORLD);
+  sk [npe] = UINT64_MAX;
+  int lead = npe;                     /* the first process with leaves */
+  for (int r = npe - 1; r >= 0; r--)
+    if (sk [r] == UINT64_MAX)
+      sk [r] = sk [r + 1];
+    else
+      lead = r;
+  for (int r = 0; r <= lead && r < npe; r++)
+    sk [r] = 0;
+  uint64_t lo = sk [me], hi = sk [me + 1];   /* this one's keys */
+
+  /* 2. */
+  for (int l = start; l < depth; l++)
+  {
+    const uint64_t * kf = tree_get_partition ()->key_first;
+    int nto = n ? meeting (kf, npe, lo, hi, me, to) : 0, nfrom = 0;
+    if (kf [me] < kf [me + 1])
+      nfrom = meeting (sk, npe, kf [me], kf [me + 1], me, from);
+    cache (Index) want;               /* freed as the level ends */
+    Index prev = { .level = -1 };
+    for (long q = 0; q < n; q++)
+    {
+      Index p = leaves [q];
+      if (p.level <= l)
+        continue;
+      int s = p.level - l;
+      Index a = { p.i >> s,
+  #if dimension > 1
+                  p.j >> s,
+  #endif
+  #if dimension > 2
+                  p.k >> s,
+  #endif
+                  l };
+      if (same_index (a, prev))
+        continue;
+      prev = a;
+      /* its first leaf another process's: asked by that one */
+      if (me != lead && tree_morton_key (a) < first)
+        continue;
+      int o = tree_partition_owner (a);
+      if (o == me)
+      {
+        cache_push (want, a);
+        continue;
+      }
+      const int * f = bsearch (&o, to, (size_t) nto, sizeof (int), int_cmp);
+      if (!f)
+      {
+        fprintf (stderr, "tree_mpi_build (): rank %d: owner %d of a level "
+                 "%d node not met\n", me, o, l);
+        abort ();
+      }
+      int b [4];
+      put_index (b, a);
+      bytes_push (&box [f - to], b, sizeof (b));
+    }
+    for (int k = 0; k < nto; k++)
+      out [k] = box [k].a, nout [k] = box [k].n;
+    exchange_with (nto, to, out, nout, nfrom, from, in, nin, 211);
+    for (int k = 0; k < nfrom; k++)
+    {
+      for (int b = 0; b + 4 * (int) sizeof (int) <= nin [k];
+           b += 4 * (int) sizeof (int))
+      {
+        int a [4];
+        memcpy (a, in [k] + b, sizeof (a));
+        cache_push (want, get_index (a));
+      }
+      free (in [k]);
+    }
+    for (int k = 0; k < nto; k++)
+      cache_clear (box [k]);
+    indices_unique (&want);
+    tree_mpi_refine (want.n, want.a);
+    tree_mpi_redistribute ();
+    /* cut again if a process holds more than a cut would leave it */
+    long mine = tree_caches ()->nowned, sum = 0, most = 0;
+    MPI_Allreduce (&mine, &sum, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Allreduce (&mine, &most, 1, MPI_LONG, MPI_MAX, MPI_COMM_WORLD);
+    double mean = (double) sum / npe;
+    double cut = ceil (mean) + TREE_NCHILDREN - 1;
+    double over = tree_mpi_imbalance_max * mean;
+    if (most > (over > cut ? over : cut))
+      tree_mpi_repartition (NULL);
+  }
+  for (int k = 0; k < npe; k++)
+    cache_free (box [k]);
+  free (box), free (sk), free (to), free (from), free (out), free (in);
+  free (nout), free (nin);
+
+  /* 3. */
+  tree_mpi_repartition (NULL);
+  long mine = tree_caches ()->nowned, total = 0;
+  MPI_Allreduce (&mine, &total, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+  return total;
+}
+
 /* the blocks of s [0..n) of each node of a list, to or from buf */
 static void pack (const TreeMpiList * list, int n, const int * s, char * buf,
                   size_t bytes, int out)

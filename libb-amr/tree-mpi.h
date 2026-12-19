@@ -219,6 +219,23 @@
   ..                                cut of a uniform level (a formula): the
   ..                                result of tree_mpi_partition () on the
   ..                                whole level, without it on any process
+  ..   tree_mpi_build (n, leaves)   collective, after tree_replicated ():
+  ..                                the tree whose leaves are every
+  ..                                process's leaves [0..n), process r's
+  ..                                the r-th run of them along the curve
+  ..                                (any lengths): uniform at the coarsest
+  ..                                leaf's level (tree_mpi_start ()), then
+  ..                                divided level by level, each ancestor
+  ..                                by its owner, the leaves cut again as
+  ..                                adapt_wavelet () does, at the end as
+  ..                                tree_partition () cuts them (unit
+  ..                                weights). No process holds more than
+  ..                                its part and skeleton. The leaves, a
+  ..                                tiling of the domain in curve order
+  ..                                (else the run may stop). The leaves
+  ..                                made (n summed if they were 2:1
+  ..                                balanced), -1 if none: what
+  ..                                tree_restart () calls
   ..   tree_mpi_redistribute ()     the skeleton and plan made again, after
   ..                                the tree changed
   ..   (adapt_wavelet () calls the three, then tree_mpi_repartition ()
@@ -236,7 +253,9 @@
   ..                                scalars s [0..n): what ghosts_update_list
   ..                                () calls
   ..
-  .. Not yet: ghosts_update_level () (multigrid), block_ghosts () alone;
+  .. ghosts_update_level (), tree_restrict () and tree_prolong_level ()
+  .. (multigrid) exchange by the plan of every node too (2026-12-19).
+  .. Not yet: block_ghosts () alone;
   .. tree_refine () and tree_coarsen () by hand on a distributed tree
   .. (adapt_wavelet () does it).
   */
@@ -316,6 +335,7 @@
   extern double       tree_mpi_imbalance_max;
   int                 tree_mpi_partition (const double * weight);
   int                 tree_mpi_start (int level);
+  long                tree_mpi_build (long n, const Index * leaves);
   int                 tree_mpi_repartition (const double * weight);
   int                 tree_mpi_refine (int n, const Index * list);
   int                 tree_mpi_coarsen (int n, const Index * list);
