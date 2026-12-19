@@ -3,6 +3,21 @@
 
 #include "multigrid.h"
 #include "block-ghosts.h"
+#ifdef _MPI
+  #include "tree-mpi.h"
+#endif
+
+/* the deepest level of the whole tree: with MPI the plan's, as a process
+   holds part of it and every process must run the same levels */
+static int depth_all (void)
+{
+#ifdef _MPI
+  const TreeMpiPlan * mp = tree_mpi_plan ();
+  if (mp)
+    return mp->depth;
+#endif
+  return tree_get_depth ();
+}
 
 static MGParams defaults (MGParams p)
 {
@@ -25,8 +40,8 @@ static MGParams defaults (MGParams p)
     p.itermax = 100;
   if (p.minlevel < 0)
     p.minlevel = 0;
-  if (p.minlevel > tree_get_depth ())
-    p.minlevel = tree_get_depth ();
+  if (p.minlevel > depth_all ())
+    p.minlevel = depth_all ();
   return p;
 }
 
@@ -139,17 +154,13 @@ static void cycle (scalar a, scalar res, scalar da, scalar dn,
                    face_vector alpha, scalar lambda, MGParams p)
 {
   tree_restrict (res);                  /* the residual on every level */
-  int depth = tree_get_depth ();
+  int depth = depth_all ();
   for (int l = p.minlevel; l <= depth; l++) {
     if (l == p.minlevel)
       foreach_level_or_leaf (l)
         da[] = 0;
-    else {
-      /* level l from level l - 1, by da's prolongation */
-      const TreeCaches * tc = tree_caches ();
-      for (int q = tc->parent_first [l - 1]; q < tc->parent_first [l]; q++)
-        block_prolong (tc->parents_by_level [q].p, da);
-    }
+    else
+      tree_prolong_level (da, l);   /* level l from l - 1, da's prolongation */
     ghosts_update_level (da, l);
     int n = l == p.minlevel ? p.nrelax_coarse : p.nrelax;
     for (int k = 0; k < n; k++)

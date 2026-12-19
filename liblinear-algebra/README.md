@@ -128,10 +128,63 @@ an adaptive tree, from zero to the same tolerance; time in ms):
 Both can be helped (see Not done yet); what the form buys is the integral
 kept at level jumps.
 
+## On a distributed tree (MPI)
+
+The same calls on a tree partitioned by libb-amr's tree-mpi.h, every
+process calling them: each relaxes its own leaves and nodes, and the steps
+of a cycle exchange what they read from others, level by level, by the
+plan of every node (`tree_mpi_plan ()->parents [1]`):
+
+| step | libb-amr | exchange before each level |
+|---|---|---|
+| a level's ghosts, `ghosts_update_level (s, l)` | restricts the parents of levels l - 1 down to the coarsest leaf's, then the ghosts of the coarser leaves and of level l | RESTRICT on the way down, GHOSTS (and FACES for a face vector) on the way up |
+| level l from level l - 1, `tree_prolong_level (s, l)` | `block_prolong ()` of each parent with a child of this process's | GHOSTS of level l: each node's parent comes with it |
+| the residual's restriction, `tree_restrict (s)` | each own parent, finest first | RESTRICT |
+| the residual's norm | `foreach (reduction (max:...))` | an all-reduce |
+
+The levels are the whole tree's (`mp->depth`, `mp->depth_min`), not the
+process's: a process with no node of a level still takes part in its
+exchanges. Without MPI, or before a partition, nothing changes: the same
+loops over every node.
+
+**The same bits as one process.** `tests/test_mpi.c` solves on the whole
+tree (`tree_replicated ()`, no plan: one process's solve), keeps every
+leaf's cells, partitions the tree, solves again from zero and compares:
+cycles, residuals and every cell, bit for bit. Red-black and Jacobi read
+the other colour or the old values, and the in-block Gauss-Seidel the old
+ghosts across blocks, so the order of the blocks changes nothing.
+
+| case (every smoother; 1D on 1, 3, 13 processes, 2D on 1, 3, 4, 3D on 1, 3, 6; double and float) | checks | failed |
+|---|---|---|
+| adaptive, red-black, Jacobi, Gauss-Seidel, minlevel 1, to a tolerance | 5 x 4 | 0 |
+| uniform | 4 | 0 |
+| refined around the centre (where the curve's cuts meet), and deeper | 2 x 4 | 0 |
+| a deep corner: processes far from it hold none of its levels | 4 | 0 |
+
+Deliberate bugs, each in a copy (checks failed of 36; 1D on 3 / 4 / 13
+processes, 2D on 3 / 4, 3D on 3 / 4):
+
+| break | 1D | 2D | 3D |
+|---|---|---|---|
+| no GHOSTS exchange in `ghosts_update_level ()` | 12 / 12 / 12 | 12 / 12 | 12 / 12 |
+| no RESTRICT exchange in `ghosts_update_level ()` | 0 / 2 / 12 | 2 / 2 | 0 / 0 (2 on 6 and 7) |
+| no exchange in `tree_prolong_level ()` | 12 / 12 / 12 | 12 / 12 | 10 / 10 |
+| no RESTRICT exchange in `tree_restrict ()` | 12 / 12 / 12 | 12 / 12 | 10 / 10 |
+| `tree_prolong_level ()` on own parents only | 12 / 12 / 12 | 12 / 12 | 10 / 10 |
+| the process's depth, not the tree's (`tree_get_depth ()`) | 0 / abort / abort | abort / abort | abort / abort |
+
+An abort: a process with no leaf at the finest level skips that level's
+exchanges and the others wait for it (mpi-fork stops the run).
+
+The second break needs a cut of the curve inside a parent two levels above
+the leaves: in 3D on 3 and 4 processes no cut falls there, so the suite
+runs 3D on 6. Scaling: libb-amr `doc/scaling` (chapter "Every phase").
+
 ## Build and tests
 
     make                      # liblinear-algebra.a, 2D, as libb-amr's
-    sh tests/run.sh           # 1-3D, double and float, sanitizers
+    sh tests/run.sh           # 1-3D, double and float, sanitizers; the
+                              # MPI test on 1-13 processes (mpi-fork)
 
 The Makefile is the others' (`../lib.mk`, `DEPS := b-amr utils`): it
 builds with the `cwrap` on the PATH, which must know `face_vector` and
@@ -153,6 +206,10 @@ The smoothers' benchmark, by hand (any dimension):
 - the rate per cycle, while the residual is well above its floor;
 - `itermax` honoured;
 - second order against the continuous solution of a Poisson problem.
+
+`tests/test_mpi.c` (`-D_MPI`, libb-amr's `tree-mpi.c` and
+`tests/mpi-fork/mpi.c`, `MPI_FORK_NP` processes): the distributed solve
+against one process's, bit for bit (above).
 
 ## Not done yet
 
