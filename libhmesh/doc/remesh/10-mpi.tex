@@ -494,6 +494,156 @@ region (outlined function) on both sides, or one side in serial code.
 \end{itemize}
 The rest of H2 is done. Timings wait for the go.
 
+\subsection{H6, measured}
+\label{sec:hybrid-h6}
+
+\fn{tests/bench\_hybrid.sh}, then \fn{tests/bench\_hybrid.py} for the
+tables. H0's case (\fn{bench\_part\_remesh.c}, \fn{STEADY=10},
+\fn{STRONG=4}: 1.3\,M triangles, 10 steps of an advection and one
+remeshing iteration), three builds at \fn{-O2} with real MPI:
+\emph{before} (libhmesh at b239d47, before H1 and H2), \emph{serial}
+(now, without OpenMP), \emph{omp} (now, \fn{-fopenmp}). Each layout
+$P \times T$ ($P$ processes, $T$ threads a process) bound to $T$ cores
+a process (\fn{--map-by slot:PE=$T$ --bind-to core},
+\fn{OMP\_NUM\_THREADS=$T$}, \fn{OMP\_PLACES=cores},
+\fn{OMP\_PROC\_BIND=close}). The laptop of H0 (i9-11950H, 8 cores),
+mains power, otherwise idle, 2026-12-22; the median of three runs,
+interleaved, spread 0.3 to 2\,\%. Every run made the same operations
+(38\,466 splits, 76\,388 collapses, 77\,083 flips) and \fn{hm\_check}
+passed.
+
+\paragraph{The step, by layout.} Seconds a step; $S$ against
+\emph{serial} $1 \times 1$; MPI the processes' mean time in MPI calls,
+over the step.
+\begin{center}
+\small
+\begin{tabular}{@{}ll r r r r r r r r r r@{}}
+  \toprule
+  build & $P \times T$ & advect & ref & split & collapse & flip & smooth &
+    project & step & $S$ & MPI \\
+  \midrule
+  before & $1 \times 1$ & 1.745 & 0.468 & 0.232 & 0.462 & 0.348 & 1.277 &
+    0.882 & 5.418 & 0.99 & \\
+  serial & $1 \times 1$ & 1.699 & 0.450 & 0.237 & 0.464 & 0.351 & 1.276 &
+    0.885 & 5.377 & 1.00 & \\
+  omp & $1 \times 1$ & 1.748 & 0.463 & 0.234 & 0.464 & 0.349 & 1.281 &
+    0.880 & 5.419 & 0.99 & \\
+  omp & $1 \times 2$ & 1.307 & 0.446 & 0.236 & 0.463 & 0.349 & 1.054 &
+    0.772 & 4.618 & 1.16 & \\
+  omp & $1 \times 4$ & 1.102 & 0.460 & 0.235 & 0.466 & 0.353 & 0.937 &
+    0.723 & 4.271 & 1.26 & \\
+  omp & $1 \times 8$ & 0.994 & 0.465 & 0.236 & 0.469 & 0.352 & 0.876 &
+    0.693 & 4.085 & 1.32 & \\
+  \midrule
+  before & $8 \times 1$ & 0.484 & 0.084 & 0.120 & 0.169 & 0.157 & 0.332 &
+    0.252 & 1.597 & 3.37 & 14\,\% \\
+  serial & $8 \times 1$ & 0.482 & 0.082 & 0.120 & 0.170 & 0.157 & 0.333 &
+    0.254 & 1.597 & 3.37 & 14\,\% \\
+  omp & $8 \times 1$ & 0.483 & 0.082 & 0.120 & 0.168 & 0.156 & 0.333 &
+    0.251 & 1.590 & 3.38 & 14\,\% \\
+  omp & $4 \times 2$ & 0.552 & 0.132 & 0.176 & 0.253 & 0.227 & 0.439 &
+    0.348 & 2.130 & 2.52 & 8\,\% \\
+  omp & $2 \times 4$ & 0.743 & 0.232 & 0.274 & 0.406 & 0.353 & 0.640 &
+    0.528 & 3.175 & 1.69 & 1\,\% \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{The advection alone, phase by phase} (\fn{bench\_advect.c},
+one process on cores $0 \ldots T-1$, M0's largest cases): ns a point a
+step, the step in ms, $S$ against the serial build.
+\begin{center}
+\small
+\begin{tabular}{@{}ll r r r r r r r r r r@{}}
+  \toprule
+  & build, $T$ & cache & ghosts & displace & candid. & move & cut & write &
+    edges & ms & $S$ \\
+  \midrule
+  2D, $L = 15$ & serial & 31.3 & 1158 & 259.7 & 301.5 & 3.3 & 350.1 &
+    203.4 & 99.2 & 2382 & 1.00 \\
+  988\,k points & omp, 1 & 31.5 & 1553 & 253.5 & 295.6 & 3.4 & 340.9 &
+    207.5 & 94.4 & 2750 & 0.87 \\
+  & omp, 2 & 32.8 & 903 & 126.3 & 268.8 & 3.4 & 290.7 & 108.7 & 52.6 &
+    1764 & 1.35 \\
+  & omp, 4 & 32.5 & 634 & 70.5 & 256.8 & 3.4 & 253.8 & 59.4 & 31.3 &
+    1327 & 1.80 \\
+  & omp, 8 & 32.0 & 575 & 37.1 & 249.9 & 3.4 & 242.9 & 37.7 & 19.6 &
+    1185 & 2.01 \\
+  \midrule
+  3D, $L = 5$ & serial & 43.8 & 177.0 & 479.6 & 659.9 & 3.8 & 1385 &
+    278.6 & 207.0 & 4320 & 1.00 \\
+  1.34\,M points & omp, 1 & 43.9 & 196.2 & 480.1 & 658.4 & 3.9 & 1354 &
+    277.2 & 207.0 & 4304 & 1.00 \\
+  & omp, 2 & 45.2 & 113.8 & 240.7 & 619.0 & 3.8 & 961.0 & 151.9 & 108.9 &
+    3001 & 1.44 \\
+  & omp, 4 & 45.8 & 81.0 & 129.2 & 600.2 & 3.9 & 775.6 & 99.0 & 62.5 &
+    2401 & 1.80 \\
+  & omp, 8 & 45.6 & 59.4 & 64.8 & 588.1 & 3.8 & 672.1 & 86.5 & 36.0 &
+    2081 & 2.08 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+(\emph{leaves}, under 2\,ns, left out.)
+
+\paragraph{What it says.}
+\begin{itemize}
+  \item \emph{H2's reshaping costs nothing on one thread.}
+    \emph{serial} $1 \times 1$ takes 5.377\,s a step, \emph{before}
+    5.418 (0.8\,\% less, about the spread); $8 \times 1$ is 1.597 in
+    both. \emph{omp} on one thread: 5.419, the same.
+  \item \emph{Threads in one process gain little: 1.32 on 8.} The calls
+    that change the topology are serial (ref, split, collapse, flip:
+    1.52\,s, 37\,\% of the step on 8 threads). The threaded calls gain
+    1.76 (advection), 1.46 (smoothing), 1.27 (projection) on 8 threads,
+    far from 8.
+  \item \emph{The moves, not the targets, are the smoothing and the
+    projection.} If the targets scaled perfectly, $t + m = T_1$ and $t/8
+    + m = T_8$ give the moves $m$: 0.82 of the smoothing's 1.28\,s (64\,\%)
+    and 0.67 of the projection's 0.88 (76\,\%). They are
+    \fn{part\_moves}'s rounds, serial (section~\ref{sec:hybrid-h1}): even
+    on one process the bench's mesh is partitioned, with keys, rounds and
+    \fn{hm\_vertex\_move}'s cell checks.
+  \item \emph{In the advection, the per-point and per-cell loops scale;
+    the rest does not.} The displacement goes 7.4 times faster on 8
+    threads (2D and 3D), the long edges 5 to 6, the write 3 to 5. The
+    candidates barely move (1.1 to 1.2): their time is the binning
+    (\fn{grid\_bin}) and the serial fill of the cell map, not
+    \fn{grid\_cells}. The cut cells gain 1.4 (2D) to 2.1 (3D), with the
+    same serial binning and fill.
+  \item \emph{libb-amr's ghost update is slower with \fn{-fopenmp} on one
+    thread}: 1553 against 1158\,ns a point in 2D (34\,\% more), 196
+    against 177 in 3D (11\,\%). Its loops (\fn{block-ghosts-impl.h},
+    \fn{schedule (dynamic)} by block) pay for OpenMP even alone; in the
+    2D advection that makes \fn{-fopenmp} on one thread 13\,\% slower
+    than the serial build. On 8 threads the update gains 2.0 (2D) to
+    3.0 (3D) over the serial build: bound by memory
+    (\fn{libb-amr/doc/scaling}, chapter 3).
+  \item \emph{On this laptop pure MPI wins}: $8 \times 1$ 3.38, $4 \times
+    2$ 2.52, $2 \times 4$ 1.69, $1 \times 8$ 1.32. Processes divide
+    every call, threads only the threaded loops; MPI takes 14\,\% of the
+    step at $8 \times 1$, 8\,\% at $4 \times 2$, 1\,\% at $2 \times 4$,
+    so threads save MPI time but lose more in the serial code. As H0
+    expected: here the gain of threads would be memory, which this case
+    does not need.
+\end{itemize}
+
+\paragraph{What follows.} Before H3 to H5 (the topology, 37\,\% on 8
+threads), the larger serial parts H2 left:
+\begin{enumerate}
+  \item the moves of \fn{part\_moves}: 0.82\,s of smoothing and
+    0.67\,s of projection a step on one process, more than split, flip
+    and collapse together (1.04\,s). Threads need the shared leaf memo,
+    the send buffers, the keys of shared neighbours and
+    \fn{M->generation} changed (section~\ref{sec:hybrid-h1});
+  \item the advection's binning and cell-map fill (\fn{grid\_bin},
+    \fn{cellmap\_fill}): the candidates and most of the cut phase;
+  \item \fn{hm\_ref\_new} (0.46\,s, serial);
+  \item libb-amr's ghost update on one thread with \fn{-fopenmp} (a
+    libb-amr change: the user's call).
+\end{enumerate}
+The bound of section~\ref{sec:hybrid-h0} is far: threads gain where the
+step is threaded, and the moves and the binning are not yet.
+
 \subsection{Open choices}
 
 \begin{enumerate}

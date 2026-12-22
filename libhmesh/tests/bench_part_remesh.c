@@ -45,6 +45,10 @@
 .. with the volume kept; REMESH_IT iterations, 1 by default), its counts
 .. and unbalanced volume printed.
 ..
+.. The setup line ends with threads=T: OpenMP's threads a process (1
+.. without -fopenmp); the hybrid runs of doc/remesh.tex, H6
+.. (tests/bench_hybrid.sh).
+..
 .. In the steady case each call of each step is timed too (after a
 .. barrier, the slowest process; and the mean time inside MPI), and
 .. summed over the steps: one line a call at the end, "steady op=..."
@@ -84,6 +88,9 @@
 #include "hmesh-mpi.h"
 #include "hmesh-remesh.h"
 #include "hmesh-mpi-impl.h"          /* P->recoloured, P->ncolour */
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #ifdef BENCH_DEFERRED
 # include "hmesh-mpi-impl.h"   /* P->deferred: one refresh, timed alone */
 #endif
@@ -466,6 +473,16 @@ static void stop (Mark * k, const char * name, long made)
   fflush (stdout);
 }
 
+/* OpenMP's threads a process: 1 without -fopenmp */
+static int bench_threads (void)
+{
+#ifdef _OPENMP
+  return omp_get_max_threads ();
+#else
+  return 1;
+#endif
+}
+
 int main (int argc, char ** argv)
 {
   const char * s = getenv ("TRI");
@@ -525,9 +542,9 @@ int main (int argc, char ** argv)
   PMPI_Allreduce (&own, &all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
   if (rank == 0)
     printf ("npe=%d setup=%.2f depth=%d h=%.5f L=%.5f tri_per_process=%.0f "
-            "strong=%d leaves=%d marching=%ld even=%ld tops=%ld\n", npe,
-            now () - t0, depth, h, L, tri, strong, nleaves, marching, even,
-            all);
+            "strong=%d leaves=%d marching=%ld even=%ld tops=%ld "
+            "threads=%d\n", npe, now () - t0, depth, h, L, tri, strong,
+            nleaves, marching, even, all, bench_threads ());
 
   if (getenv ("STEADY")) {
     /* the steady case: remeshed to L' = 0.6 L first (three iterations),

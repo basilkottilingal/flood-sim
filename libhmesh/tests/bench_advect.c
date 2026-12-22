@@ -36,6 +36,9 @@
 #include "block-ghosts.h"
 #include "hmesh-tree.h"
 #include "hmesh-vof.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #define D HM_DIMENSION
 
@@ -258,6 +261,11 @@ static void bench (int L)
 
 int main (int argc, char ** argv)
 {
+  int threads = 1;
+#ifdef _OPENMP
+  threads = omp_get_max_threads ();
+#endif
+  printf ("threads %d\n", threads);
   printf ("ns a point a step:   cache  ghosts  leaves displace  candid"
           "    move     cut   write   edges\n");
   if (argc < 2) {
