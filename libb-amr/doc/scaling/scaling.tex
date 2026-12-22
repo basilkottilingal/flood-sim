@@ -1135,7 +1135,7 @@ update for 2\,048 conditions applied, and takes 23\,\% of the update
     legend style={font=\scriptsize, draw=none, at={(0.5,1.03)},
       anchor=south, legend columns=2}, legend cell align=left,
     nodes near coords, nodes near coords style={font=\scriptsize},
-    every node near coord/.append style={/pgf/number format/fixed,
+    every node near coord/.append style={/pgf/number format/fixed zerofill,
       /pgf/number format/precision=1}]
   \addplot[fill=blue!35, draw=blue!60!black] coordinates
     {(22.2,copies) (18.1,restriction) (5.6,prolongation) (3.3,walls)};
@@ -1414,7 +1414,7 @@ the parent is read.
     legend style={font=\scriptsize, draw=none, at={(0.98,0.98)},
       anchor=north east}, legend cell align=left,
     nodes near coords, nodes near coords style={font=\tiny},
-    every node near coord/.append style={/pgf/number format/fixed,
+    every node near coord/.append style={/pgf/number format/fixed zerofill,
       /pgf/number format/precision=0}]
   \addplot[fill=gray!35, draw=gray!70!black] coordinates
     {(base,200) (m32,239) (float,140) (uniform,144)};
@@ -1440,7 +1440,7 @@ against measured.}
     legend style={font=\scriptsize, draw=none, at={(0.02,0.98)},
       anchor=north west}, legend cell align=left,
     nodes near coords, nodes near coords style={font=\tiny},
-    every node near coord/.append style={/pgf/number format/fixed,
+    every node near coord/.append style={/pgf/number format/fixed zerofill,
       /pgf/number format/precision=0}]
   \addplot[fill=gray!35, draw=gray!70!black] coordinates
     {(base,21.2) (m32,25.2) (m64,35.5) (float,14.8) (uniform,15.2)};
@@ -1528,7 +1528,7 @@ prolongation of every scalar into 4 children, \fn{divide\_leaf\_ghosts
     legend style={font=\scriptsize, draw=none, at={(0.5,1.03)},
       anchor=south, legend columns=2}, legend cell align=left,
     nodes near coords, nodes near coords style={font=\scriptsize},
-    every node near coord/.append style={/pgf/number format/fixed,
+    every node near coord/.append style={/pgf/number format/fixed zerofill,
       /pgf/number format/precision=1}]
   \addplot[fill=blue!35, draw=blue!60!black] coordinates
     {(67.8,{level ghosts}) (12.6,wavelets) (2.6,refine) (3.4,coarsen)
@@ -2088,6 +2088,81 @@ after the adaptation.
     neighbour's work.
 \end{itemize}
 
+\subsection{After the family layout: what MPI takes}
+\label{ph:sec:ghosts-family}
+
+A family's $2^d$ blocks now share one array with one ghost frame
+(chapter~\ref{ch:ops}, and libb-amr's README, ``A family's blocks in one
+array''): the ghosts a child has towards a sibling are the sibling's own
+cells, and are never copied. The same benchmark was run again, the
+commit before and the new code alternately, level 11 (7.07\,M cells),
+50 calls, the median of 3 runs, real MPI, every process pinned to a core,
+the CPU free (runs in \texttt{runs-2026-12-19/family/}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=10pt, width=0.7\linewidth, height=5.5cm,
+  ymin=0, ylabel={s, 50 calls}, xlabel={processes},
+  symbolic x coords={1,2,4,8}, xtick=data,
+  nodes near coords, nodes near coords style={font=\scriptsize},
+  every node near coord/.append style={/pgf/number format/fixed zerofill,
+    /pgf/number format/precision=2},
+  legend style={at={(0.98,0.98)}, anchor=north east, font=\small},
+  enlarge x limits=0.2]
+\addplot[fill=gray!40] coordinates {(1,3.79) (2,2.52) (4,2.41) (8,2.54)};
+\addplot[fill=blue!50] coordinates {(1,3.29) (2,2.03) (4,1.85) (8,2.00)};
+\addlegendentry{before}
+\addlegendentry{now}
+\end{axis}
+\end{tikzpicture}
+\caption{The ghost update before and after the family layout, strong,
+  2D, level 11.}
+\label{ph:fig:ghosts-family}
+\end{figure}
+
+\begin{center}
+\small
+\begin{tabular}{@{}r r r r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{update (s)} & \multicolumn{2}{c}{in MPI calls, now (s)}
+  & exchange, now (s) & sent \\
+  \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+  $p$ & before & now & mean & slowest & mean (slowest) & MB a process a call \\
+  \midrule
+  1 & 3.79 & 3.29 & -- & -- & -- & -- \\
+  2 & 2.52 & 2.03 & 0.016 (1\,\%) & 0.018 & -- & 1.4 \\
+  4 & 2.41 & 1.85 & 0.062 (3\,\%) & 0.096 & -- & 2.3 \\
+  8 & 2.54 & 2.00 & 0.25 (12\,\%) & 0.43 (21\,\%) & 0.40 (0.57) & 2.8 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent ``In MPI calls'' is the time inside \fn{MPI\_Isend},
+\fn{MPI\_Irecv} and the waits; ``exchange'' adds packing and unpacking
+(it includes the MPI time, it is not added to it). The bytes sent are
+exactly those of before: the regions sent did not change.
+
+\begin{itemize}
+  \item \textbf{MPI does not take the bandwidth.} On 8 processes all of
+    them send 1.14\,GB in the 50 calls, about 0.6\,GB/s over the phase,
+    a few per cent of what the bus moves. The traffic is local: the
+    fill, the restriction and the prolongation inside each process's
+    blocks.
+  \item \textbf{The gain is all local work}: 13\,\% on 1 process, 19 to
+    23\,\% on 2 to 8, with the same bytes sent. So MPI's share grew, from
+    about 9\,\% of the call on 8 to 12\,\%.
+  \item \textbf{The time is flat from 4 processes on}, as before: the
+    processes share one bus (section~\ref{ph:sec:says}), and on 8 the
+    waits grow. They are waits, not transfers: the bytes a process
+    sends range from 68 to 258\,MB, and the slowest process (0.43\,s in
+    MPI against a mean of 0.25) holds up the others.
+  \item \textbf{What would help MPI}, then: the bytes each process sends
+    balanced, not only its leaves, or the interior's work overlapped with
+    the waits. Fewer bytes would help least.
+\end{itemize}
+
 % ----------------------------------------------------------------------
 \section{The adaptation}
 \label{ph:sec:adapt}
@@ -2344,6 +2419,11 @@ A cluster run (nodes with their own buses) is what would show the
 distribution's own limits.
 
 % ======================================================================
+\input{memory}
+
+% ======================================================================
+\input{placement}
+
 \chapter{Published scaling of other AMR codes, for a future comparison}
 \label{ch:others}
 
@@ -2647,6 +2727,57 @@ page does not split it). Splitting a
 small problem over many processes costs memory as well as efficiency
 (0.29 there).
 
+\textbf{MPI with threads: hybrid runs at the largest scale.} What AMR
+codes report when each process also runs threads (OpenMP, or their own),
+looked up on 2026-12-22 for chapter~\ref{ch:placement}. Unlike the rest
+of this chapter, these numbers are read from the papers' abstracts and
+summaries, not from their figures; a comparison would read the figures
+first.
+\begin{center}
+\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}p{0.3\textwidth}>{\raggedright\arraybackslash}p{0.2\textwidth}>{\raggedright\arraybackslash}p{0.25\textwidth}@{}}
+  \toprule
+  code & largest run found & model & what it shows \\
+  \midrule
+  Uintah (task-based AMR; fluid--structure, combustion) & 700\,k CPU
+    cores, fluid--structure interaction (Meng, 2014); 768\,k cores on
+    Mira (Blue Gene/Q), stencil and particle problems & MPI and threads,
+    tasks run out of order & the threaded runtime is what scaled: the
+    earlier MPI-only code ran its tasks in a fixed order and scaled less.
+    Later with Kokkos: 442\,368 threads on 1\,728 Knights Landing
+    processors \\
+  waLBerla (blocks, lattice Boltzmann, AMR) & all 458\,752 cores of
+    JUQUEEN (Blue Gene/Q), weak, pure MPI against MPI and OpenMP; its
+    AMR paper: 3.7 trillion unknowns on 458\,752 processes & both: OpenMP
+    threads in each process when asked & the full machine both ways; the
+    AMR paper's abstract does not say whether it used threads \\
+  Nyx (AMReX; cosmology) & weak, 48 to 49\,152 cores of Hopper (Cray
+    XE6), time up by under 50\,\% over 1\,000 times the cores & MPI over
+    boxes, OpenMP over tiles in a box & its authors: pure MPI can be
+    significantly faster than hybrid at small to moderate counts \\
+  Castro (AMReX; astrophysics) & weak, Summit, CPU and GPU nodes & MPI
+    and OpenMP with tiles (many-core chips), now GPUs & GPU nodes about
+    10 times a CPU node, both weak-scaling well \\
+  ForestClaw (on p4est) & 16\,384 cores & MPI only against MPI and
+    OpenMP & both measured, at moderate scale \\
+  RAMSES (octree AMR; astrophysics) & (core counts not found) & the
+    original MPI only, one rank a core; OMP-RAMSES (Horizon Run 5),
+    RAMSES-yOMP (NewCluster) add OpenMP in each rank & threads added for
+    production runs \\
+  \bottomrule
+\end{tabular}
+\end{center}
+p4est's 220\,k cores (above) and Basilisk's runs are pure MPI. Nothing
+was found for Basilisk or Gerris with threads.
+
+What they share. Threads pay at the largest scale and on many-core
+nodes (Blue Gene/Q, Knights Landing): fewer processes hold fewer copies
+of the metadata and ghost data, and send fewer, larger messages. At
+moderate counts pure MPI is as fast or faster (Nyx). And the threaded
+share is large: Uintah threads whole tasks, the AMReX codes every box's
+tiles. For libb-amr and libhmesh that is chapter~\ref{ch:placement}'s
+bound: threads gain only where most of a step is threaded.
+
 \textbf{What they measure is not the same.} Basilisk's runs are a
 solver on a uniform tree; p4est's are the mesh operations alone (no
 field, no ghost values), the closest to libb-amr's \fn{adapt\_wavelet
@@ -2683,6 +2814,33 @@ are not given rather than guessed.
     clustering algorithms for structured AMR, J. Parallel Distrib.
     Comput., 2006 (read: the preprint UCRL-JRNL-216580, 2005; section
     4.4, Fig.~7, Tables 3 and 4).
+\end{itemize}
+Hybrid runs (abstracts and summaries, 2026-12-22):
+\begin{itemize}
+  \item Q. Meng, PhD thesis (the Uintah runtime), University of Utah,
+    2014,\\
+    \url{https://sci.utah.edu/publications/Men2014c/Qingyu_Meng_PhDThesis2014.pdf}.
+  \item Uintah: an integrated approach to scaling task-based runtime
+    systems, OSTI 1755953, \url{https://www.osti.gov/biblio/1755953};
+    and the Kokkos port on Knights Landing, UUSCI-2019-001,
+    \url{https://www.sci.utah.edu/publications/Hol2019a/UUSCI-2019-001.pdf}.
+  \item M. Bauer et al., waLBerla: a block-structured high-performance
+    framework for multiphysics simulations, Comput. Math. Appl., 2021,
+    arXiv:1909.13772.
+  \item F. Schornbaum, U. R\"ude, Extreme-scale block-structured
+    adaptive mesh refinement, SIAM J. Sci. Comput. 40(3), C358--C387,
+    2018, arXiv:1704.06829.
+  \item A. S. Almgren, J. B. Bell, M. J. Lijewski, Z. Luki\'c, E. Van
+    Andel, Nyx: a massively parallel AMR code for computational
+    cosmology, Astrophys. J. 765, 39, 2013, arXiv:1301.4498.
+  \item A. Almgren et al., Castro: current and future developments,
+    arXiv:1910.12578; M. Zingale et al., the AMReX astrophysics suite,
+    arXiv:1711.06203.
+  \item C. Burstedde, D. Calhoun, K. Mandli, A. R. Terrel, ForestClaw:
+    hybrid forest-of-octrees AMR for hyperbolic conservation laws,
+    arXiv:1308.1472.
+  \item cuRAMSES (on RAMSES's MPI-only design and its OpenMP variants),
+    arXiv:2604.06035.
 \end{itemize}
 
 \end{document}

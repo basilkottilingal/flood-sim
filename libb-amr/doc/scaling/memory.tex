@@ -1,0 +1,386 @@
+% memory.tex: the memory system, copies and the network, discussed after
+% the family layout (2026-12-19); \input by scaling.tex.
+\chapter{Copies, the memory bus and the network: a discussion (2026-12-19)}
+\label{ch:memory}
+
+The ghost update is bound by memory (chapter~\ref{ch:profile}); after
+the family layout the bytes MPI sends are a small share of its traffic
+(section~\ref{ph:sec:ghosts-family}). This chapter sets down what was
+discussed then: how a copy uses the memory bus, how blocks with ghosts
+compare with a tree of cells (Basilisk), what could be done, whether it
+still pays on machines with more bandwidth, and how a cluster's network
+shares a node's memory. Measured numbers are this laptop's; numbers
+said to be \emph{typical} are from vendors' figures, not measured here.
+
+\textbf{The laptop}: Intel i9-11950H, 8 cores (16 threads), 48\,KB of L1
+and 1.25\,MB of L2 a core, 24\,MB of L3 shared by all; AVX-512, ERMS and
+FSRM (fast \fn{rep movsb}); glibc 2.39; Open MPI 4.1 with the shared
+memory transport \fn{vader}.
+
+% ----------------------------------------------------------------------
+\section{How a copy uses the bus}
+\label{mem:sec:memcpy}
+
+\textbf{glibc chooses by size.} \fn{memcpy} is picked once when the
+program starts, for the CPU; each call then branches on its size. The
+thresholds are set from the caches (\fn{ld.so --list-tunables}):
+
+\begin{center}
+\small
+\begin{tabular}{@{}l l l@{}}
+  \toprule
+  size & how & in libb-amr \\
+  \midrule
+  up to 32\,B & two overlapping vector loads and stores & a ghost strip 2 cells wide (16\,B) \\
+  up to about 256\,B & a few vector loads and stores, unrolled & a ghost row of 16 doubles (128\,B) \\
+  up to 2112\,B & a vector loop & \\
+  2112\,B to 13.25\,MB & \fn{rep movsb}: microcode moving whole lines & an MPI message (about 110\,KB) \\
+  above 13.25\,MB & non-temporal stores, past the caches & none in our runs \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{The bus moves lines of 64 bytes, not bytes.} A core never reads
+DRAM itself: lines come into L1, L2, L3, and the memory controller moves
+whole lines.
+\begin{itemize}
+  \item Reading the source: a line from DRAM each 64 bytes, unless it is
+    in a cache.
+  \item Writing the destination: a store needs the line in the core's
+    cache and owned by it. If it is not there, the line is first
+    \emph{read} from DRAM (read for ownership), changed, and
+    \emph{written back} when evicted.
+  \item So copying $N$ bytes not in cache moves about $3N$ on the bus:
+    the source, the read for ownership, the write back. Non-temporal
+    stores skip the read for ownership ($2N$); a copy from cache costs
+    the bus nothing.
+\end{itemize}
+
+\textbf{Small pieces cost more.} A strip of 16 bytes still costs a whole
+line to read and another to own and write back: up to 8 times its
+bytes. Its rows are a row's stride apart, so the prefetcher (which
+fetches the next lines of a stream) helps less, and a line can wait the
+whole latency of DRAM. This is why the sibling copies cost more than
+their share of ghost cells (47\,\%), and why the family layout saved
+13 to 23\,\% of the update.
+
+\textbf{One core cannot fill the bus; a few can.} A core waits on 10 to
+12 missing lines at a time; at 80 to 100\,ns each that is 10 to
+15\,GB/s, whatever DRAM could give. All cores share the memory
+controller (two DDR4-3200 channels, 51\,GB/s on paper, if that is what
+this laptop has; not checked): 3 or 4 cores copying fill it, and more
+wait in its queue. That is the flat time from 4 processes on, and the
+control runs (8 copies of one process 5.7 to 6.9 times slower each).
+
+\textbf{MPI in one node is \fn{memcpy} too.} \fn{vader} copies a sent
+message into a shared segment and out of it: two copies, about $6N$ on
+the bus from cold. For large messages it can read the sender's memory
+once (\fn{process\_vm\_readv}) if the system allows it (not checked). The
+0.6\,GB/s MPI sends on 8 processes are 2 to 4\,GB/s on the bus: still a
+small share; the local fill, restriction and prolongation are the rest.
+
+% ----------------------------------------------------------------------
+\section{Blocks with ghosts, or a tree of cells}
+\label{mem:sec:cells}
+
+A block-structured tree pays for ghosts with copies. A tree of cells,
+as Basilisk's, stores every cell's scalars in the cell's own record and
+reads a neighbour through the level's index (\fn{val(s,1,0)}): nothing
+to copy between cells of one level. The family layout does the same for
+siblings now.
+
+\textbf{What Basilisk still pays:}
+\begin{enumerate}
+  \item ghosts at level jumps: it keeps halo cells around refined
+    regions and fills them by restriction and prolongation on every
+    \fn{boundary ()}, as libb-amr does; stored in the tree, not in a
+    padding, but the same arithmetic and the same traffic;
+  \item MPI: halos packed, sent and unpacked, as here;
+  \item every neighbour read is indirect: a few dependent loads through
+    the index, and \fn{allocated ()} checks near holes; the compiler
+    cannot vectorize it. All of a cell's scalars sit together, so a
+    loop reading 2 of 20 scalars drags whole records through the cache.
+\end{enumerate}
+Basilisk pays at every stencil read; libb-amr pays in one pass of mostly
+contiguous copies, then reads directly and vectorized. That is why block
+codes are usually faster a cell; the price is the ghost pass.
+
+\textbf{More scalars: more copies, in proportion.} A scalar's ghosts are
+a fixed part of its field: 0.27 in 2D and 0.42 in 3D ($m = 16$, family
+layout). The stencil's work grows with the scalars too, so the share of
+the ghosts in a step stays about the same. It grows only if a step
+updates a scalar more often (the multigrid: 770 exchanges a cycle).
+
+What is not known yet is the share of the ghost update in a real
+solver's step: it decides what any change below is worth.
+
+% ----------------------------------------------------------------------
+\section{What could be done}
+\label{mem:sec:scopes}
+
+In the order of what they are likely to give:
+\begin{enumerate}
+  \item \textbf{Fill only what the stencil reads.} cwrap sees every
+    \fn{s[i,j]} of a \fn{foreach}, so it knows each scalar's reach. Most
+    loops need one layer, not two, and many one axis only (an
+    $x$ flux needs no $y$ ghosts; a cross stencil no corners; in 3D the
+    edges and corners are a large part of the frame). Half the traffic
+    or less, with no new syntax (the reach is inferred, as Basilisk does
+    to choose which fields need \fn{boundary ()}). It changes what
+    \fn{ghosts\_update} promises: the user's decision.
+  \item \textbf{Fill a block's ghosts just before computing it.} A
+    \fn{foreach} would fill each block's ghosts, then compute it, while
+    the neighbours' interiors are in L2 (1.25\,MB a core): the copies
+    move cache traffic, not bus traffic, and the read for ownership
+    goes. The coarse level is still made before the fine level's ghosts;
+    MPI ghosts still arrive before the loop (their unpack can overlap
+    the interior's work).
+  \item \textbf{Several scalars in one pass.} The neighbour lookup is
+    already shared (\fn{ghosts\_update\_list}); a solver's fields side by
+    side in a block (each field's cells still together, so loops still
+    vectorize) make each copy $k$ times longer and contiguous.
+  \item \textbf{Read cousins directly}, as Basilisk does: a table of
+    neighbour pointers a block, the boundary band read through it. The
+    band is large: with a reach of 2 and $m = 16$, 44\,\% of a block's
+    cells in 2D and 58\,\% in 3D lose direct, vectorized reads, and
+    cwrap emits two versions of every loop. Only if 1 and 2 fall short.
+  \item \textbf{Larger units} (larger blocks, an array a uniform patch):
+    fewer boundaries; $m = 32$ gave nothing measured
+    (chapter~\ref{ch:profile}). Last.
+\end{enumerate}
+\textbf{Proposed}: first a small bench (a second-order finite-volume
+step on $k = 1, 4, 8, 16$ scalars, 2D and 3D, the fill timed apart from
+the step), then 1 and 2 together; 4 in reserve.
+
+% ----------------------------------------------------------------------
+\section{Filling in cache, on machines with more bandwidth}
+\label{mem:sec:faster}
+
+\textbf{The gain is a share of the bytes, so it stays.} Estimated a
+scalar and an update, data not in cache: the separate ghost pass moves
+about $3 \times$ the ghosts, the stencil about $2 \times$ the field (read
+and write). With ghosts 0.42 of the field in 3D and 0.27 in 2D:
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r@{}}
+  \toprule
+  & ghost pass (fields) & stencil (fields) & ghost share of the traffic \\
+  \midrule
+  2D, $m = 16$ & $3 \times 0.27 = 0.81$ & 2 & about 30\,\% \\
+  3D, $m = 16$ & $3 \times 0.42 = 1.26$ & 2 & about 40\,\% \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\noindent If a step is bound by memory, filling in cache removes most of
+that share at any bandwidth: twice the bandwidth makes both passes twice
+as fast. Estimates; the bench above would measure them.
+
+\textbf{More bandwidth, not more a core.} A server has more channels and
+more cores. A typical 64-core socket with 12 channels of DDR5-4800
+(461\,GB/s) gives about 7\,GB/s a core when every core works; this laptop
+gives about 5 to 6. Arithmetic has grown faster than memory bandwidth
+for decades: a finite-volume update does 0.1 to 1 operation a byte, a
+CPU needs about 10 a byte before arithmetic is the limit.
+
+\textbf{More than bandwidth.} Data in L2 comes in about 15 cycles, from
+DRAM in about 300; a byte from DRAM costs far more energy; a pass not
+made leaves the queue to the others (and to MPI's copies).
+
+\textbf{Where it gives less:}
+\begin{itemize}
+  \item a part that fits in cache (many processes, a small part each):
+    the separate pass is from cache already;
+  \item a step bound by arithmetic: a heavy flux (the multilayer
+    solver's Riemann solver) does more a byte. On a CPU it is likely
+    still bound by memory; on the RTX card FP64 runs at 1/64 of FP32 and
+    double is bound by arithmetic: there float is the lever;
+  \item its cost: the level order stays, MPI ghosts come first, and
+    cwrap's generated loops are more complex.
+\end{itemize}
+
+\textbf{On GPUs it is the rule.} With HBM (1 to 3\,TB/s) the practice
+is the same idea, further: read a block and its halo into shared memory
+once, compute from there, write the result only, in one kernel (each
+kernel is a trip through global memory). A GPU code can keep no stored
+ghosts at all, reading the halo from the neighbours' arrays (the family
+layout gives the siblings' part free); \fn{gpu\_cells} and
+\fn{block\_table ()} are where it would go.
+
+% ----------------------------------------------------------------------
+\section{One node and several: what the network shares}
+\label{mem:sec:network}
+
+Figure~\ref{mem:fig:node} draws a typical server node with two sockets,
+figure~\ref{mem:fig:nodes} several nodes on a network. The laptop is one
+socket of the first: 8 cores, one L3, one memory controller with two
+channels, no socket link, no NIC.
+
+\begin{figure}[p]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\small,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=2pt},
+  core/.style={box, fill=gray!12, minimum width=1.35cm, minimum height=0.85cm, font=\scriptsize},
+  dimm/.style={box, fill=green!10, minimum width=1.25cm, minimum height=0.6cm, font=\scriptsize}]
+  \foreach \s/\x in {0/0, 1/9}
+  {
+    \draw[rounded corners=4pt, thick] (\x, 2.6) rectangle (\x + 7, 7.4);
+    \node[anchor=north west, font=\small\bfseries] at (\x + 0.1, 7.38) {socket \s};
+    \foreach \k in {0, 1, 2, 3}
+      \node[core] at (\x + 1.05 + 1.65*\k, 6.3) {core\\L1, L2};
+    \node[box, fill=orange!15, minimum width=6.4cm, minimum height=0.6cm]
+      at (\x + 3.5, 5.0) {L3, shared by the socket's cores};
+    \node[box, fill=blue!10, minimum width=6.4cm, minimum height=0.6cm]
+      at (\x + 3.5, 3.6) {memory controllers};
+    \foreach \k in {0, 1, 2, 3}
+    {
+      \draw[very thick, green!50!black] (\x + 1.05 + 1.65*\k, 3.3) -- (\x + 1.05 + 1.65*\k, 1.3);
+      \node[dimm] at (\x + 1.05 + 1.65*\k, 1.0) {DRAM};
+      \draw (\x + 1.05 + 1.65*\k, 5.85) -- (\x + 1.05 + 1.65*\k, 5.3);
+    }
+    \draw (\x + 3.5, 4.7) -- (\x + 3.5, 3.9);
+  }
+  \node[font=\scriptsize, align=center] at (3.5, 0.25)
+    {DRAM channels: 8--12 a socket, about 38\,GB/s each (DDR5-4800)};
+  \node[font=\scriptsize, align=center] at (12.5, 0.25)
+    {each socket's memory is local to it (NUMA)};
+  % socket link
+  \draw[<->, very thick, red!60!black] (7, 5.0) -- (9, 5.0);
+  \node[font=\scriptsize, align=center, red!60!black] at (8, 4.45)
+    {socket link\\(UPI, IF)\\20--30\,GB/s\\a link};
+  % PCIe and NIC
+  \node[box, fill=purple!12, minimum width=1.6cm, minimum height=0.7cm] (nic) at (8, 8.4) {NIC};
+  \draw[very thick, purple!70!black] (6.2, 7.4) |- (nic.west);
+  \node[font=\scriptsize, purple!70!black, anchor=south] at (5.2, 8.45) {PCIe 5 x16, about 64\,GB/s};
+  \draw[->, very thick, purple!70!black] (nic.east) -- (10.6, 8.4)
+    node[right, font=\scriptsize, align=left] {to the network\\25--50\,GB/s (200--400\,Gb/s)};
+  % paths
+  \draw[->, dashed, thick, red] (1.05, 5.85) .. controls (0.35, 4.3) .. (0.6, 1.35);
+  \draw[->, dashed, thick, red] (1.5, 1.35) .. controls (2.6, 3.0) and (2.5, 4.4) .. (2.7, 5.85);
+  \node[font=\scriptsize, red, align=left, anchor=west] at (-0.05, 2.15) {\textbf{a}};
+  \draw[->, dashed, thick, blue] (5.95, 1.35) .. controls (6.85, 2.5) and (6.85, 6.9) .. (6.2, 7.4);
+  \node[font=\scriptsize, blue] at (6.75, 2.1) {\textbf{b}};
+\end{tikzpicture}
+\caption{One server node, typical (not measured here). Every core has
+  its L1 and L2; the cores of a socket share an L3 and the memory
+  controllers, which drive the socket's DRAM channels. \textbf{a} (red):
+  MPI between two ranks of a node is a \fn{memcpy}, through the L3 and,
+  past the cache, the DRAM channels. \textbf{b} (blue): the network card
+  reads and writes the same DRAM by DMA, through the same controllers and
+  PCIe. A rank on socket 1 reaches socket 0's memory and the NIC through
+  the socket link.}
+\label{mem:fig:node}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\small,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=2pt}]
+  \node[box, fill=purple!8, minimum width=5cm, minimum height=0.7cm] (sw) at (7.5, 6.2)
+    {switch (or a tree of them: leaves and spines)};
+  \foreach \n/\x in {0/0, 1/4, 2/8, 3/12}
+  {
+    \draw[rounded corners=4pt, thick] (\x, 0) rectangle (\x + 3, 3.6);
+    \node[anchor=north west, font=\small\bfseries] at (\x + 0.1, 3.58) {node \n};
+    \node[box, fill=gray!12, minimum width=1.1cm, minimum height=0.8cm, font=\scriptsize]
+      (s0\n) at (\x + 0.8, 2.2) {socket 0\\cores, L3};
+    \node[box, fill=gray!12, minimum width=1.1cm, minimum height=0.8cm, font=\scriptsize]
+      (s1\n) at (\x + 2.2, 2.2) {socket 1\\cores, L3};
+    \node[box, fill=green!10, minimum width=1.1cm, minimum height=0.5cm, font=\scriptsize]
+      (m0\n) at (\x + 0.8, 0.6) {DRAM};
+    \node[box, fill=green!10, minimum width=1.1cm, minimum height=0.5cm, font=\scriptsize]
+      (m1\n) at (\x + 2.2, 0.6) {DRAM};
+    \draw[very thick, green!50!black] (s0\n) -- (m0\n);
+    \draw[very thick, green!50!black] (s1\n) -- (m1\n);
+    \node[box, fill=purple!12, minimum width=0.9cm, minimum height=0.45cm, font=\scriptsize]
+      (nic\n) at (\x + 0.8, 4.4) {NIC};
+    \draw[purple!70!black, thick] (s0\n) -- (nic\n);
+    \draw[purple!70!black, very thick] (nic\n) -- (sw);
+  }
+  % the path of one ghost exchange between nodes
+  \draw[->, thick, blue, dashed] (m00.west) .. controls (-0.7, 1.2) and (-0.7, 4.0) .. (nic0.west)
+    node[pos=0.5, left, font=\scriptsize, align=right] {1, 2};
+  \draw[->, thick, blue, dashed] (nic0.north) .. controls (1.5, 6.4) .. (sw.west)
+    node[pos=0.5, above, font=\scriptsize] {3};
+  \draw[->, thick, blue, dashed] (sw.east) .. controls (12.3, 6.4) .. (nic3.north)
+    node[pos=0.5, above, font=\scriptsize] {4};
+  \draw[->, thick, blue, dashed] (nic3.west) .. controls (11.5, 4.0) and (11.5, 1.2) .. (m03.west)
+    node[pos=0.5, left, font=\scriptsize, align=right] {5, 6};
+  % inside one node: MPI between ranks
+  \draw[<->, thick, red, dashed] (4.55, 1.7) .. controls (5.5, 1.0) .. (6.45, 1.7);
+  \node[font=\scriptsize, red] at (5.5, 1.15) {a};
+\end{tikzpicture}
+\caption{Several nodes, typical. One ghost exchange between node 0 and
+  node 3 (blue): (1) the sender packs its ghost regions into a buffer, a
+  \fn{memcpy} through its DRAM (and MPI may copy it again into registered
+  memory); (2) the NIC reads the buffer from DRAM by DMA; (3, 4) the wire
+  and the switch, the network's own; (5) the receiving NIC writes DRAM by
+  DMA; (6) MPI and the unpack copy it into the blocks. Between ranks of
+  one node (\textbf{a}, red) MPI is copies in memory only, as in
+  figure~\ref{mem:fig:node}.}
+\label{mem:fig:nodes}
+\end{figure}
+
+\textbf{What each kind of traffic uses:}
+
+\begin{center}
+\small
+\begin{tabular}{@{}>{\raggedright}p{3.4cm} >{\raggedright}p{2.6cm} >{\raggedright}p{2.8cm} >{\raggedright\arraybackslash}p{6.2cm}@{}}
+  \toprule
+  resource & cores' work & MPI in a node & MPI between nodes \\
+  \midrule
+  DRAM channels, memory controller & yes & yes (\fn{memcpy}) & yes: NIC DMA, pack, unpack, MPI's copies \\
+  L3 & yes & yes & partly: Intel's DDIO writes incoming DMA into a few L3 ways, evicting other data \\
+  socket link & data on the other socket & ranks on two sockets & a rank and the NIC on two sockets \\
+  PCIe, NIC, wire, switch & no & no & yes \\
+  core time & yes & yes (the copies) & packing, polling; RDMA moves the payload without the CPU \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{How much is shared, typically.} A node with two sockets has 300
+to 460\,GB/s of memory bandwidth (8 to 12 DDR5 channels a socket); one
+NIC gives 25\,GB/s (200\,Gb/s) or 50\,GB/s (400\,Gb/s). A saturated NIC's
+DMA is 5 to 15\,\% of the node's memory bandwidth. But a byte on the wire
+can cost two or three passes over memory on each side (the pack, MPI's
+copy, the DMA): communication costs 2 to 3 times its size in memory
+traffic. Large messages sent by RDMA (the rendezvous protocol) skip MPI's
+copy, not the pack.
+
+\textbf{How they slow each other.}
+\begin{itemize}
+  \item Cores bound by memory fill the controllers' queues; the NIC's DMA
+    waits in the same queues: latency rises, bandwidth can fall.
+  \item Network traffic slows memory-bound work by a few per cent; DDIO
+    evicting data from L3 adds to it.
+  \item NUMA: the NIC hangs on one socket; ranks on the other send
+    through the socket link, slower than local memory and shared with
+    other traffic between sockets.
+\end{itemize}
+
+\textbf{What it means for libb-amr on a cluster.}
+\begin{enumerate}
+  \item \textbf{Bytes and latency count more between nodes.} The wire is
+    about 10 times slower than local memory, and a message costs 1 to
+    2\,\textmu s against about 0.3 in a node. Fewer bytes, fewer
+    messages, fewer copies begin to matter.
+  \item \textbf{Overlap is the main lever.} The NIC moves data without
+    the cores: post the receives and sends, compute the blocks whose
+    ghosts are local while the messages travel, then the blocks at the
+    boundary. It fits filling a block's ghosts just before computing it
+    (section~\ref{mem:sec:scopes}): that order separates the blocks
+    waiting on MPI from the others.
+  \item \textbf{Fewer copies.} Pack straight into registered buffers kept
+    from call to call (persistent requests). An MPI derived datatype
+    sending from the family arrays would drop our pack in principle; most
+    MPI libraries pack inside anyway: to be measured.
+  \item \textbf{Placement.} Each rank and its memory pinned to one
+    socket; the ranks exchanging most across nodes near the NIC; or one
+    rank a socket with OpenMP threads, so that MPI copies inside a node
+    become direct reads of shared memory (what the family layout does
+    for siblings already).
+  \item \textbf{The bus stays a node's limit.} The network adds latency
+    and some contention for memory; fewer passes over memory
+    (section~\ref{mem:sec:faster}) pay on a cluster too.
+\end{enumerate}

@@ -1,0 +1,474 @@
+% placement.tex: nodes, tasks, cores and threads; how a job script lays
+% out MPI processes and OpenMP threads, and what libb-amr and libhmesh
+% see (2026-12-22); \input by scaling.tex.
+\chapter{Nodes, tasks and threads: laying out MPI and MPI+OpenMP (2026-12-22)}
+\label{ch:placement}
+
+Every run in this document is pure MPI: one process a core, bound to
+it (\fn{tests/bench\_scaling.sh}: \fn{mpirun -np $p$ -{}-bind-to core
+-{}-map-by core}). libb-amr's loops are OpenMP loops too (\fn{foreach ()},
+the ghost update), and libhmesh now threads its advection, smoothing and
+projection (\fn{libhmesh/doc/remesh.tex}, section ``H1 and H2, done'').
+On a cluster a run is then laid out by three numbers in the job script:
+how many nodes, how many processes on each, how many cores each
+process gets. This chapter says what each one sets, what the program
+sees, how the threads share a loop, the traps, and how to choose. The
+facts about the machine and the runtimes were checked on this laptop
+(Open MPI 4.1.6, gcc's libgomp); the cluster side is Slurm's, as
+documented, not yet run.
+
+\section{The words}
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{0.2\textwidth}p{0.74\textwidth}@{}}
+  \toprule
+  word & what it is \\
+  \midrule
+  node & one machine of the cluster: its own memory, its own operating
+    system; nodes talk over the network only \\
+  socket & one processor package on the node's board; a node has 1 to
+    4 \\
+  NUMA domain & cores and the memory attached to them; memory of
+    another domain is reachable, slower. A socket is one domain or
+    several (AMD's NPS2, NPS4: 2 or 4 a socket) \\
+  core & one processing unit: its own registers, L1 and L2 caches \\
+  hardware thread & a core running two instruction streams at once
+    (hyper-threading, SMT): two logical CPUs, one core's units shared \\
+  process (MPI rank) & a running program with its own memory; ranks
+    $0 \ldots npe - 1$ \\
+  thread (OpenMP) & a stream of work inside a process, sharing the
+    process's memory \\
+  task (Slurm) & what Slurm starts: one process \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+This laptop (i9-11950H): 1 node, 1 socket, 1 NUMA domain, 8 cores, 2
+hardware threads a core, so 16 logical CPUs. The two of core $c$ are
+CPUs $c$ and $c + 8$ (\fn{lscpu -e=CPU,CORE}).
+
+Two things follow from the table. Processes on one node share the
+machine but not memory: they exchange by MPI, through shared memory
+inside the node, the network outside it. Threads exist only inside a
+process: the threads of one process never work on another's loop.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=0.52cm, y=0.52cm, font=\scriptsize]
+  % two layouts of one node: 2 sockets of 8 cores
+  \foreach \row/\name in {0/{pure MPI: 16 processes $\times$ 1 thread},
+                          -4.2/{hybrid: 4 processes $\times$ 4 threads}} {
+    \node[anchor=west, font=\small] at (-0.2, \row + 1.6) {\name};
+    \foreach \s in {0, 1} {
+      \draw[black!50, rounded corners=2pt] (\s*9.2 - 0.2, \row - 0.3)
+        rectangle (\s*9.2 + 8.2, \row + 1.1);
+      \node[black!60] at (\s*9.2 + 4, \row - 0.75) {socket \s};
+      \foreach \cn in {0, ..., 7}
+        \draw[black!40] (\s*9.2 + \cn + 0.1, \row) rectangle
+          (\s*9.2 + \cn + 0.9, \row + 0.8);
+    }
+  }
+  % pure MPI: one colour a process
+  \foreach \k in {0, ..., 15} {
+    \pgfmathtruncatemacro{\s}{\k / 8}
+    \pgfmathtruncatemacro{\cn}{mod (\k, 8)}
+    \pgfmathtruncatemacro{\col}{mod (\k, 4)}
+    \ifcase\col \def\cc{blue!45}\or \def\cc{orange!60}\or
+      \def\cc{teal!50}\or \def\cc{magenta!40}\fi
+    \fill[\cc] (\s*9.2 + \cn + 0.15, 0.05) rectangle (\s*9.2 + \cn + 0.85,
+      0.75);
+    \node at (\s*9.2 + \cn + 0.5, 0.4) {\k};
+  }
+  % hybrid: 4 processes of 4 cores
+  \foreach \p in {0, ..., 3} {
+    \pgfmathtruncatemacro{\s}{\p / 2}
+    \pgfmathtruncatemacro{\cn}{4 * mod (\p, 2)}
+    \ifcase\p \def\cc{blue!45}\or \def\cc{orange!60}\or
+      \def\cc{teal!50}\or \def\cc{magenta!40}\fi
+    \fill[\cc] (\s*9.2 + \cn + 0.15, -4.15) rectangle (\s*9.2 + \cn + 3.85,
+      -3.45);
+    \node at (\s*9.2 + \cn + 2, -3.8) {rank \p};
+  }
+\end{tikzpicture}
+\caption{One node of 2 sockets and 16 cores, laid out two ways. Top:
+  \fn{-{}-ntasks-per-node=16 -{}-cpus-per-task=1}, one rank a core. Bottom:
+  \fn{-{}-ntasks-per-node=4 -{}-cpus-per-task=4}, each rank's 4 threads on
+  4 cores of one socket.}
+\label{pl:fig:node}
+\end{figure}
+
+\section{What the job script sets}
+
+Slurm reads the layout before the program starts.
+\begin{center}
+\small
+\begin{tabular}{@{}p{0.27\textwidth}p{0.67\textwidth}@{}}
+  \toprule
+  option & sets \\
+  \midrule
+  \fn{-{}-nodes=$N$} & how many machines \\
+  \fn{-{}-ntasks-per-node=$t$} & how many processes on each: $N t$ ranks
+    in all, which is \fn{npe} (\fn{MPI\_Comm\_size}), so the number of
+    parts of the tree's partition \\
+  \fn{-{}-ntasks=$n$} & the total instead, spread over the nodes by Slurm
+    \\
+  \fn{-{}-cpus-per-task=$c$} & the cores reserved for each process: where
+    its threads run \\
+  \fn{-{}-hint=nomultithread} & one logical CPU a core: the second
+    hardware thread not given out \\
+  \fn{-{}-cpu-bind}, \fn{-{}-distribution} & which cores each process
+    gets, in which order (block: ranks $0 \ldots t-1$ on node 0; by
+    socket) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The rule: \emph{processes a node $\times$ cores a process $=$ cores a
+node}, $t c = C$. More is refused or oversubscribed (by the site's
+settings), less leaves cores idle. The script passes the thread count
+on to OpenMP; Slurm sets \fn{SLURM\_CPUS\_PER\_TASK} for it:
+\begin{verbatim}
+#SBATCH --nodes=4
+#SBATCH --ntasks-per-node=16
+#SBATCH --cpus-per-task=4
+#SBATCH --hint=nomultithread
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export OMP_PLACES=cores OMP_PROC_BIND=close
+srun ./program
+\end{verbatim}
+That is 64 ranks, 16 a node, each with 4 threads on its own 4 cores
+($16 \times 4 = 64$ cores a node). The pure MPI run on the same nodes
+changes two lines: \fn{-{}-ntasks-per-node=64}, \fn{-{}-cpus-per-task=1}
+(and \fn{OMP\_NUM\_THREADS=1}). The binary is the same.
+
+What none of these set: the number of threads (OpenMP's, next section),
+and anything in the program's results. libb-amr and libhmesh give the
+same bits for any number of processes and threads (the ghost update,
+multigrid, the partitioned mesh, \fn{tests/test\_threads.c}), so the
+layout changes the time only.
+
+\section{What the program sees}
+
+\paragraph{MPI's thread level.} \fn{tree ()} starts MPI with
+\fn{MPI\_Init\_thread (NULL, NULL, MPI\_THREAD\_FUNNELED, \&provided)}
+(\fn{tree.c}). The level is a promise about \emph{which} threads call
+MPI, not about how many there are:
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+  \toprule
+  level & the program promises \\
+  \midrule
+  \fn{MPI\_THREAD\_SINGLE} & one thread only \\
+  \fn{MPI\_THREAD\_FUNNELED} & threads, but only the main thread calls
+    MPI \\
+  \fn{MPI\_THREAD\_SERIALIZED} & any thread calls MPI, never two at once
+    \\
+  \fn{MPI\_THREAD\_MULTIPLE} & any thread, any time \\
+  \bottomrule
+\end{tabular}
+\end{center}
+\fn{FUNNELED} is the level for threads inside a process: libb-amr and
+libhmesh send their messages outside every parallel region, from the
+main thread. \fn{provided} may come back lower than asked;
+\fn{tree ()} does not check it yet (a check, or a message, is one
+line).
+
+\paragraph{The number of threads.} Each process chooses its own team
+size when it opens its first parallel region:
+\begin{itemize}
+  \item \fn{OMP\_NUM\_THREADS}, if set (by the user, the job script, or
+    a site's module, which often sets 1);
+  \item else libgomp counts the logical CPUs the process may run on
+    (its affinity mask).
+\end{itemize}
+Measured on this laptop (a program printing \fn{omp\_get\_max\_threads
+()}):
+\begin{center}
+\small
+\begin{tabular}{@{}lr@{}}
+  \toprule
+  how it was started & threads \\
+  \midrule
+  alone & 16 \\
+  \fn{taskset -c 0-3} (4 logical CPUs) & 4 \\
+  \fn{OMP\_NUM\_THREADS=2} & 2 \\
+  \fn{mpirun -np 2 -{}-bind-to core -{}-map-by core} & 2 each \\
+  \fn{mpirun -np 2 -{}-map-by slot:PE=2 -{}-bind-to core} & 4 each \\
+  \fn{mpirun -np 2 -{}-map-by slot:PE=4 -{}-bind-to core} & 8 each \\
+  \fn{mpirun -np 2 -{}-bind-to none} & 16 each \\
+  \fn{mpirun -np 2 -{}-map-by slot:PE=4 -{}-bind-to core -x
+    OMP\_NUM\_THREADS=4} & 4 each \\
+  \bottomrule
+\end{tabular}
+\end{center}
+A process bound to $k$ cores sees $2k$ logical CPUs (\fn{-{}-report-bindings}
+shows \fn{core 0[hwt 0-1]}), so libgomp starts two threads a core. And
+the runs of this document (\fn{-{}-bind-to core}, one core a rank) would,
+with \fn{-fopenmp}, run 2 threads a rank. The thread count should
+always be set, never left to the default.
+
+\paragraph{Where the threads run.} \fn{OMP\_PLACES=cores} makes each
+core one place, \fn{OMP\_PROC\_BIND=close} puts thread $i$ on place
+$i$ of the process's own cores. Unbound, the system moves threads
+between cores, and a thread can lose its cache, or move to another NUMA
+domain than its memory.
+
+\section{How the threads share a loop}
+
+What gcc does with \fn{\#pragma omp parallel for} (checked with
+\fn{gcc -fdump-tree-ompexp} on small loops):
+\begin{enumerate}
+  \item \emph{The loop must be countable before it starts} (OpenMP's
+    canonical form): \fn{for (v = lb; v OP ub; v += step)} with OP one
+    of \fn{<}, \fn{<=}, \fn{>}, \fn{>=} (\fn{!=} since OpenMP 5.0);
+    bounds and step unchanged by the body; no \fn{break} out of it; the
+    body does not assign \fn{v}. \fn{v} may be any integer type,
+    \fn{char} included, or a pointer, and is private to each thread.
+  \item \emph{The trip count}: $n = \lceil (ub - lb) / step \rceil$, e.g.
+    26 for \fn{char c = 'a'; c <= 'z'}, \fn{(n + 2) / 3} for
+    \fn{i < n; i += 3}. From here on the iterations are numbers $0
+    \ldots n - 1$, whatever the type of \fn{v}.
+  \item \emph{The split}, by the schedule:
+    \begin{itemize}
+      \item \fn{schedule (static)}, no chunk, and libgomp's default
+        when no schedule is given: computed inline, no call into the
+        runtime. With $T$ threads, $q = \lfloor n / T \rfloor$, $r = n
+        \bmod T$; thread $j < r$ takes $[j(q+1), j(q+1) + q + 1)$,
+        thread $j \ge r$ takes $[jq + r, jq + r + q)$. One contiguous
+        block a thread, lower threads lower iterations, the same split
+        on every run.
+      \item \fn{schedule (dynamic, k)}: each thread asks libgomp for
+        chunks of $k$, through\\
+        \fn{GOMP\_loop\_nonmonotonic\_dynamic\_start} and \fn{\_next}
+        (an atomic counter): first come, first served, so
+        which thread does which chunk changes from run to run.
+        ``Nonmonotonic'' (OpenMP 5.0's default): a thread's chunks need
+        not come in increasing order.
+      \item \fn{schedule (runtime)}: the schedule read from
+        \fn{OMP\_SCHEDULE}, for trying chunks without recompiling.
+    \end{itemize}
+  \item \emph{The type sets only the counter's width}: a \fn{uint32\_t}
+    loop goes through the \fn{long} interface, a \fn{size\_t} loop
+    through \fn{GOMP\_loop\_ull\_\ldots} (unsigned long long), which
+    \fn{long} could not hold.
+  \item \emph{Each thread recovers its \fn{v}}: $v = lb + i \cdot step$
+    at the start of its range, then steps as usual.
+\end{enumerate}
+
+\fn{\#pragma omp parallel} alone shares nothing: every thread runs the
+whole block. It is for what each thread must do once (its own buffers);
+an \fn{omp for} inside shares the loop:
+\begin{verbatim}
+#pragma omp parallel                 /* every thread runs the block */
+{
+  Pieces PS = { NULL, 0, 0 };        /* each thread's own buffer */
+  #pragma omp for schedule (dynamic, 256)
+  for (size_t j = 0; j < cap; j++)   /* only this loop is shared */
+    ...
+  free (PS.p);
+}                                    /* all wait here */
+\end{verbatim}
+Results that must not depend on the threads are written where each
+iteration writes its own output (any schedule), or the order is made by
+hand (libhmesh's \fn{smooth\_targets}: fixed id ranges, joined in their
+order). A floating-point \fn{reduction (+:s)} adds in an order that
+depends on the threads: libhmesh's \fn{test\_vof} total differs in its
+last bits on 4 threads, while every fraction is the same.
+
+\section{The traps}
+
+\begin{itemize}
+  \item \emph{Oversubscription.} 16 unbound processes on this laptop,
+    with no \fn{OMP\_NUM\_THREADS}, start 16 threads each: 256 threads
+    on 8 cores, each slowing the others. libb-amr's \fn{foreach ()}
+    does it as soon as the program is built with \fn{-fopenmp}.
+  \item \emph{Bound to one core, threads for nothing.} With
+    \fn{-{}-bind-to core} and one core a rank, 8 threads a rank all run
+    on that core.
+  \item \emph{Hardware threads.} Two threads on one core share its
+    units and caches. For memory-bound loops (the ghost update,
+    chapter~\ref{ch:profile}) the second hardware thread rarely pays;
+    \fn{-{}-hint=nomultithread}, \fn{OMP\_PLACES=cores}.
+  \item \emph{First touch.} Linux places a page in the NUMA domain of
+    the thread that first writes it. Arrays filled by the main thread
+    and read by threads on another domain read remote memory: one
+    process a NUMA domain avoids it.
+  \item \emph{Fork after threads.} libb-amr's stand-in
+    (\fn{tests/mpi-fork}) forks its processes inside \fn{MPI\_Init}; a
+    fork after libgomp has started threads is not safe. \fn{tree ()}
+    starts MPI before any parallel region, and the partitioned tests
+    ran with \fn{-fopenmp}; a program opening a region before
+    \fn{tree ()} would break that.
+  \item \emph{One thread is not free}: next section.
+\end{itemize}
+
+\section{One thread a process: decided by the build}
+\label{pl:sec:one}
+
+\fn{OMP\_NUM\_THREADS} is read when the program starts, so the compiler
+cannot know it. What the compiler does know is whether it was given
+\fn{-fopenmp}, and that is the switch:
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+  \toprule
+  build & \fn{HM\_PRAGMA (...)}, \fn{BLOCK\_PRAGMA (...)} become & for
+    \\
+  \midrule
+  without \fn{-fopenmp} & nothing: plain C loops & one thread a process
+    (pure MPI) \\
+  with \fn{-fopenmp} & \fn{\_Pragma ("omp ...")} & more than one thread
+    a process \\
+  \bottomrule
+\end{tabular}
+\end{center}
+Without \fn{-fopenmp} gcc does not define \fn{\_OPENMP}, and
+\fn{hmesh-utils.h} (as libb-amr's \fn{block-loops.h}) defines the
+macro as empty: no OpenMP code, no warning for an unknown pragma, no
+libgomp. A pure MPI run should use that build.
+
+\paragraph{One thread from a \fn{-fopenmp} build.} Once compiled the
+macro is gone: the loop's body is already moved into an outlined
+function, called through libgomp. OpenMP's run-time switch is the
+\fn{if} clause, but gcc keeps the call:
+\begin{verbatim}
+#pragma omp parallel for if (omp_get_max_threads () > 1)
+\end{verbatim}
+becomes (\fn{-fdump-tree-ompexp})
+\begin{verbatim}
+_1 = omp_get_max_threads ();
+GOMP_parallel (f_if._omp_fn.0, &data, (_1 > 1) ? 0 : 1, 0);
+\end{verbatim}
+a team of one when false, which is what libgomp does anyway with
+\fn{OMP\_NUM\_THREADS=1}. Only two copies of the loop skip the outlined
+call (\fn{if (hm\_threads () > 1)} the pragma'd loop, \fn{else} the
+plain one). That saves a library call a region, about a microsecond,
+against loops over every point or every leaf: not worth the copies.
+With one thread, a static loop costs nothing more (the split is
+inline), a dynamic one an atomic operation a chunk.
+
+\paragraph{What the build does not remove.} Some of libhmesh's loops
+were reshaped so that threads give the same bits (H2), and the shape is
+in the C code, in both builds:
+\begin{itemize}
+  \item \fn{grid\_cells} collects the advection's cells into per-thread
+    records, merged into the cell map after the loop (before, straight
+    into the map): a pass more, and the records' memory;
+  \item \fn{hm\_project} finds every target first, into \fn{to} and
+    \fn{go} (25 bytes a point), then moves;
+  \item \fn{smooth\_targets} copies the ranges' star lists into one.
+\end{itemize}
+Where this costs, a run-time branch helps, because there the second
+path is not a copy of the loop: with \fn{hm\_team () == 1},
+\fn{grid\_cells} can insert into the map directly, in the same order,
+so the same bits without the records. Not done: libhmesh's H6 measures
+it first, the code before H2 against now, both without \fn{-fopenmp},
+and \fn{-fopenmp} on one thread against both.
+
+\section{Choosing the layout}
+
+\paragraph{The number of processes is fixed at the start, the threads are
+not.} Slurm starts the processes; once \fn{main ()} runs, there are
+\fn{npe} of them (\fn{MPI\_Comm\_spawn} exists, but clusters rarely
+offer it, and the partition is built for one \fn{npe}). A program can
+pick its threads at run time (\fn{omp\_set\_num\_threads ()}), and
+libgomp's default already follows \fn{-{}-cpus-per-task} (two a core with
+hardware threads). So the script must choose \fn{-{}-ntasks-per-node}.
+
+\paragraph{The hardware does not decide alone.} The node tells how many
+cores, sockets and NUMA domains it has; the best split also depends on:
+\begin{itemize}
+  \item \emph{memory a process}: each process keeps its own ghost
+    layers, halos and message buffers (chapter~\ref{ch:memory}); more
+    processes, more copies, and a large case may not fit at one rank a
+    core;
+  \item \emph{what is threaded}: the share $f$ of a step in threaded
+    loops bounds the gain of $T$ threads, $1 / ((1 - f) + f / T)$.
+    For libhmesh's step, H0 measured $f \le 0.81$ (what changes no
+    topology); its moves are still serial, so 0.81 is an upper bound:
+    \begin{center}
+    \small
+    \begin{tabular}{@{}lrrr@{}}
+      \toprule
+      $T$ & 2 & 4 & 8 \\
+      \midrule
+      bound, $f = 0.81$ & 1.68 & 2.55 & 3.43 \\
+      \bottomrule
+    \end{tabular}
+    \end{center}
+    Pure MPI on 8 processes gave 3.40 for that step. Until the
+    topology changes are threaded, more processes and fewer threads is
+    the safer side;
+  \item \emph{communication}: more processes, more messages and larger
+    halos against the work; this changes with the size a process holds
+    and with the network;
+  \item \emph{memory bandwidth}: the ghost update is bound by memory
+    (chapter~\ref{ch:profile}); threads or processes on one NUMA domain
+    share its bandwidth either way.
+\end{itemize}
+
+\paragraph{A starting point from the hardware.} One process a NUMA
+domain, threads $=$ the domain's cores: each process's memory is local
+to its threads, its threads share caches, and there are as few
+processes as the memory layout allows. Then a short measurement of one
+or two layouts on each side.
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+  \toprule
+  node & NUMA domains & try \\
+  \midrule
+  2 sockets $\times$ 32 cores (Intel, one domain a socket) & 2 & $2
+    \times 32$, $4 \times 16$, $8 \times 8$ \\
+  AMD EPYC, 64 cores, NPS4 & 4 & $4 \times 16$, $8 \times 8$, $16
+    \times 4$ \\
+  this laptop, 8 cores & 1 & $1 \times 8$, $2 \times 4$, $4 \times 2$,
+    $8 \times 1$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+A script can read the node and write the layout:
+\begin{verbatim}
+dom=$(lscpu -p=NODE | grep -v '^#' | sort -u | wc -l)     # NUMA domains
+cores=$(lscpu -p=CORE | grep -v '^#' | sort -u | wc -l)   # physical cores
+export OMP_NUM_THREADS=$((cores / dom)) OMP_PLACES=cores OMP_PROC_BIND=close
+srun --ntasks-per-node=$dom --cpus-per-task=$((cores / dom)) \
+     --hint=nomultithread ./program
+\end{verbatim}
+Changing the layout costs nothing in the results: \fn{tree\_output
+()} and libhmesh's \fn{.hmesh} files are the same bytes for any number
+of processes, so a long run can be restarted on the layout that
+measured best.
+
+\section{On this laptop}
+
+The same layouts with Open MPI 4.1.6 (\fn{PE} counts cores; each
+binding holds both hardware threads of a core, so the threads are set
+by hand):
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+  \toprule
+  processes $\times$ threads & command \\
+  \midrule
+  $8 \times 1$ & \fn{mpirun -np 8 -{}-bind-to core -{}-map-by core -x
+    OMP\_NUM\_THREADS=1} \\
+  $4 \times 2$ & \fn{mpirun -np 4 -{}-map-by slot:PE=2 -{}-bind-to core -x
+    OMP\_NUM\_THREADS=2} \\
+  $2 \times 4$ & \fn{mpirun -np 2 -{}-map-by slot:PE=4 -{}-bind-to core -x
+    OMP\_NUM\_THREADS=4} \\
+  $1 \times 8$ & \fn{mpirun -np 1 -{}-map-by slot:PE=8 -{}-bind-to core -x
+    OMP\_NUM\_THREADS=8} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+To see the cores each rank got, add \fn{-{}-report-bindings}; to keep
+each thread on one core, \fn{-x OMP\_PLACES=cores -x
+OMP\_PROC\_BIND=close}. These
+four are libhmesh's measurement H6 (\fn{remesh.tex}, the hybrid plan),
+not yet run; libb-amr's own threaded loops (\fn{foreach ()}, the ghost
+update) are not measured on threads either. One node with one memory
+domain shows the cost of the serial parts and of the messages, not the
+gain in memory, which needs nodes with many cores.

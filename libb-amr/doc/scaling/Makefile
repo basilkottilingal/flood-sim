@@ -4,7 +4,7 @@ DOC = scaling
 
 all: $(DOC).pdf
 
-$(DOC).pdf: $(DOC).tex ops.tex
+$(DOC).pdf: $(DOC).tex ops.tex memory.tex placement.tex
 	pdflatex -interaction=nonstopmode -halt-on-error $(DOC).tex > /dev/null
 	pdflatex -interaction=nonstopmode -halt-on-error $(DOC).tex > /dev/null
 
