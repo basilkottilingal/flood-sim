@@ -262,6 +262,8 @@ static void leaves_walk (Hmesh * M, HmTreeCache * C)
   C->nleaves = nl;
 }
 
+static void table_update (HmTreeCache * C);
+
 const HmTreeCache * hm_tree_cache (Hmesh * M)
 {
   HmTreeCache * C = cache_of (M);
@@ -270,6 +272,8 @@ const HmTreeCache * hm_tree_cache (Hmesh * M)
     return NULL;
   if (!same_box (M) && hm_tree_bind (M))
     return NULL;
+  table_update (C);             /* then hm_tree_locate () only reads: safe
+                                   on threads */
   int points = !C->valid || C->mesh_generation != M->generation ||
     C->cell_bits != bits;
   C->cell_bits = bits;

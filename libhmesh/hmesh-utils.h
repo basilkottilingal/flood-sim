@@ -29,6 +29,15 @@
   .. Partitions:
   ..   peer_slot (peer, np, r)  r's place in the sorted peer [np], or -1
   ..
+  .. Threads (OpenMP; without -fopenmp, one thread, and every pragma is
+  .. ignored):
+  ..   hm_threads ()         the threads a parallel region may have
+  ..   hm_thread ()          this thread's number, 0 ... hm_team () - 1
+  ..   hm_team ()            the threads of the region it runs in
+  ..   HM_PRAGMA (omp ...)   the pragma with OpenMP, nothing without (no
+  ..                         warning for an unknown pragma), as libb-amr's
+  ..                         BLOCK_PRAGMA
+  ..
   .. Each is written once here as it was written in each file, the same
   .. operations in the same order: the results are the same bits.
   */
@@ -41,6 +50,21 @@
 
 #ifndef D
 # define D HM_DIMENSION
+#endif
+
+/* -------- threads -------- */
+
+#ifdef _OPENMP
+# define HM_PRAGMA(...) _Pragma (#__VA_ARGS__)
+# include <omp.h>
+static inline int hm_threads (void) { return omp_get_max_threads (); }
+static inline int hm_thread (void) { return omp_get_thread_num (); }
+static inline int hm_team (void) { return omp_get_num_threads (); }
+#else
+# define HM_PRAGMA(...)
+static inline int hm_threads (void) { return 1; }
+static inline int hm_thread (void) { return 0; }
+static inline int hm_team (void) { return 1; }
 #endif
 
 /* -------- memory -------- */

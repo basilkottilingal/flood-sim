@@ -356,21 +356,38 @@ static double box_measure (const Pieces * S, int * known)
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
+/* the two measures with the pieces' buffer given: one buffer a thread
+   (grid_cells () makes them); the public functions below share one, so
+   they are for one thread at a time, as the rest of the library */
+static double vof_box (const Hmesh * M, const double * lo, double h,
+                       const uint32_t * elem, uint32_t n, int * known,
+                       Pieces * S)
+{
+  pieces_of (M, lo, h, elem, n, S);
+  return box_measure (S, known);
+}
+
+static double vof_face (const Hmesh * M, const double * lo, double h,
+                        const uint32_t * elem, uint32_t n, int a, int s,
+                        int * known, Pieces * S)
+{
+  pieces_of (M, lo, h, elem, n, S);
+  return face_measure (S, a, s, known);
+}
+
 static Pieces scratch;
 
 double hm_vof_box (const Hmesh * M, const double * lo, double h,
                    const uint32_t * elem, uint32_t n, int * known)
 {
-  pieces_of (M, lo, h, elem, n, &scratch);
-  return box_measure (&scratch, known);
+  return vof_box (M, lo, h, elem, n, known, &scratch);
 }
 
 double hm_vof_face (const Hmesh * M, const double * lo, double h,
                     const uint32_t * elem, uint32_t n, int a, int s,
                     int * known)
 {
-  pieces_of (M, lo, h, elem, n, &scratch);
-  return face_measure (&scratch, a, s, known);
+  return vof_face (M, lo, h, elem, n, a, s, known, &scratch);
 }
 
 /* -------- Algorithm 4: the side of the closest element -------- */
@@ -671,7 +688,7 @@ static int neighbour (const Grid * G, uint32_t q, uint32_t c, int a, int s,
 */
 static int state_across (const Grid * G, uint32_t qk, uint32_t ck,
                          uint32_t qu, uint32_t cu, int a, int s,
-                         uint32_t ** buf, uint32_t * cap)
+                         uint32_t ** buf, uint32_t * cap, Pieces * S)
 {
   double lok[3], hk, lou[3], hu, lo[3], h;
   cell_box (G, qk, ck, lok, &hk);
@@ -690,7 +707,7 @@ static int state_across (const Grid * G, uint32_t qk, uint32_t ck,
   }
   uint32_t n = gather (G, qk, lo, h, buf, cap);
   int known;
-  double f = hm_vof_face (G->M, lo, h, *buf, n, a, side, &known);
+  double f = vof_face (G->M, lo, h, *buf, n, a, side, &known, S);
   if (known)
     return f > 0.5;
   double x[3];
@@ -836,71 +853,133 @@ static void grid_free (Grid * G)
   free (G->frac), free (G->state);
 }
 
-/* every cell any element's box meets: visit (G, q, cell, its elements) */
-typedef void (* CellVisit) (Grid * G, uint32_t q, uint32_t cc,
-                            const uint32_t * elem, uint32_t n, void * ctx);
+/*
+.. Every cell any element's box meets: visit (G, q, cell, its elements, W),
+.. leaf by leaf, on threads (one leaf a thread at a time). W is the
+.. thread's own: a buffer for the pieces, and a list of records a visit may
+.. append to instead of writing what other threads share. With out, the
+.. records come back in the order of the leaves, and within a leaf of the
+.. cells: the order one thread makes them in, on any number of threads.
+*/
+typedef struct {
+  uint64_t key;                  /* q ncell + cc */
+  double   f;
+  int      known;
+} CellRec;
 
-static void grid_cells (Grid * G, CellVisit visit, void * ctx)
+typedef struct {
+  CellRec * r;
+  size_t    n, cap;
+} CellRecs;
+
+typedef struct {
+  Pieces     S;
+  uint32_t * cstart, * celem, ccap;
+  CellRecs   out;
+} Work;
+
+static void rec_push (CellRecs * R, uint64_t key, double f, int known)
 {
-  uint32_t * cstart = grow (NULL, G->ncell + 1, sizeof (uint32_t));
-  uint32_t * celem = NULL, ccap = 0;
-  for (uint32_t q = 0; q < G->nl; q++) {
-    if (G->lstart[q] == G->lstart[q + 1])
-      continue;
-    double delta = G->H[q] / G->m;
-    memset (cstart, 0, (G->ncell + 1) * sizeof (uint32_t));
-    for (int pass = 0; pass < 2; pass++) {
-      for (uint32_t i = G->lstart[q]; i < G->lstart[q + 1]; i++) {
-        uint32_t e = G->lelem[i];
-        int r0[3] = { 0, 0, 0 }, r1[3] = { 0, 0, 0 };
-        for (int d = 0; d < D; d++) {
-          int a = (int) floor ((G->emin[e][d] - G->lo[q][d]) / delta);
-          int b = (int) floor ((G->emax[e][d] - G->lo[q][d]) / delta);
-          r0[d] = a < 0 ? 0 : a >= G->m ? G->m - 1 : a;
-          r1[d] = b < 0 ? 0 : b >= G->m ? G->m - 1 : b;
-        }
-        for (int k = r0[2]; k <= r1[2]; k++)
-          for (int j = r0[1]; j <= r1[1]; j++)
-            for (int i2 = r0[0]; i2 <= r1[0]; i2++) {
-              uint32_t cc = (uint32_t) ((k * G->m + j) * G->m + i2);
-              if (pass == 0)
-                cstart[cc + 1]++;
-              else
-                celem[cstart[cc]++] = e;
-            }
+  if (R->n == R->cap) {
+    R->cap = R->cap ? 2 * R->cap : 1024;
+    R->r = grow (R->r, R->cap, sizeof (CellRec));
+  }
+  R->r[R->n++] = (CellRec) { key, f, known };
+}
+
+typedef void (* CellVisit) (Grid * G, uint32_t q, uint32_t cc,
+                            const uint32_t * elem, uint32_t n, void * ctx,
+                            Work * W);
+
+static void leaf_cells (Grid * G, uint32_t q, CellVisit visit, void * ctx,
+                        Work * W)
+{
+  if (!W->cstart)
+    W->cstart = grow (NULL, G->ncell + 1, sizeof (uint32_t));
+  uint32_t * cstart = W->cstart;
+  double delta = G->H[q] / G->m;
+  memset (cstart, 0, (G->ncell + 1) * sizeof (uint32_t));
+  for (int pass = 0; pass < 2; pass++) {
+    for (uint32_t i = G->lstart[q]; i < G->lstart[q + 1]; i++) {
+      uint32_t e = G->lelem[i];
+      int r0[3] = { 0, 0, 0 }, r1[3] = { 0, 0, 0 };
+      for (int d = 0; d < D; d++) {
+        int a = (int) floor ((G->emin[e][d] - G->lo[q][d]) / delta);
+        int b = (int) floor ((G->emax[e][d] - G->lo[q][d]) / delta);
+        r0[d] = a < 0 ? 0 : a >= G->m ? G->m - 1 : a;
+        r1[d] = b < 0 ? 0 : b >= G->m ? G->m - 1 : b;
       }
-      if (pass == 0) {
-        for (uint32_t cc = 0; cc < G->ncell; cc++)
-          cstart[cc + 1] += cstart[cc];
-        if (cstart[G->ncell] > ccap) {
-          ccap = cstart[G->ncell];
-          celem = grow (celem, ccap, sizeof (uint32_t));
-        }
-      }
+      for (int k = r0[2]; k <= r1[2]; k++)
+        for (int j = r0[1]; j <= r1[1]; j++)
+          for (int i2 = r0[0]; i2 <= r1[0]; i2++) {
+            uint32_t cc = (uint32_t) ((k * G->m + j) * G->m + i2);
+            if (pass == 0)
+              cstart[cc + 1]++;
+            else
+              W->celem[cstart[cc]++] = e;
+          }
     }
-    /* after the second pass cstart[cc] is the end of cell cc's list */
-    for (uint32_t cc = 0, begin = 0; cc < G->ncell; cc++) {
-      uint32_t end = cstart[cc];
-      if (end > begin)
-        visit (G, q, cc, celem + begin, end - begin, ctx);
-      begin = end;
+    if (pass == 0) {
+      for (uint32_t cc = 0; cc < G->ncell; cc++)
+        cstart[cc + 1] += cstart[cc];
+      if (cstart[G->ncell] > W->ccap) {
+        W->ccap = cstart[G->ncell];
+        W->celem = grow (W->celem, W->ccap, sizeof (uint32_t));
+      }
     }
   }
-  free (cstart);
-  free (celem);
+  /* after the second pass cstart[cc] is the end of cell cc's list */
+  for (uint32_t cc = 0, begin = 0; cc < G->ncell; cc++) {
+    uint32_t end = cstart[cc];
+    if (end > begin)
+      visit (G, q, cc, W->celem + begin, end - begin, ctx, W);
+    begin = end;
+  }
+}
+
+static void grid_cells (Grid * G, CellVisit visit, void * ctx,
+                        CellRecs * out)
+{
+  int nt = hm_threads ();
+  Work * W = grab ((size_t) nt, sizeof (Work));
+  uint32_t nl = G->nl;
+  int * rt = out ? grab (nl, sizeof (int)) : NULL;   /* each leaf's thread, */
+  size_t * r0 = out ? grab (nl, sizeof (size_t)) : NULL,   /* its records */
+    * r1 = out ? grab (nl, sizeof (size_t)) : NULL;
+  HM_PRAGMA (omp parallel for schedule (dynamic, 1))
+  for (uint32_t q = 0; q < nl; q++) {
+    if (G->lstart[q] == G->lstart[q + 1])
+      continue;
+    Work * w = &W[hm_thread ()];
+    if (out)
+      rt[q] = hm_thread (), r0[q] = w->out.n;
+    leaf_cells (G, q, visit, ctx, w);
+    if (out)
+      r1[q] = w->out.n;
+  }
+  if (out)
+    for (uint32_t q = 0; q < nl; q++)
+      for (size_t i = r0[q]; i < r1[q]; i++)
+        rec_push (out, W[rt[q]].out.r[i].key, W[rt[q]].out.r[i].f,
+                  W[rt[q]].out.r[i].known);
+  for (int t = 0; t < nt; t++)
+    free (W[t].S.p), free (W[t].cstart), free (W[t].celem),
+      free (W[t].out.r);
+  free (W), free (rt), free (r0), free (r1);
 }
 
 /* -------- hm_vof (): every cell -------- */
 
 static void visit_exact (Grid * G, uint32_t q, uint32_t cc,
-                         const uint32_t * elem, uint32_t n, void * ctx)
+                         const uint32_t * elem, uint32_t n, void * ctx,
+                         Work * W)
 {
   (void) ctx;
   double lo[3], h;
   int known;
   cell_box (G, q, cc, lo, &h);
-  double f = hm_vof_box (G->M, lo, h, elem, n, &known);
-  if (known) {
+  double f = vof_box (G->M, lo, h, elem, n, &known, &W->S);
+  if (known) {                         /* this cell's: one writer */
     G->frac[(size_t) q * G->ncell + cc] = f;
     G->state[(size_t) q * G->ncell + cc] = 1;
   }
@@ -916,7 +995,7 @@ long hm_vof (Hmesh * M, scalar c)
   size_t ncells = (size_t) G.nl * G.ncell;
   G.frac = calloc (ncells ? ncells : 1, sizeof (double));
   G.state = calloc (ncells ? ncells : 1, sizeof (uint8_t));
-  grid_cells (&G, visit_exact, NULL);
+  grid_cells (&G, visit_exact, NULL, NULL);
 
   /*
   .. The unknown cells: from a cut neighbour, across a face no element
@@ -924,6 +1003,7 @@ long hm_vof (Hmesh * M, scalar c)
   .. is crossed whichever side finds the other.
   */
   uint32_t * buf = NULL, bcap = 0;
+  Pieces PS = { NULL, 0, 0 };         /* state_across ()'s buffer */
   uint64_t * queue = grow (NULL, ncells, sizeof (uint64_t));
   size_t head = 0, tail = 0;
   for (size_t i = 0; i < ncells; i++) {
@@ -936,9 +1016,10 @@ long hm_vof (Hmesh * M, scalar c)
         size_t j = (size_t) qn * G.ncell + cn;
         int st = -1;
         if (G.state[i] == 1 && G.state[j] == 0)        /* this cut */
-          st = state_across (&G, q, cc, qn, cn, a, 1 - s, &buf, &bcap);
+          st = state_across (&G, q, cc, qn, cn, a, 1 - s, &buf, &bcap,
+                             &PS);
         if (G.state[i] == 0 && G.state[j] == 1) {      /* that cut */
-          st = state_across (&G, qn, cn, q, cc, a, s, &buf, &bcap);
+          st = state_across (&G, qn, cn, q, cc, a, s, &buf, &bcap, &PS);
           if (st >= 0) {
             G.frac[i] = st, G.state[i] = 2;
             queue[tail++] = i;
@@ -970,7 +1051,7 @@ long hm_vof (Hmesh * M, scalar c)
   for (size_t i = 0; i < ncells; i++)
     left += G.state[i] == 0;
   free (queue);
-  free (buf);
+  free (buf), free (PS.p);
 
   writing = &G;
   write_scalar (c);
@@ -1127,24 +1208,46 @@ static void cellmap_free (CellMap * C)
   free (C->key), free (C->f), free (C->st);
 }
 
+/* the cells, recorded: grid_cells () gives them back in order, and the
+   map is filled on one thread */
 static void visit_candidate (Grid * G, uint32_t q, uint32_t cc,
-                             const uint32_t * elem, uint32_t n, void * ctx)
+                             const uint32_t * elem, uint32_t n, void * ctx,
+                             Work * W)
 {
-  (void) elem, (void) n;
-  cellmap_slot (ctx, (uint64_t) q * G->ncell + cc, 1);
+  (void) elem, (void) n, (void) ctx;
+  rec_push (&W->out, (uint64_t) q * G->ncell + cc, 0., 0);
 }
 
 static void visit_cut (Grid * G, uint32_t q, uint32_t cc,
-                       const uint32_t * elem, uint32_t n, void * ctx)
+                       const uint32_t * elem, uint32_t n, void * ctx,
+                       Work * W)
 {
-  CellMap * C = ctx;
+  (void) ctx;
   double lo[3], h;
   int known;
   cell_box (G, q, cc, lo, &h);
-  double f = hm_vof_box (G->M, lo, h, elem, n, &known);
-  size_t j = cellmap_slot (C, (uint64_t) q * G->ncell + cc, 1);
-  if (known)
-    C->f[j] = f, C->st[j] = 1;
+  double f = vof_box (G->M, lo, h, elem, n, &known, &W->S);
+  rec_push (&W->out, (uint64_t) q * G->ncell + cc, f, known);
+}
+
+/* the records into the map, in their order: the map one thread makes */
+static void cellmap_fill (CellMap * C, const CellRecs * R)
+{
+  for (size_t i = 0; i < R->n; i++) {
+    size_t j = cellmap_slot (C, R->r[i].key, 1);
+    if (R->r[i].known)
+      C->f[j] = R->r[i].f, C->st[j] = 1;
+  }
+}
+
+/* the leaves' table of hm_tree_cell_size () up to date, on this thread:
+   then it only reads (hmesh-tree.h) */
+static void table_ready (Hmesh * M)
+{
+  double o[3] = { 0, 0, 0 };
+  for (int d = 0; d < D; d++)
+    o[d] = tree_get_origin (d);
+  hm_tree_cell_size (M, o);
 }
 
 /* the component ids of a face vector */
@@ -1158,6 +1261,27 @@ static void components (face_vector f, int * comp)
   comp[2] = f.z;
 #endif
 }
+
+/* HM_PHASE (p): the time since the last mark added to phase p, none for
+   p < 0 (a start); nothing without -DHM_ADVECT_TIMES */
+#ifdef HM_ADVECT_TIMES
+#include <time.h>
+double hm_advect_times[HM_PHASES];
+
+static void phase_mark (int p)
+{
+  static double last;
+  struct timespec ts;
+  clock_gettime (CLOCK_MONOTONIC, &ts);
+  double t = (double) ts.tv_sec + 1e-9 * (double) ts.tv_nsec;
+  if (p >= 0)
+    hm_advect_times[p] += t - last;
+  last = t;
+}
+#define HM_PHASE(p) phase_mark (p)
+#else
+#define HM_PHASE(p)
+#endif
 
 struct HmAdvect {
   Hmesh    * M;
@@ -1177,12 +1301,14 @@ HmAdvect * hm_advect_begin (Hmesh * M, face_vector uf, double dt,
     abort ();
   }
   A->M = M;
+  HM_PHASE (-1);
   const HmTreeCache * TC;
   if (M->dim != D - 1 || D < 2 || !(dt > 0) || !(TC = hm_tree_cache (M)) ||
       TC->outside) {
     A->status = -2;
     return A;
   }
+  HM_PHASE (HM_PHASE_CACHE);
   int second = dt_prev > 0, cu[3] = { 0, 0, 0 }, cp[3] = { 0, 0, 0 };
   components (uf, cu);
   ghosts_update_list (D, cu, 0);
@@ -1190,9 +1316,11 @@ HmAdvect * hm_advect_begin (Hmesh * M, face_vector uf, double dt,
     components (uf_prev, cp);
     ghosts_update_list (D, cp, 0);
   }
+  HM_PHASE (HM_PHASE_GHOSTS);
   BlockShape sh = tree_block_shape ();
   Grid * G = &A->G;
   grid_leaves (G, M);
+  HM_PHASE (HM_PHASE_LEAVES);
 
   /*
   .. Each point's displacement, from the velocities at its leaf (the point
@@ -1211,10 +1339,13 @@ HmAdvect * hm_advect_begin (Hmesh * M, face_vector uf, double dt,
   uint32_t end = hm_end (M, 0);
   double (* dx)[3] = grow (NULL, end, sizeof (*dx));
   int refused = 0;
-  hm_foreach (M, 0, v) {
+  /* one point an iteration, on threads: each writes its own dx; a
+     refusal is an or of all (none breaks off: dx is not read then) */
+  HM_PRAGMA (omp parallel for schedule (static) reduction (|:refused))
+  for (uint32_t v = 0; v < end; v++) {
     for (int d = 0; d < 3; d++)
       dx[v][d] = 0.;
-    if (which && !which[v])
+    if (!hm_alive (M, 0, v) || (which && !which[v]))
       continue;
     uint32_t q = TC->leaf_of[v];
     double x[3] = { 0, 0, 0 }, u[3] = { 0, 0, 0 };
@@ -1238,12 +1369,11 @@ HmAdvect * hm_advect_begin (Hmesh * M, face_vector uf, double dt,
       l += dx[v][d] * dx[v][d];
     }
     double h = fmin (G->H[q] / G->m, hm_tree_cell_size (M, xn));
-    if (!(sqrt (l) < HM_ADVECT_CFL * h)) {
+    if (!(sqrt (l) < HM_ADVECT_CFL * h))
       refused = -1;
-      break;
-    }
   }
   A->dx = dx;
+  HM_PHASE (HM_PHASE_DISPLACE);
   if (refused) {
     A->status = refused;
     return A;
@@ -1251,8 +1381,12 @@ HmAdvect * hm_advect_begin (Hmesh * M, face_vector uf, double dt,
 
   /* the cells the interface may cut before the move */
   grid_bin (G);
-  grid_cells (G, visit_candidate, &A->old);
+  CellRecs R = { NULL, 0, 0 };
+  grid_cells (G, visit_candidate, NULL, &R);
+  cellmap_fill (&A->old, &R);
+  free (R.r);
   grid_unbin (G);
+  HM_PHASE (HM_PHASE_CANDIDATES);
   return A;
 }
 
@@ -1276,10 +1410,12 @@ void hm_advect_move (HmAdvect * A)
   Hmesh * M = A->M;
   if (A->status)
     return;
+  HM_PHASE (-1);
   hm_foreach (M, 0, v)
     for (int d = 0; d < D; d++)
       M->x[d][v] += A->dx[v][d];
   hm_touch (M);
+  HM_PHASE (HM_PHASE_MOVE);
 }
 
 int hm_advect_end (HmAdvect * A, scalar c)
@@ -1289,6 +1425,7 @@ int hm_advect_end (HmAdvect * A, scalar c)
     hm_advect_free (A);
     return st;
   }
+  HM_PHASE (-1);
   Hmesh * M = A->M;
   BlockShape sh = tree_block_shape ();
   Grid G = A->G;
@@ -1296,8 +1433,13 @@ int hm_advect_end (HmAdvect * A, scalar c)
 
   /* the cells cut after it: exact */
   grid_bin (&G);
-  grid_cells (&G, visit_cut, &now);
+  CellRecs R = { NULL, 0, 0 };
+  grid_cells (&G, visit_cut, NULL, &R);
+  cellmap_fill (&now, &R);
+  free (R.r);
+  HM_PHASE (HM_PHASE_CUT);
   int m = G.m;
+  HM_PRAGMA (omp parallel for schedule (static))    /* a cell a slot */
   for (size_t j = 0; j < now.cap; j++)
     if (now.key[j] && now.st[j] == 1 &&
         own_leaf ((uint32_t) ((now.key[j] - 1) / G.ncell))) {
@@ -1312,9 +1454,15 @@ int hm_advect_end (HmAdvect * A, scalar c)
   .. with a cut cell, which no element crosses; else the old c rounded.
   .. Every other cell is left as it was.
   */
-  uint32_t * buf = NULL, bcap = 0;
   for (int pass = 0; pass < 2; pass++) {
     CellMap * S = pass ? &now : &old;
+    /* a slot an iteration, on threads: each writes its own cell and reads
+       only the maps and the mesh; state_across ()'s buffers the thread's */
+    HM_PRAGMA (omp parallel)
+    {
+    uint32_t * buf = NULL, bcap = 0;
+    Pieces PS = { NULL, 0, 0 };
+    HM_PRAGMA (omp for schedule (dynamic, 256))
     for (size_t j = 0; j < S->cap; j++) {
       if (!S->key[j] || (pass && S->st[j] == 1))
         continue;
@@ -1339,19 +1487,27 @@ int hm_advect_end (HmAdvect * A, scalar c)
             continue;
           size_t jn = cellmap_slot (&now, (uint64_t) qn * G.ncell + cn, 0);
           if (jn != SIZE_MAX && now.st[jn] == 1)
-            st = state_across (&G, qn, cn, q, cc, a, s, &buf, &bcap);
+            st = state_across (&G, qn, cn, q, cc, a, s, &buf, &bcap,
+                               &PS);
         }
       *cv = (Real) (st >= 0 ? st : o > 0.5);
     }
+    free (buf), free (PS.p);
+    }
   }
-  free (buf);
   cellmap_free (&old);
   cellmap_free (&now);
   ghosts_mark_dirty (c);
+  HM_PHASE (HM_PHASE_WRITE);
 
-  /* the edges now longer than their cells */
+  /* the edges now longer than their cells: a count, on threads */
   int longer = 0;
-  hm_foreach (M, 1, e) {
+  uint32_t end1 = hm_end (M, 1);
+  table_ready (M);
+  HM_PRAGMA (omp parallel for schedule (static) reduction (+:longer))
+  for (uint32_t e = 0; e < end1; e++) {
+    if (!hm_alive (M, 1, e))
+      continue;
     double a[3] = { 0, 0, 0 }, b[3] = { 0, 0, 0 }, l = 0;
     for (int d = 0; d < D; d++) {
       a[d] = M->x[d][hm_vertex (M, 1, e, 0)];
@@ -1364,6 +1520,7 @@ int hm_advect_end (HmAdvect * A, scalar c)
   free (A->dx);
   free (A);
   grid_free (&G);
+  HM_PHASE (HM_PHASE_EDGES);
   return longer;
 }
 

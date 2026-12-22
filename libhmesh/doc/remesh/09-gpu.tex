@@ -60,6 +60,121 @@ Details:
     compaction.
 \end{itemize}
 % ======================================================================
+\section{What hmesh.[ch] supports today}
+\label{sec:gpumesh}
+
+A review of \fn{hmesh.h} and \fn{hmesh.c} against the kernels above
+(2026-12-21). In short, the mesh's storage suits a device: arrays of
+32-bit ids, nothing else. Its changes do not: \fn{hm\_add},
+\fn{hm\_remove} and the allocation of ids are serial by design
+(\fn{hmesh.h}: ``Not thread safe''). A device needs a batch layer over
+the same storage. It cannot run the present calls in its kernels.
+
+\subsection{What fits}
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{0.36\textwidth}p{0.58\textwidth}@{}}
+  \toprule
+  what & why it helps \\
+  \midrule
+  structures of arrays per level: \fn{vert}, \fn{twin}, \fn{facet},
+    \fn{use}, \fn{alive}, \fn{x[d]} & each a flat array to copy to the
+    device; no structure of pointers \\
+  32-bit ids; \fn{next} computed, not stored & half $h$ is in simplex
+    $h / (k+1)$: regular, narrow reads \\
+  ids stable until \fn{hm\_compact} & a kernel's ids hold across the
+    phases of a round; a removal leaves a hole \\
+  the walks about a point or an edge only read (\fn{hm\_vertex},
+    \fn{hm\_half\_twin}, \fn{hm\_use}, \fn{hm\_find}) & K1 to K3 read
+    the old mesh and write only flags and keys \\
+  \fn{hm\_compact\_order}: a permutation, then gathers & data parallel
+    as it is \\
+  the rounds of the partitioned mesh (chapter~\ref{ch:partrounds}):
+    keys by length class and a hash, winners by tags & a rule that does
+    not depend on ids or on the order of work: the reference a device
+    must give again \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{What stops the present calls running in kernels}
+
+\begin{enumerate}
+  \item \emph{Ids come from a stack.} \fn{level\_alloc} pops the stack
+    of freed ids or takes \fn{end++}; \fn{level\_release} pushes. Two
+    threads race on both. The ids also follow the order of past
+    removals, so threads or a device give other ids than one thread:
+    results are compared by positions and by tuples of points, as the
+    partitioned tests do, not by ids.
+  \item \emph{The arrays grow by \fn{realloc}} (\fn{level\_grow}), which
+    a kernel cannot call. The host must reserve room before each round,
+    sized from the counts of candidates.
+  \item \emph{The alive bits and the counters are shared words.} A bit
+    set or cleared by \fn{|=} races with a neighbour in the same 64-bit
+    word. \fn{n}, \fn{generation} and \fn{points\_generation} are written
+    by every change. Either atomics, or new ids in ranges aligned to 64,
+    and the counters set once a round.
+  \item \emph{A cycle is linked in place.} \fn{hm\_add} inserts a half
+    after the facet's entry (\fn{twin[h] = twin[u0]; twin[u0] = h});
+    \fn{unlink\_half} walks the cycle to its predecessor. Two winners on
+    one cycle lose a link. This is the choice of
+    section~\ref{sec:splice}: (P), where a cycle has one writer and these
+    calls could run per winner once 1 to 3 are solved, with more rounds;
+    or (R) and the sorted splice, which does not exist yet.
+  \item \emph{The edge check calls the host.} With
+    \fn{-DEULERIAN\_LAGRANGIAN}, \fn{hm\_add} and \fn{hm\_vertex\_move}
+    call \fn{M->cell\_size}, a pointer to a host function that walks the
+    tree. On a device the size comes from a table of the leaves, as for
+    the CFL check of the advection (\fn{doc/gpu-plan.md}, M1).
+  \item \emph{\fn{Hmesh} is not a device object.} It holds function
+    pointers, the fields' names, \fn{ext} and \fn{part}, and the inline
+    accessors take \fn{const Hmesh *}. Kernels need a flat view of the
+    arrays' pointers. The accessors need marking for host and device, as
+    \fn{hmesh-advect-kernel.h} is planned.
+\end{enumerate}
+
+Outside \fn{hmesh.[ch]}, in \fn{hmesh-remesh.c}: the loop on one
+process orders its work by a heap and applies one operation at a time.
+The operations allocate (\fn{Ids} lists) and sort (\fn{qsort}, with
+\fn{canon\_M} a static global). The batch algorithm (candidates,
+independent sets by key, apply) exists only on the partitioned path
+(\fn{part\_split\_long} and the others). It is tied there to
+\fn{HmPart}, \fn{tree\_rank}, the messages and
+\fn{-DEULERIAN\_LAGRANGIAN}. The rounds on threads of
+chapter~\ref{ch:threads} are not built.
+
+Smoothing and projection only move points: a target, a check, a move,
+one colour after another (\fn{M->colour}). They need none of 1 to 4,
+only 5 and 6. They are the first part to put on a device.
+
+\subsection{What to add, in order}
+
+\begin{enumerate}
+  \item \emph{A batch layer in \fn{hmesh.[ch]}, on the host:}
+    \fn{hm\_reserve (M, k, n)} over \fn{level\_grow}; ids in ranges from
+    \fn{end}, the freed ones left as holes until \fn{hm\_compact}; a
+    removal as marks; the sorted splice of (R); an \fn{hm\_add} with the
+    facets given (decision~\ref{dec:api}). An addition to
+    the API: the user's call. Tests: the same cycles as \fn{hm\_add} and
+    \fn{hm\_remove} where they are two halves; the same sets of tuples
+    at a junction.
+  \item \emph{The rounds on threads} (chapter~\ref{ch:threads}) on that
+    layer (decision~\ref{dec:conflict}). They give the reference the
+    device is checked against (section~\ref{sec:tests}: ``GPU, against
+    the threaded version, the same'').
+  \item \emph{The device:} smoothing and projection first, then K1 to K9
+    of section~\ref{sec:gpurounds}.
+\end{enumerate}
+
+Not measured: the share of a step that remeshing takes. The baseline of
+the advection (\fn{doc/hmesh.tex}, ``The cost of a step'') does not
+remesh. It is to be measured on the host before any of this starts.
+None of it touches the advection's milestones (M1 to M5 of
+\fn{doc/gpu-plan.md}). Advection only reads the mesh and moves points,
+which the storage supports already.
+
+% ======================================================================
 \section{The literature on remeshing on GPUs}
 \label{sec:gpulit}
 

@@ -8,6 +8,9 @@
 .. of every simplex made (a reused id holds stale bytes).
 */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE                /* qsort_r () */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,14 +95,16 @@ static void triangles_at (const Hmesh * M, uint32_t v, Ids * T)
    then do not depend on the order of the twin cycles (ids, history), so
    the processes of a partition, each with its own history, get the same
    bits */
-static const Hmesh * canon_M;
-static int canon_k;
+typedef struct {                  /* qsort_r ()'s context: no global */
+  const Hmesh * M;
+  int           k;
+} Canon;
 
-static void canon_points (uint32_t s, double (* q)[3])
+static void canon_points (const Canon * C, uint32_t s, double (* q)[3])
 {
-  for (int i = 0; i <= canon_k; i++) {
+  for (int i = 0; i <= C->k; i++) {
     double x[3];
-    point_of (canon_M, hm_vertex (canon_M, canon_k, s, i), x);
+    point_of (C->M, hm_vertex (C->M, C->k, s, i), x);
     int j = i;
     while (j > 0 && (q[j - 1][0] > x[0] || (q[j - 1][0] == x[0] &&
            (q[j - 1][1] > x[1] || (q[j - 1][1] == x[1] &&
@@ -111,24 +116,26 @@ static void canon_points (uint32_t s, double (* q)[3])
   }
 }
 
-static int canon_cmp (const void * a, const void * b)
+static int canon_cmp (const void * a, const void * b, void * ctx)
 {
+  const Canon * C = ctx;
   double qa[4][3], qb[4][3];
-  canon_points (*(const uint32_t *) a, qa);
-  canon_points (*(const uint32_t *) b, qb);
-  for (int i = 0; i <= canon_k; i++)
+  canon_points (C, *(const uint32_t *) a, qa);
+  canon_points (C, *(const uint32_t *) b, qb);
+  for (int i = 0; i <= C->k; i++)
     for (int d = 0; d < 3; d++)
       if (qa[i][d] != qb[i][d])
         return qa[i][d] < qb[i][d] ? -1 : 1;
   return 0;
 }
 
+/* glibc's qsort () is its qsort_r (): the same order, ties included */
 static void canonical (const Hmesh * M, int k, Ids * T)
 {
   if (T->n < 2)
     return;
-  canon_M = M, canon_k = k;
-  qsort (T->v, T->n, sizeof (uint32_t), canon_cmp);
+  Canon C = { M, k };
+  qsort_r (T->v, T->n, sizeof (uint32_t), canon_cmp, &C);
 }
 
 /* every edge at v has two triangles (m = 2), or v has two edges (m = 1) */
@@ -1303,16 +1310,60 @@ static Stars stars_new (uint32_t end)
   return S;
 }
 
-static void stars_keep (Stars * S, uint32_t v, const Ids * T)
-{
-  S->first[v] = S->all.n, S->count[v] = T->n;
-  for (uint32_t i = 0; i < T->n; i++)
-    ids_push (&S->all, T->v[i]);
-}
-
 static void stars_free (Stars * S)
 {
   free (S->first), free (S->count), free (S->all.v);
+}
+
+/*
+.. Every smoothing target from the old points (Jacobi), on threads: the
+.. ids cut into one range a thread, each with its own lists; the stars
+.. joined in the order of the ranges, which is the order of the ids, as on
+.. one thread: the same bits on any number. Only the points owned (o0[v]
+.. == me; o0 NULL: all) and not kept. smooth_target () reads the mesh
+.. only.
+*/
+static void smooth_targets (const Hmesh * M, double lambda,
+                            const unsigned char * keep, const int32_t * o0,
+                            int me, double (* to)[3], unsigned char * go,
+                            Stars * S)
+{
+  uint32_t end = hm_end (M, 0);
+  Ids * all = grab ((size_t) hm_threads (), sizeof (Ids));
+  int team = 1;
+  HM_PRAGMA (omp parallel)
+  {
+    int t = hm_thread (), nt = hm_team ();
+    if (t == 0)
+      team = nt;
+    uint32_t a = (uint32_t) ((uint64_t) end * (uint64_t) t / (uint64_t) nt),
+      b = (uint32_t) ((uint64_t) end * (uint64_t) (t + 1) / (uint64_t) nt);
+    Ids T = { NULL, 0, 0 }, E = { NULL, 0, 0 }, N = { NULL, 0, 0 };
+    for (uint32_t v = a; v < b; v++) {
+      if (!hm_alive (M, 0, v) || (o0 && o0[v] != me) || (keep && keep[v]))
+        continue;
+      go[v] = (unsigned char) smooth_target (M, v, lambda, to[v], &T, &E,
+                                             &N);
+      if (go[v]) {                     /* the star, into this range's */
+        S->first[v] = all[t].n, S->count[v] = T.n;
+        for (uint32_t i = 0; i < T.n; i++)
+          ids_push (&all[t], T.v[i]);
+      }
+    }
+    free (T.v), free (E.v), free (N.v);
+  }
+  for (int t = 0; t < team; t++) {
+    uint32_t a = (uint32_t) ((uint64_t) end * (uint64_t) t / (uint64_t) team),
+      b = (uint32_t) ((uint64_t) end * (uint64_t) (t + 1) / (uint64_t) team);
+    uint32_t at = S->all.n;
+    for (uint32_t v = a; v < b; v++)
+      if (go[v])
+        S->first[v] += at;
+    for (uint32_t i = 0; i < all[t].n; i++)
+      ids_push (&S->all, all[t].v[i]);
+    free (all[t].v);
+  }
+  free (all);
 }
 
 /* the target taken again just before the move, on the mesh as it is
@@ -1394,15 +1445,9 @@ long hm_smooth (Hmesh * M, double lambda, const unsigned char * keep)
     fprintf (stderr, "hmesh-remesh: out of memory\n");
     abort ();
   }
-  Ids T = { NULL, 0, 0 }, E = { NULL, 0, 0 }, N = { NULL, 0, 0 };
+  Ids E = { NULL, 0, 0 }, N = { NULL, 0, 0 };
   Stars S = stars_new (end);
-  hm_foreach (M, 0, v)
-    if (!(keep && keep[v])) {
-      go[v] = (unsigned char) smooth_target (M, v, lambda, to[v], &T, &E,
-                                             &N);
-      if (go[v])
-        stars_keep (&S, v, &T);
-    }
+  smooth_targets (M, lambda, keep, NULL, 0, to, go, &S);
   /* in the order of the ids: a move the box or the cells refuse is not
      made. The adjustment only where a neighbour moved since the targets
      (stirred): else the star is the one of the target, which is in the
@@ -1424,7 +1469,7 @@ long hm_smooth (Hmesh * M, double lambda, const unsigned char * keep)
         moved++, stirred[v] = 1;
     }
   }
-  free (to), free (go), free (T.v), free (E.v), free (N.v), free (stirred);
+  free (to), free (go), free (E.v), free (N.v), free (stirred);
   stars_free (&S);
   return moved;
 }
@@ -1752,6 +1797,33 @@ long hm_smooth_project (Hmesh * M, double lambda, const HmRef * R,
   return s;
 }
 
+/* the closest points of R, on threads (hm_ref_closest () reads R only, a
+   point's target its own position only): to[v], and go[v] where it is
+   not where v is, for the points owned (o0[v] == me; o0 NULL: all), not
+   kept, not on the box's faces */
+static void closest_targets (const Hmesh * M, const HmRef * R,
+                             const unsigned char * keep, const int32_t * o0,
+                             int me, double (* to)[3], unsigned char * go)
+{
+  uint32_t end = hm_end (M, 0);
+  HM_PRAGMA (omp parallel for schedule (dynamic, 256))
+  for (uint32_t v = 0; v < end; v++) {
+    if (!hm_alive (M, 0, v) || (o0 && o0[v] != me) || (keep && keep[v]) ||
+        hm_domain_faces (M, 0, v))
+      continue;
+    double x[D], q[D];
+    for (int d = 0; d < D; d++)
+      x[d] = M->x[d][v];
+    hm_ref_closest (R, x, q);
+    int same = 1;
+    for (int d = 0; d < 3; d++) {
+      to[v][d] = d < D ? q[d] : 0.;
+      same &= d >= D || q[d] == x[d];
+    }
+    go[v] = (unsigned char) !same;
+  }
+}
+
 long hm_project (Hmesh * M, const HmRef * R, const unsigned char * keep)
 {
 #ifdef EULERIAN_LAGRANGIAN
@@ -1760,20 +1832,21 @@ long hm_project (Hmesh * M, const HmRef * R, const unsigned char * keep)
 #endif
   if (!R || !R->n)
     return 0;
+  /* the targets on threads, then the moves in the order of the ids: a
+     move changes no other point's target */
+  uint32_t end = hm_end (M, 0);
+  double (* to)[3] = grow (NULL, end, sizeof (*to));
+  unsigned char * go = grab (end, 1);
+  closest_targets (M, R, keep, NULL, 0, to, go);
   long moved = 0;
   hm_foreach (M, 0, v) {
-    if ((keep && keep[v]) || hm_domain_faces (M, 0, v))
-      continue;                        /* kept, or on the box's faces */
-    double x[D], q[D];
+    double q[D];
     for (int d = 0; d < D; d++)
-      x[d] = M->x[d][v];
-    hm_ref_closest (R, x, q);
-    int same = 1;
-    for (int d = 0; d < D; d++)
-      same &= q[d] == x[d];
-    if (!same && hm_vertex_move (M, v, q) == 0)
+      q[d] = to[v][d];
+    if (go[v] && hm_vertex_move (M, v, q) == 0)
       moved++;
   }
+  free (to), free (go);
   return moved;
 }
 
@@ -2644,20 +2717,12 @@ static long part_smooth_moves (HmPart * P, double lambda,
   uint32_t end = hm_end (M, 0);
   double (* to)[3] = grow (NULL, end, sizeof (*to));
   unsigned char * go = calloc (end ? end : 1, 1);
-  Ids T = { NULL, 0, 0 }, E = { NULL, 0, 0 }, N = { NULL, 0, 0 };
   const int32_t * o0 = owner_of (P, 0);
-  int me = tree_rank ();
   Stars S = stars_new (end);
-  hm_foreach (M, 0, v)        /* Jacobi: every target from the old points */
-    if (o0[v] == me && !(keep && keep[v])) {
-      go[v] = (unsigned char) smooth_target (M, v, lambda, to[v], &T, &E,
-                                             &N);
-      if (go[v])
-        stars_keep (&S, v, &T);
-    }
+  smooth_targets (M, lambda, keep, o0, tree_rank (), to, go, &S);
   long moved = part_moves (P, to, go, smooth_adjust, &S, colour, ncolour,
                            !colour);
-  free (to), free (go), free (T.v), free (E.v), free (N.v);
+  free (to), free (go);
   stars_free (&S);
   return moved;
 }
@@ -2681,23 +2746,8 @@ static long part_project_moves (HmPart * P, const HmRef * R,
   uint32_t end = hm_end (M, 0);
   double (* to)[3] = grow (NULL, end, sizeof (*to));
   unsigned char * go = calloc (end ? end : 1, 1);
-  const int32_t * o0 = owner_of (P, 0);
-  int me = tree_rank ();
   if (R && R->n)
-    hm_foreach (M, 0, v) {
-      if (o0[v] != me || (keep && keep[v]) || hm_domain_faces (M, 0, v))
-        continue;                      /* kept, or on the box's faces */
-      double x[D], q[D];
-      for (int d = 0; d < D; d++)
-        x[d] = M->x[d][v];
-      hm_ref_closest (R, x, q);
-      int same = 1;
-      for (int d = 0; d < 3; d++) {
-        to[v][d] = d < D ? q[d] : 0.;
-        same &= d >= D || q[d] == x[d];
-      }
-      go[v] = (unsigned char) !same;
-    }
+    closest_targets (M, R, keep, owner_of (P, 0), tree_rank (), to, go);
   long moved = part_moves (P, to, go, NULL, NULL, colour, ncolour, 1);
   free (to), free (go);
   return moved;

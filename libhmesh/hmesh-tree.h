@@ -23,7 +23,9 @@
   .. it was not, or if the tree's domain changed (tree_shift_resize ()).
   .. NULL, with a message, if that fails. Made again from the last order:
   .. sorted already if nothing moved across a cell, by insertion if a few
-  .. did.
+  .. did. The leaves' table of hm_tree_locate () is made up to date too:
+  .. after it, until the tree changes, hm_tree_locate () and
+  .. hm_tree_cell_size () only read, and may run on threads.
   ..
   .. The points are sorted to the tree's finest cells, cell_bits bits an
   .. axis (tree_get_depth_max () + log2 (tree_get_block_m ())), which is

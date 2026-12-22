@@ -908,6 +908,148 @@ move between the two time levels; the midpoint rule changes only the end
 point. (A3) fails if the interface crosses itself during the step, which
 the code does not check.
 
+\subsection{The cost of a step}
+\label{sec:advect-cost}
+
+Before moving any of the step to a GPU, the step was measured on the host,
+phase by phase. This answers one question: how much of a step can a
+displacement kernel on the device remove?
+
+\textbf{How.} With \fn{-DHM\_ADVECT\_TIMES} the library adds the time of
+each phase of \fn{hm\_advect\_begin}, \fn{hm\_advect\_move} and
+\fn{hm\_advect\_end} to \fn{hm\_advect\_times[]} (\fn{hmesh-vof.h}).
+Without the flag nothing is compiled in. The bench is
+\fn{tests/bench\_advect.c}, run by \fn{tests/bench\_advect.sh}:
+\begin{itemize}
+  \item a circle (2D) or a sphere (3D) of radius 0.15 in a vortex: Rider
+    and Kothe's single vortex in 2D, LeVeque's deformation in 3D, sampled
+    on the faces;
+  \item the tree refined to level $L$ only near the interface (two cells
+    of each leaf on each side, then 2:1 balance), blocks of $16^D$;
+  \item edges of about half the finest cell $h$, as
+    \fn{hm\_tree\_from\_function} makes them: in 2D a polygon, in 3D
+    \fn{hm\_from\_function} on the sphere's box with a lattice of $h/2$;
+  \item second-order steps, the path a solver takes: $u$ read at the point
+    and at the midpoint, from \fn{uf} and \fn{uf\_prev} each;
+    $\Delta t = 0.3\,h/\max|u|$; no step refused;
+  \item one step to warm up, then the mean over 3 to 20 steps;
+  \item \fn{-O2}, one thread, double. The machine was an Intel i9-11950H
+    laptop on mains power, otherwise idle, with gcc 13.3 (2026-12-21).
+\end{itemize}
+
+The phases, in the order of the step:
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+  \toprule
+  phase & what it does \\
+  \midrule
+  cache & the point cache made again after the last move
+    (\fn{hm\_tree\_cache}) \\
+  ghosts & the ghosts of \fn{uf} and \fn{uf\_prev}
+    (\fn{ghosts\_update\_list}, twice) \\
+  leaves & each leaf's corner and size \\
+  displace & each point's displacement and CFL check (the GPU kernel's
+    part) \\
+  candid. & the elements binned to the leaves; the cells they may cut
+    before the move \\
+  move & $x \gets x + \delta x$ \\
+  cut & the elements binned again; the exact fraction of each cut cell \\
+  write & the cut cells written; the vacated cells decided \\
+  edges & the long edges counted; the step's memory freed \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}rrrr|rrrrrrrrr|rr@{}}
+  \toprule
+  $L$ & points & leaves & cut & cache & ghosts & leaves & displace &
+    candid. & move & cut & write & edges & ns/pt & ms \\
+  \midrule
+  \multicolumn{15}{@{}l}{2D, a circle in a single vortex} \\
+   5 &    966 &    184 &    612 & 22.6 &  522.9 & 1.5 & 182.3 & 148.6 & 2.8 & 217.4 &  58.0 & 47.1 & 1203 &    1.16 \\
+   7 &   3861 &    832 &   2460 & 23.2 &  682.6 & 1.5 & 196.6 & 178.1 & 3.0 & 245.6 &  63.5 & 56.6 & 1451 &    5.60 \\
+   9 &  15442 &   3316 &   9828 & 26.5 &  786.4 & 1.6 & 212.2 & 191.9 & 3.2 & 261.0 &  74.1 & 64.8 & 1622 &   25.0 \\
+  11 &  61767 &  13468 &  39324 & 26.2 & 1005.1 & 1.6 & 226.4 & 205.6 & 3.1 & 270.1 &  86.6 & 73.5 & 1898 &  117 \\
+  13 & 247065 &  53920 & 157284 & 28.8 & 1108.5 & 1.5 & 243.8 & 230.5 & 3.4 & 305.0 & 130.7 & 80.3 & 2132 &  527 \\
+  15 & 988260 & 216160 & 629148 & 30.8 & 1161.0 & 1.5 & 249.0 & 289.9 & 3.6 & 357.1 & 205.4 & 93.1 & 2391 & 2363 \\
+  \midrule
+  \multicolumn{15}{@{}l}{3D, a sphere in LeVeque's deformation} \\
+  1 &    5486 &    8 &    428 & 42.9 &  23.0 & 0.0 & 475.6 & 490.5 & 3.5 & 1216.1 & 162.8 & 144.4 & 2559 &   14.0 \\
+  2 &   21326 &   57 &   1730 & 41.2 & 291.5 & 0.3 & 479.0 & 525.6 & 3.7 & 1240.0 & 223.5 & 165.1 & 2970 &   63.3 \\
+  3 &   83474 &  183 &   6944 & 40.6 & 221.3 & 0.3 & 493.3 & 585.7 & 4.1 & 1280.4 & 180.1 & 186.0 & 2992 &  250 \\
+  4 &  334022 &  526 &  27782 & 41.2 & 208.6 & 0.1 & 493.2 & 617.5 & 4.0 & 1310.7 & 239.5 & 193.5 & 3108 & 1038 \\
+  5 & 1336742 & 1667 & 111128 & 44.4 & 181.0 & 0.0 & 494.6 & 662.2 & 3.9 & 1370.0 & 275.9 & 207.8 & 3240 & 4331 \\
+  \bottomrule
+\end{tabular}
+\caption{One \fn{manifold\_advect} step on one host thread: ns a point for
+  each phase, then the whole step in ns a point and in ms. ``cut'' in the
+  left part is the number of cells with $0 < c < 1$. The peak memory was
+  2.7~GB in 2D at $L = 15$ and 0.8~GB in 3D at $L = 5$.}
+\label{tab:advect-cost}
+\end{table}
+
+\textbf{What it says.}
+\begin{itemize}
+  \item \textbf{The displacement is a small part of the step:} 10\% in 2D
+    and 15\% in 3D at about $10^6$ points (249 and 495~ns a point). By
+    Amdahl's law a device kernel that took no time at all would make the
+    step 1.12 times faster in 2D and 1.18 times in 3D. Even without the
+    ghosts, which are the flow solver's work, the displacement is 20\% of
+    the rest in 2D and 16\% in 3D.
+  \item \textbf{The cut cells dominate in 3D:} candidates, exact fractions
+    and writing take 71\% of the step (2308 of 3240~ns a point). In 2D they
+    take 36\%. The elements are binned to the leaves twice a step, once
+    for the candidates and once for the cut cells.
+  \item \textbf{The ghosts dominate in 2D:} 49\% of the step. Their cost
+    follows the leaves, not the points. Here a 2D tree refined near a curve
+    has about 56 cells a point, and a 3D one about 5. \fn{hm\_advect\_begin}
+    updates the ghosts of \fn{uf} and \fn{uf\_prev} every step, whether
+    they are stale or not (\fn{ghosts\_update\_list} does not read the
+    dirty bits). A flow solver that has just updated them pays twice.
+    \fn{ghosts\_update\_dirty} would skip that.
+  \item The displacement costs 7.8~ns in 2D and 5.2~ns in 3D for each
+    face value it reads: $2 \cdot 2 \cdot D \cdot 2^D$ values a point (32
+    in 2D, 96 in 3D).
+    Each value is a \fn{tree\_caches}, \fn{block\_data} and \fn{block\_at}
+    lookup and a gather. \fn{hm\_tree\_cell\_size}, the tree walk of the
+    CFL check, adds 46~ns a point in 2D and 34~ns in 3D. The per-point
+    costs grow by about 37\% in 2D and 4\% in 3D from the smallest mesh to
+    the largest, which suggests cache misses.
+  \item The point cache is cheap (31 to 44~ns a point). The step moves
+    each point by under half a cell, so the cache is rebuilt from the last
+    order. Moving the points themselves takes 4~ns a point.
+\end{itemize}
+
+\textbf{Caveats.} The shares depend on how many points a cut cell holds.
+These meshes have edges of $h/2$: 1.6 points a cut cell in 2D and 12 in
+3D. With the remeshing's edge length of $0.7\,h$ there would be fewer
+points for each cut cell, and the displacement would be a smaller share
+again. The run is one thread, with no OpenMP in any phase.
+
+\textbf{For the GPU plan} (\fn{doc/gpu-plan.md}): a device displacement
+kernel, as planned in M1 to M4, can make a step at most about 1.2 times
+faster. It is worth doing to measure a kernel's throughput, latency and
+jitter, but not for a faster step. A large gain on the device needs the
+cut cells (M7: sorted keys in place of the hash map, then one thread a
+cell for the exact fraction) and the binning there too, with the ghosts
+skipped when they are clean.
+
+These numbers agree with the earlier profile in the future plans
+(``Advection's cost: S1 and S6'', section~\ref{sec:future-advect}). There
+the velocities were 17\% of a step, and binning plus exact fractions 59\%.
+Its host changes A to E come first on any reckoning. They are binning by
+the first point's leaf, skipping clipping faces with no vertex outside,
+the interpolation stencil computed once a position, a cell size a point,
+and a bit per candidate cell. C is the interpolation: one stencil and
+its weights for $u_f$ and $u_f^{\,\mathrm{prev}}$, block pointers once a
+point. It is the form \fn{hmesh-advect-kernel.h} (M1) should take, so
+that the host and the device run the same, faster, kernel.
+
 % ======================================================================
 \section{In the tree}
 \label{sec:tree}

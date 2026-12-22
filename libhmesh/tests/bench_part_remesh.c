@@ -45,6 +45,12 @@
 .. with the volume kept; REMESH_IT iterations, 1 by default), its counts
 .. and unbalanced volume printed.
 ..
+.. In the steady case each call of each step is timed too (after a
+.. barrier, the slowest process; and the mean time inside MPI), and
+.. summed over the steps: one line a call at the end, "steady op=..."
+.. (ref is hm_ref_new (), the copy projected onto). How much of a step
+.. the remeshing takes (doc/remesh.tex, MPI and OpenMP, H0).
+..
 .. STEADY_SP=1: the steps' smoothing and projection as one
 .. hm_smooth_project (), the colouring kept and repaired, timed a step
 .. with the points recoloured; STEADY_SP=2 the same, every colour
@@ -296,6 +302,34 @@ static int rank, npe;
 static HmPart * P;
 static Hmesh * M;
 
+/* -------- the steady case: each call of each step, summed -------- */
+
+enum { LAP_ADVECT, LAP_REF, LAP_SPLIT, LAP_COLLAPSE, LAP_FLIP, LAP_SMOOTH,
+       LAP_PROJECT, LAP_SP, LAPS };
+static const char * lap_name[LAPS] = { "advect", "ref", "split",
+  "collapse", "flip", "smooth", "project", "smoothproject" };
+static double lap_time[LAPS], lap_mpi[LAPS], lap_t0, lap_m0;
+static int lap_used[LAPS];
+
+static void lap_start (void)
+{
+  PMPI_Barrier (MPI_COMM_WORLD);
+  lap_m0 = mpi_time;
+  lap_t0 = now ();
+}
+
+/* the slowest process's time since lap_start (), and the mean time in
+   MPI, added to call i's */
+static void lap_stop (int i)
+{
+  double t = now () - lap_t0, m = mpi_time - lap_m0, tmax, msum;
+  PMPI_Allreduce (&t, &tmax, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+  PMPI_Allreduce (&m, &msum, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+  int n;
+  PMPI_Comm_size (MPI_COMM_WORLD, &n);
+  lap_time[i] += tmax, lap_mpi[i] += msum / n, lap_used[i] = 1;
+}
+
 typedef struct {
   double t0, m0;
   long b0, n0, s0, edges, held;     /* owned and held edges at the start */
@@ -522,18 +556,30 @@ int main (int argc, char ** argv)
     long tot[3] = { 0, 0, 0 };
     double t1 = now ();
     for (int s = 0; s < steps; s++) {
+      lap_start ();
       hm_part_advect (P, u, c, dt, u, s ? dt : 0.);
+      lap_stop (LAP_ADVECT);
       if (remesh) {
+        lap_start ();
         HmRef * R1 = hm_ref_new (M);
+        lap_stop (LAP_REF);
+        lap_start ();
         tot[0] += hm_split_long (M, lmax);
+        lap_stop (LAP_SPLIT);
+        lap_start ();
         tot[1] += hm_collapse_short (M, lmin, lmax);
+        lap_stop (LAP_COLLAPSE);
+        lap_start ();
         tot[2] += hm_flip_valence (M, 1);
+        lap_stop (LAP_FLIP);
         if (sp) {                     /* one call, the colouring repaired */
           if (sp == 2)                /* or made again */
             memset (M->colour, HM_NO_COLOUR, hm_end (M, 0));
           PMPI_Barrier (MPI_COMM_WORLD);
           double t0 = now ();
+          lap_start ();
           hm_smooth_project (M, 0.5, R1, NULL, NULL);
+          lap_stop (LAP_SP);
           double t = now () - t0, tmax;
           PMPI_Allreduce (&t, &tmax, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
           if (rank == 0)
@@ -542,8 +588,12 @@ int main (int argc, char ** argv)
                     P->ncolour, P->colour_rounds);
         }
         else {
+          lap_start ();
           hm_smooth (M, 0.5, NULL);
+          lap_stop (LAP_SMOOTH);
+          lap_start ();
           hm_project (M, R1, NULL);
+          lap_stop (LAP_PROJECT);
         }
         hm_ref_free (R1);
       }
@@ -555,6 +605,15 @@ int main (int argc, char ** argv)
       printf ("steady lminf=%.4f steps=%d time=%.1f splits=%ld "
               "collapses=%ld flips=%ld check=%s\n", lf, steps, now () - t1,
               tot[0], tot[1], tot[2], all ? "FAILED" : "ok");
+    double step = 0;
+    for (int i = 0; i < LAPS; i++)
+      step += lap_time[i];
+    for (int i = 0; i < LAPS && rank == 0 && steps > 0; i++)
+      if (lap_used[i])
+        printf ("npe=%d steady op=%s steps=%d time=%.4f per_step=%.5f "
+                "share=%.3f mpi_mean=%.4f\n", npe, lap_name[i], steps,
+                lap_time[i], lap_time[i] / steps, lap_time[i] / step,
+                lap_mpi[i]);
     hm_part_free (P);
     hmesh_free (M);
     scalar_free (c);

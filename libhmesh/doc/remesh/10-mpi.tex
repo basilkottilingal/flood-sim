@@ -120,3 +120,401 @@ rounds, and the rounds are the result.
   \item \fn{tests/test\_part\_remesh.c}: the test, in \fn{tests/run.sh} on
     1 to 4 processes in 2D and 3D.
 \end{itemize}
+
+% ======================================================================
+\section{MPI and OpenMP together: a plan}
+\label{sec:hybrid}
+
+A plan, not built (2026-12-22). Each process of the partition runs its
+work on threads: MPI between processes, OpenMP inside each. It covers
+the remeshing calls and the other host phases of a step (the advection,
+the volume fractions). It extends the paragraph on threads above
+(section~\ref{sec:mpi}) and the design of chapter~\ref{ch:threads}.
+
+\subsection{Why}
+
+\begin{itemize}
+  \item \emph{The overhead grows with the processes.} On 8 processes
+    the collapse call runs 4.78 times faster than on one
+    (chapter~\ref{ch:collapse}). Of its overhead, the waits at the
+    exchanges are 29\,\%, the tags' nearby peers 15\,\%, and the
+    holders' box tests 13\,\%. All three follow the cut and the number
+    of peers. Fewer processes with more threads each make the cut
+    smaller. The slower work per operation with every core busy
+    (38\,\%) stays: it is the machine.
+  \item \emph{The ghosts cost memory} on every process. Fewer processes
+    hold fewer ghost copies.
+  \item \emph{A fair baseline for the GPU} (\fn{doc/gpu-plan.md}). The
+    device should be measured against every core of the host, not one
+    thread. The host backend of the advection's kernel (M1) can run on
+    threads at little cost.
+\end{itemize}
+
+\subsection{The model}
+
+\begin{itemize}
+  \item \emph{MPI from one thread.} libb-amr's \fn{tree ()} starts MPI
+    with \fn{MPI\_THREAD\_FUNNELED} (\fn{tree.h}), and its
+    \fn{foreach ()} loops already run as \fn{omp parallel for}
+    (\fn{block-loops.h}). libhmesh follows: its messages (A, B, the
+    refresh, the sums) are sent by the main thread between parallel
+    regions, never inside one.
+  \item \emph{A round:} phases 1 and 2 on threads (candidates, keys,
+    tags), A by the main thread, phase 3 on threads (counts, a prefix
+    sum, the ranges), B by the main thread, phases 4 to 6 on threads
+    (build, splice, alive bits). The received updates become winners
+    with ranges from the same prefix sum as the process's own.
+  \item \emph{The same mesh for any pair (processes, threads).} The
+    partitioned rounds give the same mesh on any number of processes
+    (section~\ref{sec:mpi}). The threads give the same mesh on any
+    number of threads (proposition~\ref{prop:det}). Together, every
+    pair gives the mesh of one process on one thread, bit for bit by
+    positions. That is the test.
+  \item \emph{No floating-point reduction on threads changes a result.}
+    Sums over a point's triangles stay serial, in their canonical order
+    (section~\ref{pr:sec:canon}). Counts are integers. A sum over the
+    mesh (the volume) is made per leaf and added in leaf order.
+\end{itemize}
+
+\subsection{What is not thread safe today}
+
+Besides the mesh's own changes (section~\ref{sec:gpumesh}, items 1 to 4,
+which threads share with a GPU):
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{0.34\textwidth}p{0.60\textwidth}@{}}
+  \toprule
+  state & the remedy \\
+  \midrule
+  \fn{static Pieces scratch} (\fn{hmesh-vof.c}), used by
+    \fn{hm\_vof\_box} & one scratch for each thread, passed in or
+    \fn{\_Thread\_local} \\
+  \fn{static const Grid * writing} (\fn{hmesh-vof.c}) & read only inside
+    \fn{write\_scalar}'s \fn{foreach ()}: set before, safe as it is \\
+  \fn{canon\_M}, \fn{canon\_k} (\fn{hmesh-remesh.c}), the comparator's
+    context for \fn{qsort} & \fn{qsort\_r} (GNU), or a sort on
+    precomputed keys \\
+  the leaf table of \fn{hm\_tree\_locate} and \fn{hm\_tree\_cell\_size},
+    and the point cache, made again on first use after a change & made
+    before any parallel region (a call on the main thread), then only
+    read \\
+  \fn{Ids} lists and other buffers grown by \fn{grow} inside the
+    operations & one set for each thread, kept for the call \\
+  the \fn{CellMap} hash of the advection (\fn{hm\_advect\_begin},
+    \fn{hm\_advect\_end}) & cells collected per leaf, then merged in leaf
+    order (the step toward the sorted keys of M7) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Milestones}
+
+Each with the tiers of \fn{CLAUDE.md}: the suites unchanged bit for bit
+where nothing is threaded yet, and every threaded call against one
+thread.
+
+\begin{enumerate}
+  \renewcommand{\labelenumi}{H\arabic{enumi}.}
+  \setcounter{enumi}{-1}
+  \item \emph{Measure first} (on the host, with the user's go): how much
+    of a step the remeshing takes, \fn{hm\_remesh} after the advection,
+    call by call, on 1 to 8 processes. It says which calls to thread
+    first.
+  \item \emph{Thread safety, no threads yet.} The table above: per-thread
+    scratch, \fn{qsort\_r}, the caches made before use. Test: every
+    suite unchanged, bit for bit.
+  \item \emph{Threads where the mesh does not change.} The advection's
+    displacement (one point each), its candidates and cut cells (one
+    leaf each), the long edges (an integer sum), \fn{hm\_vof}'s cut
+    cells, and on a partition smoothing and projection, whose moves go
+    one colour a round (\fn{part\_moves}): the moves of one colour are
+    independent. \fn{hm\_smooth} without a partition moves the points in
+    the order of their ids, each seeing the ones before: it stays on one
+    thread (open choice 5).
+    Test: 1, 2, 4, 8 threads against one, bit for bit; ThreadSanitizer
+    runs (\fn{-fsanitize=thread}, apart from ASan, which it cannot be
+    combined with).
+  \item \emph{The batch layer in \fn{hmesh.[ch]}}, shared with the GPU
+    (section~\ref{sec:gpumesh}, step 1): \fn{hm\_reserve}, id ranges,
+    removal as marks, the sorted splice. An addition to the API: the
+    user's call.
+  \item \emph{Rounds on threads, one process}: splits, flips, collapses
+    by phases 1 to 6 of chapter~\ref{ch:threads}, (P) or (R)
+    (decision~\ref{dec:conflict}). Test: proposition~\ref{prop:det}, every position
+    bit for bit, connectivity as sets of tuples.
+  \item \emph{Threads inside the partitioned rounds}: the round of the
+    model above, messages from the main thread. Test: every pair of 1,
+    2, 4 processes (\fn{tests/mpi-fork}) and 1, 2, 4, 8 threads against
+    one process on one thread.
+  \item \emph{Measure}: on the 8 cores of the laptop, $8 \times 1$,
+    $4 \times 2$, $2 \times 4$ and $1 \times 8$ (processes $\times$
+    threads), the advection's phases and each remeshing call. The
+    overhead split as in chapter~\ref{ch:collapse} (waits, nearby peers,
+    box tests), and memory per process. With the user's go, on mains
+    power.
+\end{enumerate}
+
+\subsection{H0, measured}
+\label{sec:hybrid-h0}
+
+The steady case of \fn{tests/bench\_part\_remesh.c} (\fn{STEADY=10},
+with a timer added on each call). The setup:
+\begin{itemize}
+  \item the sphere of chapter~\ref{ch:measured} in strong scaling
+    (\fn{STRONG=4}): 1\,295\,020 triangles, $L = 0.00256$, $L' = 0.6L$,
+    the same mesh on every $npe$;
+  \item remeshed to $L'$ first;
+  \item then 10 steps, each one partitioned advection and one remeshing
+    iteration (splits above $\frac43 L'$, collapses below $0.8 L'$, one
+    sweep of flips, one smoothing pass, the projection onto
+    \fn{hm\_ref\_new}'s copy of the mesh before the step).
+\end{itemize}
+Each call is timed after a barrier, as the slowest process's time; the
+time in MPI (intercepted) is the processes' mean. The machine of
+chapter~\ref{ch:measured} (i9-11950H, 8 cores, Open MPI, one process a
+core, \fn{-O2}), on mains power, otherwise idle (2026-12-22). The median
+of three runs; the spread was under 2\,\%.
+
+Every run made the same operations: 38\,466 splits, 76\,388 collapses
+and 77\,083 flips over the 10 steps, and \fn{hm\_check} passed.
+
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  call & s a step on 1 & share & $S_2$ & $S_4$ & $S_8$ & MPI on 8 \\
+  \midrule
+  \fn{hm\_part\_advect}     & 1.750 & 32\,\% & 1.66 & 2.64 & 3.60 & 18\,\% \\
+  \fn{hm\_smooth}           & 1.281 & 24\,\% & 1.60 & 2.60 & 3.84 & 13\,\% \\
+  \fn{hm\_project}          & 0.891 & 16\,\% & 1.50 & 2.41 & 3.52 & 15\,\% \\
+  \fn{hm\_ref\_new}         & 0.474 &  9\,\% & 2.07 & 3.66 & 5.68 &  0 \\
+  \fn{hm\_collapse\_short}  & 0.468 &  9\,\% & 1.18 & 1.90 & 2.76 & 13\,\% \\
+  \fn{hm\_flip\_valence}    & 0.350 &  6\,\% & 1.02 & 1.57 & 2.22 & 13\,\% \\
+  \fn{hm\_split\_long}      & 0.236 &  4\,\% & 0.89 & 1.38 & 1.95 & 12\,\% \\
+  \midrule
+  a step                    & 5.450 &         & 1.48 & 2.37 & 3.40 & \\
+  \bottomrule
+\end{tabular}
+\end{center}
+$S_p$ is the call's time on one process over its time on $p$.
+
+What it says:
+\begin{itemize}
+  \item \emph{The remeshing is two thirds of a step} (68\,\%), the
+    advection one third.
+  \item \emph{81\,\% of a step changes no topology}: the advection,
+    smoothing, projection and the reference copy only move points or read
+    the mesh. They are H1 and H2: small changes, tested bit for bit. The
+    calls that change the topology (split, collapse, flip) are 19\,\%:
+    H3 to H5, the most work, buy the least. With the go, they wait until
+    H2 is measured.
+  \item \emph{Little of the loss on this machine is MPI.} On 8 processes
+    the step's efficiency is $3.40/8 = 0.43$, while MPI takes 12 to
+    18\,\% of each call. The rest is work the partition adds (the split
+    is slower on 2 processes than on one, with 1\,\% of its time in MPI)
+    and the machine with every core busy (chapter~\ref{ch:collapse}).
+    Threads meet the same machine. So on this laptop $2 \times 4$ or $1
+    \times 8$ need not beat $8 \times 1$; H6 will say. The gain of
+    threads is on many nodes, and in memory.
+\end{itemize}
+
+\subsection{H1 and H2, done}
+\label{sec:hybrid-h1}
+
+Without \fn{-fopenmp} every pragma is dropped (\fn{HM\_PRAGMA}, as
+libb-amr's \fn{BLOCK\_PRAGMA}: no warning for an unknown pragma) and
+\fn{hm\_threads ()} is 1 (\fn{hmesh-utils.h}): the library builds and
+runs as before.
+
+H1, the thread safety of the table above (choice 2: the scratch is
+passed through the calls; the public signatures are unchanged):
+\begin{itemize}
+  \item \fn{vof\_box}, \fn{vof\_face}, \fn{state\_across} and every cell
+    visit take the caller's \fn{Pieces}. \fn{hm\_vof\_box} and
+    \fn{hm\_vof\_face} keep the static one: one thread at a time, as
+    documented.
+  \item \fn{canonical} sorts with \fn{qsort\_r} and a context on the
+    stack (\fn{Canon}). glibc's \fn{qsort} is \fn{qsort\_r}: the same
+    order.
+  \item \fn{hm\_tree\_cache} makes the leaf table of
+    \fn{hm\_tree\_locate} too, so after it \fn{hm\_tree\_locate} and
+    \fn{hm\_tree\_cell\_size} only read until the tree changes
+    (\fn{hmesh-tree.h}).
+\end{itemize}
+
+H2, the advection's part (\fn{hm\_advect\_begin}, \fn{hm\_advect\_end},
+\fn{hm\_vof}):
+\begin{itemize}
+  \item \emph{The displacement}, one point an iteration. A refusal is a
+    flag reduced by or, not a \fn{break}. With the break, a refused step
+    stopped early, but \fn{dx} is not read after a refusal, so nothing
+    else changes.
+  \item \emph{The cells an element's box meets} (\fn{grid\_cells}),
+    one leaf an iteration (dynamic schedule), with each thread's own
+    buffers (\fn{Work}: pieces, the cells' lists). \fn{hm\_vof}'s
+    visits write their own cells. The advection's candidates and cut
+    cells are appended to the thread's records instead of to the
+    \fn{CellMap}. After the loop the records go into the map in leaf
+    order, and within a leaf in cell order: the order of one thread, so
+    the same hash layout on any number of threads.
+  \item \emph{The write of the cut cells and the vacated cells}, one
+    slot of the map an iteration: each writes its own cell and reads the
+    maps and the mesh, with its own \fn{state\_across} buffers.
+  \item \emph{The long edges}: a sum.
+\end{itemize}
+\fn{hm\_vof}'s loop over the unknown cells (a flood fill) stays on one
+thread.
+
+H2, smoothing and projection (\fn{hm\_smooth}, \fn{hm\_project}, and
+on a partition \fn{part\_smooth\_moves}, \fn{part\_project\_moves}):
+both take every target from the old points first, then move. Only the
+targets go on threads, through two helpers that the serial and the
+partitioned calls share:
+\begin{itemize}
+  \item \fn{smooth\_targets}: the ids cut into one range a thread (by
+    hand, not by the schedule), each with its own lists. A target's star
+    goes into its range's list, and the lists are joined in the order of
+    the ranges, which is the order of the ids: the stars are laid out as
+    on one thread. \fn{smooth\_target} only reads the mesh (its sort is
+    H1's \fn{qsort\_r}).
+  \item \fn{closest\_targets}: \fn{hm\_ref\_closest} reads the
+    reference only, and a point's target depends on its own position
+    only, so every target can be found before any move. The serial
+    \fn{hm\_project} found each just before its move; nothing between
+    changes the point, so the targets are the same.
+\end{itemize}
+The moves stay on one thread, in the order of the ids, or by the rounds
+of \fn{part\_moves} on a partition. Inside a round
+\fn{hm\_part\_leaf\_reach} fills a shared memo, the messages go into
+shared buffers, the keys of shared neighbours are written by both
+winners, and \fn{hm\_vertex\_move} counts \fn{M->generation}. Threads
+there need each of these changed: after H6 says what the moves cost.
+
+The checks, all under ASan and UBSan, with warnings as failures:
+\begin{itemize}
+  \item \emph{Nothing changed}: the 22 runs of the suites that use these
+    files (vof, implicit, advect in double and float, remesh, remesh
+    with \fn{-DEULERIAN\_LAGRANGIAN}, the partitioned ones on 1 and 3
+    processes; 2D and 3D) give byte-identical output before and after
+    H1. \fn{tests/test\_threads.c} (below) gives the same hashes before
+    and after the advection's H2. After the smoothing and projection,
+    18 runs (remesh in double, float and with
+    \fn{-DEULERIAN\_LAGRANGIAN}, vof, advect, the partitioned mesh and
+    its remeshing on 1 and 3 processes; 2D and 3D) are byte-identical
+    to before.
+  \item \emph{The same 18 with \fn{-fopenmp} on 4 threads}: 16
+    byte-identical. The other two, vof in 2D and 3D, differ in the last
+    bits of a total the test sums with libb-amr's \fn{foreach
+    (reduction (+:sum))}, whose order depends on the threads; the
+    fractions are the same (the maximum errors agree, and
+    \fn{tests/test\_threads.c} hashes every cell). The partitioned runs
+    fork their processes (\fn{tests/mpi-fork}) with libgomp linked in:
+    they ran and agreed (choice 4).
+  \item \emph{Threads}: \fn{tests/test\_threads.c} runs a ball on a tree
+    with level jumps, its mesh made before half the tree is refined, so
+    every step has edges longer than their cells. It does six steps of
+    \fn{manifold\_advect} with \fn{hm\_smooth}, \fn{hm\_project} and
+    \fn{hm\_vof} after each, then one refused step. It hashes every
+    point's position, every cell of $c$ and of \fn{hm\_vof}'s
+    fractions, and the returns. In 2D and 3D, with and without
+    \fn{-DEULERIAN\_LAGRANGIAN}, the hash without OpenMP equals the hash
+    with \fn{-fopenmp} on 1, 2, 4 and 8 threads. In \fn{tests/run.sh}:
+    2 and 4 threads (4, without \fn{-DEULERIAN\_LAGRANGIAN}, with
+    \fn{QUICK=1}).
+  \item \emph{Deliberate bugs}, each in a copy, each caught on 2, 4 and
+    8 threads, the advection's in all four configurations (2D, 3D; with
+    and without \fn{-DEULERIAN\_LAGRANGIAN}), the smoothing's in 3D
+    (in 2D a curve's smoothing keeps no stars); all but the refusal
+    pass on 1 thread:
+    \begin{center}
+    \small
+    \begin{tabular}{@{}p{0.55\textwidth}l@{}}
+      \toprule
+      the break & caught by \\
+      \midrule
+      one \fn{Work} for every thread in \fn{grid\_cells} & ASan, UBSan
+        aborts; hash \\
+      \fn{state\_across}'s buffers shared by the threads & UBSan, ASan
+        aborts \\
+      the long edges summed with no reduction & hash \\
+      the refusal flag private, not reduced & the refused step, on 1
+        thread too \\
+      the stars' offsets not added at the join (\fn{smooth\_targets}) &
+        hash \\
+      every thread's stars into thread 0's list & UBSan aborts \\
+      one star buffer \fn{T} for every thread & UBSan aborts \\
+      \bottomrule
+    \end{tabular}
+    \end{center}
+    H1's sort was broken as well (\fn{canon\_cmp} reversed): caught in 3D
+    (\fn{remesh} with \fn{-DEULERIAN\_LAGRANGIAN}: the volume and the
+    projection's count change), not in 2D, where the mesh is a curve and
+    the canonical order barely matters.
+\end{itemize}
+ThreadSanitizer (\fn{-fsanitize=thread -fopenmp},
+\fn{tests/test\_threads.c} on 4 threads). Two things stand in its way:
+\begin{itemize}
+  \item gcc's TSan fails at its start on this kernel (\emph{unexpected
+    memory mapping}: the kernel's address randomisation). It runs with
+    randomisation off, \fn{setarch \$(uname -m) -R}.
+  \item libgomp is not built for TSan. TSan cannot see its barriers, so
+    it reports the end of every parallel region as a race between the
+    region's threads and the serial code after it.
+\end{itemize}
+Each report was sorted by its two accesses: inside the same parallel
+region (outlined function) on both sides, or one side in serial code.
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  run & reports & across regions & one region, libb-amr & one region,
+    libhmesh \\
+  \midrule
+  2D                           & 254 & 183 & 67 & 0 \\
+  3D                           & 157 &  81 & 75 & 0 \\
+  2D, the long edges unreduced & 281 & 214 & 66 & 2 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+(4 of the 2D run's reports were not sorted by the script.)
+\begin{itemize}
+  \item Every report in libhmesh code pairs an access in a region with
+    one in the serial code after it: the merge after \fn{grid\_cells},
+    a \fn{free} after it, \fn{hm\_vof} reading the fractions. These
+    are the barrier TSan cannot see. None has both accesses in one
+    libhmesh region.
+  \item The one-region reports are all in libb-amr's
+    \fn{ghosts\_update\_list} (prolongation, Neumann walls, region
+    copies). Most likely they are two successive ghost updates, which
+    this tool cannot tell from one; to look at in libb-amr.
+  \item With the long edges summed without a reduction, TSan reports
+    both accesses in \fn{hm\_advect\_end}'s region (the 2 above): it
+    catches a real race here.
+\end{itemize}
+The rest of H2 is done. Timings wait for the go.
+
+\subsection{Open choices}
+
+\begin{enumerate}
+  \item On one process, the remeshing calls without a partition use the
+    serial loops (a heap, one operation seeing the one before); the
+    rounds give another mesh. With threads: keep the serial loops as
+    the default and offer the rounds, or use the rounds whenever
+    threads run.
+  \item Per-thread scratch: passed through the calls, or
+    \fn{\_Thread\_local}. Passing keeps the kernels pure, which the GPU
+    needs; \fn{\_Thread\_local} is the smaller change.
+  \item The order against the GPU plan. H1 and the advection's part of
+    H2 fit before M4 (the GPU's measurements against all the host's
+    cores). The rest waits until after M5 (about 2027-01-20).
+  \item \fn{tests/mpi-fork} forks its processes in \fn{MPI\_Init}: a
+    fork after libgomp has started threads is not safe. MPI must start
+    before the first parallel region. \fn{tree ()} starts it first: the
+    partitioned tests with \fn{-fopenmp} on 4 threads ran and agreed
+    (section~\ref{sec:hybrid-h1}). A program that opens a parallel
+    region before \fn{tree ()} would break it.
+  \item Smoothing without a partition: kept serial (in the order of
+    ids), or moved one colour at a time as on a partition, which gives
+    another mesh, and the same for any number of threads.
+\end{enumerate}

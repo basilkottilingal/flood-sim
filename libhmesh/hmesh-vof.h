@@ -206,4 +206,28 @@
   int        hm_advect_end (HmAdvect * A, scalar c);
   void       hm_advect_free (HmAdvect * A);
 
+  /*
+  .. The time of each phase of a step, for measurements only: with
+  .. -DHM_ADVECT_TIMES (library and program alike) hm_advect_times[p] adds
+  .. up the seconds spent in phase p over every step since the program set
+  .. it to zero. Without the flag there is no array and no clock read.
+  ..
+  ..   HM_PHASE_CACHE       the point cache made again (hm_tree_cache ())
+  ..   HM_PHASE_GHOSTS      the ghosts of uf and uf_prev
+  ..   HM_PHASE_LEAVES      the leaves' corners and sizes (the grid)
+  ..   HM_PHASE_DISPLACE    each point's displacement and CFL check
+  ..   HM_PHASE_CANDIDATES  the cells the interface may cut before the move
+  ..   HM_PHASE_MOVE        the points moved
+  ..   HM_PHASE_CUT         the elements binned again, the cut cells' exact
+  ..                        fractions
+  ..   HM_PHASE_WRITE       the cut cells written, the vacated ones decided
+  ..   HM_PHASE_EDGES       the long edges counted, the step's memory freed
+  */
+  #ifdef HM_ADVECT_TIMES
+    enum { HM_PHASE_CACHE, HM_PHASE_GHOSTS, HM_PHASE_LEAVES,
+           HM_PHASE_DISPLACE, HM_PHASE_CANDIDATES, HM_PHASE_MOVE,
+           HM_PHASE_CUT, HM_PHASE_WRITE, HM_PHASE_EDGES, HM_PHASES };
+    extern double hm_advect_times[HM_PHASES];
+  #endif
+
 #endif

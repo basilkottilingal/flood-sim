@@ -10,6 +10,10 @@
 #   test_vof.c     volume fractions from the manifold (hm_vof ()), 2D, 3D
 #   test_implicit.c  the interface f = 0 (hm_from_function ()), 2D, 3D
 #   test_advect.c  the manifold moved and c updated (manifold_advect ())
+#   test_threads.c manifold_advect (), hm_smooth (), hm_project (),
+#                  hm_vof () on OpenMP threads: the hash of every bit
+#                  equal to a build without OpenMP (2 and 4 threads; 4
+#                  only, without -DEULERIAN_LAGRANGIAN, with QUICK=1)
 #   test_sort.c    the sort of Morton keys (hm_sort_keys ())
 #   test_quality.c shape measures and their statistics (hm_quality ())
 #   test_remesh.c  edge split and collapse, and their loops
@@ -33,6 +37,7 @@
 #                  (hm_part_advect ()) against one process's: positions
 #                  bit for bit, connectivity, held sets again, c; 2D and
 #                  3D on 1-4 processes (-D_MPI, libb-amr's tests/mpi-fork)
+# FROM=part: only the partitioned tests (to resume a stopped run).
 # CWRAP: the cwrap to build with (default ../libc-pp/build/cwrap, else cwrap
 # on the PATH).
 cwrap=${CWRAP:-$(pwd)/../libc-pp/build/cwrap}
@@ -51,6 +56,35 @@ fails=0
 msrc="$lib/hmesh-morton.c $src"
 
 runenv=    # the environment of a run: MPI_FORK_NP=3
+
+# name, dimension, threads, flags...: test_threads.c built without OpenMP
+# and with it, its last line (the hash) the same on each number of threads
+run_threads () {
+  name=$1 d=$2 nts=$3
+  shift 3
+  ok=1 out= ref=
+  for omp in "" "-fopenmp -foffload=disable"; do
+    exe=$dir/t${omp:+omp}
+    if ! "$cwrap" -dimension=$d $flags "$@" $omp tests/test_threads.c $thsrc -lm -o "$exe" 2> "$dir/log" ||
+       grep -v 'mem_destroy\|^In file\|^ *[0-9]* |\|^ *|' "$dir/log" | grep -q 'warning\|error'; then
+      ok=0; cat "$dir/log"
+    fi
+  done
+  if [ $ok = 1 ]; then
+    ref=$("$dir/t" 2>&1 | tail -1)
+    echo "$ref" | grep -q '^passed' || ok=0
+    for t in $nts; do
+      out=$(OMP_NUM_THREADS=$t "$dir/tomp" 2>&1 | tail -1)
+      [ "$out" = "$ref" ] || { ok=0; echo "     $t threads: $out"; }
+    done
+  fi
+  if [ $ok = 1 ]; then
+    echo "ok   $name, ${d}D: the same on $nts threads; $ref"
+  else
+    echo "FAIL $name, ${d}D: without OpenMP $ref"
+    fails=$((fails + 1))
+  fi
+}
 run () {   # name, dimension, test, sources, flags...
   name=$1 d=$2 test=$3 sources=$4
   shift 4
@@ -66,7 +100,7 @@ run () {   # name, dimension, test, sources, flags...
   fi
 }
 
-for d in ${DIMS:-1 2 3}; do
+for d in $([ "$FROM" = part ] || echo ${DIMS:-1 2 3}); do
   # the sort
   run "sort, sanitizers" $d tests/test_sort.c "$msrc" $warn $san
   if [ -z "$QUICK" ]; then
@@ -109,6 +143,14 @@ for d in ${DIMS:-1 2 3}; do
     run "implicit, float, EULERIAN_LAGRANGIAN" $d tests/test_implicit.c "$tsrc" -Wall -Wextra -Wno-unused-parameter -I$amr $san -DBAMR_SINGLE -DEULERIAN_LAGRANGIAN
     run "advect, double, sanitizers" $d tests/test_advect.c "$tsrc" -Wall -Wextra -Wno-unused-parameter -I$amr $san
     run "advect, float, sanitizers" $d tests/test_advect.c "$tsrc" -Wall -Wextra -Wno-unused-parameter -I$amr $san -DBAMR_SINGLE
+    thsrc="$tsrc $lib/hmesh-remesh.c"
+    if [ -n "$QUICK" ]; then
+      run_threads "threads, sanitizers" $d 4 -Wall -Wextra -Wno-unused-parameter -I$amr $san
+    else
+      run_threads "threads, sanitizers" $d "2 4" -Wall -Wextra -Wno-unused-parameter -I$amr $san
+      thsrc="$thsrc $amr/tree-mpi.c $lib/hmesh-mpi.c $lib/hmesh-output.c"
+      run_threads "threads, EULERIAN_LAGRANGIAN" $d "2 4" -Wall -Wextra -Wno-unused-parameter -I$amr $san -DEULERIAN_LAGRANGIAN
+    fi
   fi
 done
 # the partitioned mesh: on 1 to 4 processes forked by libb-amr's stand-in
