@@ -289,7 +289,8 @@ int hm_vertex_move (Hmesh * M, uint32_t v, const double * x)
 #endif
   for (int d = 0; d < HM_DIMENSION; d++)
     M->x[d][v] = x[d];
-  M->generation++;
+  HM_PRAGMA (omp atomic)              /* on threads, points no two of */
+  M->generation++;                    /* which are neighbours */
   return 0;
 }
 

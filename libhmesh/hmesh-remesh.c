@@ -2308,7 +2308,11 @@ static int point_key_cmp (const PointKey * u, const PointKey * w)
    moves the points of colour c, ncolour rounds: no candidates sent, no
    keys, no sums; a point whose position came takes the round's colour
    (its new owner needs it). The moves over every process, or -1 (a
-   bug) */
+   bug). On OpenMP threads: the winners (the candidates' keys first,
+   each written once), their old leaves (the memo filled before, a leaf
+   once), and the moves, as no two winners are neighbours and each reads
+   only its star; the messages packed after, in the winners' order: the
+   same bytes on any number of threads */
 #define HM_NO_ROUND 0xffffu
 typedef int (* Adjust) (Hmesh * M, uint32_t v, double * to,
                         const void * ctx);
@@ -2330,6 +2334,10 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
                                                      peer, in this call */
   unsigned char * dirty = grow (NULL, end0, 1);    /* a winner with a
                                                      neighbour stirred */
+  unsigned char * pick = grow (NULL, end0, 1);     /* by place in own, win:
+                                                     a winner, a move made */
+  uint32_t * lq = grow (NULL, end0, sizeof (uint32_t));  /* by place in win:
+                                                           its old leaf */
   memset (stirred, 0, end0);
   int replay = colour != NULL;
   uint16_t * round_of = replay ? NULL : grow (NULL, end0,
@@ -2354,24 +2362,29 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
     HmBuf * send = calloc ((size_t) np + 1, sizeof (HmBuf));
     HmBuf * recv = calloc ((size_t) np + 1, sizeof (HmBuf));
     if (replay) {                     /* the winners: this round's colour */
+      HM_PRAGMA (omp parallel reduction (|:bad))
+      {
+      Ids Ew = { NULL, 0, 0 }, Nw = { NULL, 0, 0 };
+      HM_PRAGMA (omp for schedule (dynamic, 256))
       for (uint32_t i = 0; i < own.n; i++) {
         uint32_t v = own.v[i];
+        pick[i] = 0;
         if (colour[v] == HM_NO_COLOUR)
           bad = 1;                    /* a point to move with no colour */
         else if (colour[v] == round) {
 #ifdef HM_REMESH_CHECK
           /* the held sets one pass stale: the owner holds v's star */
-          edges_at (M, v, &E, &N);
-          int whole = E.n == hm_part_cofaces (P, 0, v);
-          for (uint32_t j = 0; j < E.n && whole && M->dim == 2; j++) {
-            uint32_t h = hm_use (M, 1, E.v[j]), t = 0;
+          edges_at (M, v, &Ew, &Nw);
+          int whole = Ew.n == hm_part_cofaces (P, 0, v);
+          for (uint32_t j = 0; j < Ew.n && whole && M->dim == 2; j++) {
+            uint32_t h = hm_use (M, 1, Ew.v[j]), t = 0;
             if (h != HM_NONE) {
               uint32_t g = h;
               do
                 t++, g = hm_half_twin (M, 2, g);
               while (g != h);
             }
-            whole = t == hm_part_cofaces (P, 1, E.v[j]);
+            whole = t == hm_part_cofaces (P, 1, Ew.v[j]);
           }
           if (go[v] && !whole) {
             fprintf (stderr, "hmesh-remesh: a replayed point's star not "
@@ -2379,13 +2392,18 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
             abort ();
           }
 #endif
-          ids_push (&win, v);
+          pick[i] = 1;
           dirty[v] = 0;
-          edges_at (M, v, &E, &N);
-          for (uint32_t j = 0; j < N.n && !dirty[v]; j++)
-            dirty[v] = stirred[N.v[j]];
+          edges_at (M, v, &Ew, &Nw);
+          for (uint32_t j = 0; j < Nw.n && !dirty[v]; j++)
+            dirty[v] = stirred[Nw.v[j]];
         }
       }
+      free (Ew.v), free (Nw.v);
+      }
+      for (uint32_t i = 0; i < own.n; i++)   /* in the order of own */
+        if (pick[i])
+          ids_push (&win, own.v[i]);
       goto moves;
     }
     for (uint32_t i = 0; i < own.n; i++)
@@ -2418,49 +2436,78 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
                                                      sizeof (HmBuf));
     }
 
-    /* the winners: below every candidate neighbour */
+    /* the winners: below every candidate neighbour (the candidates'
+       keys first, each written once, then only read) */
+    HM_PRAGMA (omp parallel for schedule (static))
+    for (uint32_t i = 0; i < own.n; i++)
+      point_key (M, own.v[i], &K[own.v[i]]);
+    HM_PRAGMA (omp parallel for schedule (static))
+    for (uint32_t i = 0; i < heard.n; i++)
+      point_key (M, heard.v[i], &K[heard.v[i]]);
+    HM_PRAGMA (omp parallel)
+    {
+    Ids Ew = { NULL, 0, 0 }, Nw = { NULL, 0, 0 };
+    HM_PRAGMA (omp for schedule (dynamic, 256))
     for (uint32_t i = 0; i < own.n; i++) {
       uint32_t v = own.v[i];
-      point_key (M, v, &K[v]);
-      edges_at (M, v, &E, &N);
+      edges_at (M, v, &Ew, &Nw);
       int wins = 1;
-      for (uint32_t j = 0; j < N.n && wins; j++) {
-        uint32_t u = N.v[j];
-        if (!cand[u])
-          continue;
-        point_key (M, u, &K[u]);
-        wins = point_key_cmp (&K[v], &K[u]) < 0;
+      for (uint32_t j = 0; j < Nw.n && wins; j++) {
+        uint32_t u = Nw.v[j];
+        if (cand[u])
+          wins = point_key_cmp (&K[v], &K[u]) < 0;
       }
+      pick[i] = (unsigned char) wins;
       if (wins) {
-        ids_push (&win, v);
         round_of[v] = (uint16_t) round;
         /* no neighbour of a winner moves in its round: the flag holds
            at its move */
         dirty[v] = 0;
-        for (uint32_t j = 0; j < N.n && !dirty[v]; j++)
-          dirty[v] = stirred[N.v[j]];
+        for (uint32_t j = 0; j < Nw.n && !dirty[v]; j++)
+          dirty[v] = stirred[Nw.v[j]];
       }
     }
+    free (Ew.v), free (Nw.v);
+    }
+    for (uint32_t i = 0; i < own.n; i++)     /* in the order of own */
+      if (pick[i])
+        ids_push (&win, own.v[i]);
 
-    /* the moves; their new positions out */
+    /* the moves; their new positions out. Each winner's old leaf, and
+       the peers whose leaves touch it: its new owner, and the owners of
+       its neighbours (a neighbour is less than a stretched edge away, so
+       its leaf touches this one: lemma "span"); the leaves not known yet
+       into the memo first, each once */
   moves:
+    if (win.n) {
+      double x[3];                    /* the leaf table made, then read */
+      point_of (M, win.v[0], x);
+      hm_tree_locate (M, x);
+    }
+    HM_PRAGMA (omp parallel for schedule (static))
+    for (uint32_t i = 0; i < win.n; i++) {
+      double x[3];
+      point_of (M, win.v[i], x);
+      lq[i] = hm_tree_locate (M, x);
+    }
+    Ids need = { NULL, 0, 0 };
+    for (uint32_t i = 0; i < win.n; i++) {
+      if (lq[i] == HM_NONE)
+        bad = 1;                      /* an owned point in no leaf here */
+      else if (memo[lq[i]] == UINT64_MAX)
+        memo[lq[i]] = 0, ids_push (&need, lq[i]);
+    }
+    HM_PRAGMA (omp parallel for schedule (dynamic, 16))
+    for (uint32_t j = 0; j < need.n; j++)
+      memo[need.v[j]] = hm_part_leaf_reach (P, np, peer, need.v[j], NULL);
+    free (need.v);
+    /* on threads: no two winners are neighbours, so each reads its star,
+       which none of them moves */
+    HM_PRAGMA (omp parallel for schedule (dynamic, 64))
     for (uint32_t i = 0; i < win.n; i++) {
       uint32_t v = win.v[i];
       go[v] = 0;
-      double x[3];
-      point_of (M, v, x);
-      /* the peers whose leaves touch its old leaf: its new owner, and the
-         owners of its neighbours (a neighbour is less than a stretched
-         edge away, so its leaf touches this one: lemma "span") */
-      memset (mark, 0, (size_t) np + 1);
-      uint32_t lq = hm_tree_locate (M, x);
-      if (lq == HM_NONE)
-        bad = 1;                      /* an owned point in no leaf here */
-      else {
-        uint64_t to = hm_part_leaf_reach (P, np, peer, lq, memo);
-        for (int q = 0; q < np; q++)
-          mark[q] = (unsigned char) (to >> q & 1);
-      }
+      pick[i] = 0;
       if (adjust && dirty[v] && adjust (M, v, to[v], ctx))
         continue;
       double pd[D];
@@ -2468,10 +2515,20 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
         pd[d] = to[v][d];
       if (hm_vertex_move (M, v, pd))
         continue;                     /* the box or the cells refused */
+      pick[i] = 1;
+    }
+    for (uint32_t i = 0; i < win.n; i++) {   /* in the order of win */
+      if (!pick[i])
+        continue;
+      uint32_t v = win.v[i];
       moved++;
       stirred[v] = 1;
+      uint64_t reach = lq[i] == HM_NONE ? 0 : memo[lq[i]];
+      double pd[D];
+      for (int d = 0; d < D; d++)
+        pd[d] = M->x[d][v];
       for (int q = 0; q < np; q++)
-        if (mark[q]) {
+        if (reach >> q & 1) {
           hm_part_put (&send[q], &gid_of (P)[v], sizeof (uint64_t));
           hm_part_put (&send[q], pd, D * sizeof (double));
         }
@@ -2524,7 +2581,7 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
   if (refresh)
     bad |= hm_part_refresh (P) != 0;
   free (mark), free (cand), free (K), free (E.v), free (N.v), free (memo);
-  free (stirred), free (dirty);
+  free (stirred), free (dirty), free (pick), free (lq);
   if (hm_part_reduce_sum (bad)) {
     if (bad)
       fprintf (stderr, "hmesh-remesh: rank %d: the moves went wrong\n", me);

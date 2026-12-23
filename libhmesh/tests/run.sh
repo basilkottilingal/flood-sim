@@ -31,7 +31,11 @@
 #   test_part_remesh.c  remeshing a partitioned mesh in rounds
 #                  (hm_split_long () so far): the same as one process,
 #                  bit for bit by positions; held sets, owners, cofaces by
-#                  brute force; 1-4 processes
+#                  brute force; 1-4 processes; then built with -fopenmp,
+#                  on 3 processes x 4 threads (and 2 x 2, 4 x 8 without
+#                  QUICK=1): against one process by positions, and its
+#                  whole output the same as the build without OpenMP on
+#                  as many processes
 #   test_part.c    the partitioned mesh (hmesh-mpi.h): held sets, owners,
 #                  cofaces against brute force; then steps
 #                  (hm_part_advect ()) against one process's: positions
@@ -82,6 +86,34 @@ run_threads () {
     echo "ok   $name, ${d}D: the same on $nts threads; $ref"
   else
     echo "FAIL $name, ${d}D: without OpenMP $ref"
+    fails=$((fails + 1))
+  fi
+}
+# name, dimension, NPxT pairs, flags...: test_part_remesh.c with -fopenmp
+# on NP processes of T threads; against HM_REF, and its whole output that
+# of the build without OpenMP on NP processes ($dir/pr-D-NP.txt, kept by
+# the runs before)
+run_part_threads () {
+  name=$1 d=$2 pairs=$3
+  shift 3
+  ok=1 bad=
+  if ! "$cwrap" -dimension=$d $flags "$@" -fopenmp -foffload=disable tests/test_part_remesh.c $psrc -lm -o "$dir/tpomp" 2> "$dir/log" ||
+     grep -v 'mem_destroy\|^In file\|^ *[0-9]* |\|^ *|' "$dir/log" | grep -q 'warning\|error'; then
+    ok=0; cat "$dir/log"
+  fi
+  for p in $pairs; do
+    [ $ok = 1 ] || break
+    np=${p%x*} t=${p#*x}
+    if ! env MPI_FORK_NP=$np OMP_NUM_THREADS=$t HM_REF=$dir/remeshref-${d}D "$dir/tpomp" > "$dir/tpomp.txt" 2>&1; then
+      ok=0; tail -12 "$dir/tpomp.txt"
+    elif ! cmp -s "$dir/tpomp.txt" "$dir/pr-$d-$np.txt"; then
+      ok=0; bad="$bad $p"; diff "$dir/pr-$d-$np.txt" "$dir/tpomp.txt" | head -6
+    fi
+  done
+  if [ $ok = 1 ]; then
+    echo "ok   $name, ${d}D: the same on$(echo " $pairs" | sed 's/ / /g') (processes x threads); $(tail -1 "$dir/tpomp.txt")"
+  else
+    echo "FAIL $name, ${d}D:$bad"
     fails=$((fails + 1))
   fi
 }
@@ -174,7 +206,11 @@ for d in 2 3; do
   for np in 1 2 3 4; do
     runenv="MPI_FORK_NP=$np HM_REF=$dir/remeshref-${d}D"   # 1 process writes it
     run "partitioned remesh, $np processes" $d tests/test_part_remesh.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN -DHM_REMESH_CHECK $san
+    echo "$out" > "$dir/pr-$d-$np.txt"
   done
+  runenv=
+  if [ -n "$QUICK" ]; then pairs="3x4"; else pairs="2x2 3x4 4x8"; fi
+  run_part_threads "partitioned remesh, threads" $d "$pairs" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN -DHM_REMESH_CHECK $san
   runenv="MPI_FORK_NP=3 HM_REF=$dir/remeshref-${d}D"   # the refreshes deferred
   run "partitioned remesh, refreshes deferred, 3 processes" $d tests/test_part_remesh.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN -DHM_REMESH_CHECK -DTEST_DEFERRED $san
   runenv=

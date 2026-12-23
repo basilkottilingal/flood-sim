@@ -284,7 +284,9 @@
   .. and hm_check () finds one written outside through hm_x ().
   ..
   .. hm_vertex_move (M, v, x): v moved to x; -1 if v is not in use or x is
-  .. outside. hm_touch (M): the points were written through hm_x (), for
+  .. outside. It may run on threads for points no two of which are
+  .. neighbours (each reads its edges' other ends). hm_touch (M): the
+  .. points were written through hm_x (), for
   .. the caches of them (M->generation). M->points_generation changes only
   .. when points are added, removed or renumbered (hm_vertex_add (),
   .. hm_remove (), hm_compact_order ()), not when they move: a cache keeps

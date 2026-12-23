@@ -644,6 +644,230 @@ threads), the larger serial parts H2 left:
 The bound of section~\ref{sec:hybrid-h0} is far: threads gain where the
 step is threaded, and the moves and the binning are not yet.
 
+\subsection{The moves on threads}
+\label{sec:hybrid-moves}
+
+H6 found the moves of \fn{part\_moves} most of the smoothing and the
+projection (section~\ref{sec:hybrid-h6}), and serial. A round's winners
+are no two neighbours, so their moves are independent: each reads its
+star (the adjustment, the volume gradient, the edges' lengths in
+\fn{hm\_vertex\_move}), and no winner is in another's star. What was
+shared, and how it is now:
+\begin{itemize}
+  \item \emph{the keys} of the candidates, written by both winners of a
+    shared neighbour: all the candidates' keys first (owned and heard),
+    one write each, then the comparisons read only;
+  \item \emph{the winners' list}: a flag by place, on threads, then the
+    list in the order of the candidates (the same as one thread);
+  \item \emph{the leaf memo} of \fn{hm\_part\_leaf\_reach}: the winners'
+    old leaves found on threads, the leaves not known yet listed once
+    (serial), their peers found on threads, one write a leaf; the moves
+    then only read it;
+  \item \emph{the messages}: packed after the moves, on the main thread,
+    in the winners' order: the same bytes;
+  \item \emph{\fn{M->generation}}, counted by each
+    \fn{hm\_vertex\_move}: an atomic increment (\fn{omp atomic}: a
+    \fn{lock add} with \fn{-fopenmp} on any number of threads, a plain
+    add without OpenMP); its final value as before. Nothing reads it
+    during the moves.
+\end{itemize}
+The scratch lists of edges and neighbours are each thread's own, inside
+the regions.
+
+\paragraph{Checks.} \fn{test\_part\_remesh.c} built with \fn{-fopenmp}
+(ASan, UBSan, \fn{-DHM\_REMESH\_CHECK}) on 1 to 4 processes $\times$ 1,
+2, 4, 8 threads, 2D and 3D: the gathered mesh bit for bit that of one
+process without OpenMP (32 runs), and on each number of processes the
+whole printed output (counts included) the same on every number of
+threads. In \fn{run.sh}: $3 \times 4$, and $2 \times 2$, $4 \times 8$
+without \fn{QUICK=1}, against \fn{HM\_REF} and the output of the build
+without OpenMP. Quick suite: 97 passed.
+
+\paragraph{Deliberate bugs} (2D, $1 \times 4$ and $2 \times 4$; 3D for
+B4):
+\begin{center}
+\small
+\begin{tabular}{@{}l p{0.42\textwidth} p{0.38\textwidth}@{}}
+  \toprule
+  & the bug & caught \\
+  \midrule
+  B1 & the edge lists shared by the threads (winners by keys) & ASan,
+    UBSan: a crash \\
+  B2 & the same, winners by colour & an abort \\
+  B3 & no keys for the heard candidates & on 2 processes the rounds never
+    end (a hang) \\
+  B4 & the moved flag not cleared before a move & not caught: a refused
+    move counted (and its old position sent), the mesh the same; one count
+    off by one (\fn{hm\_remesh}'s smoothing, 3D). Not a thread's bug: the
+    same on one \\
+  B5 & the memo filled inside the threaded loop & ThreadSanitizer, below:
+    45 reports, all on the memo \\
+  B6 & \fn{omp atomic} dropped & ThreadSanitizer: 29 reports, 27 on
+    \fn{M->generation} \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{ThreadSanitizer, the joins made visible.} libgomp is not
+built for ThreadSanitizer: a region's fork and join, and its barriers,
+are invisible to it, so a write in one round and a read in the next, by
+other threads, are reported (section~\ref{sec:hybrid-h1}). For this
+check, a copy of \fn{hmesh-remesh.c} and \fn{hmesh-vof.c} has each
+region's fork and join made visible with atomics on one counter (the
+main thread releases before the region and acquires after; each thread
+acquires on entering and releases on leaving), which is the order
+libgomp gives. 2D, $2 \times 4$, reports in the regions of
+\fn{part\_moves}, \fn{smooth\_targets} and \fn{closest\_targets}:
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r@{}}
+  \toprule
+  & reports & on the main stack & on the heap or globals \\
+  \midrule
+  as built & 1354 & 256 & 1098 \\
+  joins visible & 144 & 144 & 0 \\
+  joins visible, B5 & & & 45 \\
+  joins visible, B6 & & & 29 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The 144 left are the block of the region's shared variables that the
+compiler writes on the main thread's stack at the fork and the threads
+read at their start, before the annotation's acquire: the annotation's,
+not the code's. The reports inside libb-amr's \fn{ghosts\_update\_list}
+(39) stay, as in H2: its regions were not annotated.
+
+\subsection{The advection's binning and cells on threads}
+\label{sec:hybrid-bin}
+
+H6's other serial part: in the candidates and the cut cells, the
+binning of the elements to the leaves (\fn{grid\_bin}) and the fill of
+the hash map of cells (\fn{cellmap\_fill}), each on one thread.
+\begin{itemize}
+  \item \emph{\fn{grid\_bin}}: each thread a range of element ids in
+    order, its pairs (leaf, element) its own; joined in the order of the
+    threads, the counting sort by leaf (serial) makes the same lists as
+    one thread: a leaf's elements by id.
+  \item \emph{The cells: a sorted list, not a hash map.} \fn{grid\_cells}
+    gives the records in the order of the leaves and, within a leaf, of
+    the cells, a cell once: sorted by their key $q\,m^D + c$. The map is
+    that list: each leaf's records copied on threads to their place (the
+    offsets a prefix sum of the counts), and \fn{first[q]}, the first of
+    leaf $q$'s. A cell is found by a search within its leaf's records (a
+    few to a few hundred), not by a probe. The loops over the map run
+    over the list; each writes its own cell, so their order changes
+    nothing.
+\end{itemize}
+The hash map was what the GPU plan meant to replace (section~\ref{sec:gpumesh},
+sorted key lists): its layout depended on the order of the insertions.
+
+\paragraph{Checks.} \fn{test\_threads.c}: the four hashes of H2 (2D, 3D,
+with and without \fn{-DEULERIAN\_LAGRANGIAN}) unchanged, without OpenMP
+and on 1, 2, 4, 8 threads. Deliberate bugs:
+\begin{center}
+\small
+\begin{tabular}{@{}l p{0.45\textwidth} p{0.35\textwidth}@{}}
+  \toprule
+  & the bug & caught \\
+  \midrule
+  V1 & \fn{grid\_bin}'s pairs joined in the reverse order of the threads &
+    the hash on 2, 4, 8 threads, all four cases \\
+  V2 & every cell of the list marked cut & \fn{test\_advect}: 2 checks,
+    2D and 3D \\
+  V3 & the search misses a leaf's last record & \fn{test\_advect}: 4
+    checks, 2D and 3D \\
+  V4 & a thread's range in \fn{grid\_bin} one element short & the hash on
+    2, 4, 8 threads, all four cases \\
+  \bottomrule
+\end{tabular}
+\end{center}
+V2 and V3 are the same on any number of threads: \fn{test\_threads}
+passes them (its own checks, the hash against the build without OpenMP),
+the exact fractions of \fn{test\_advect} do not.
+
+\subsection{H6 again, with the moves and the cells on threads}
+\label{sec:hybrid-h6b}
+
+The case, builds and layouts of section~\ref{sec:hybrid-h6}
+(\fn{tests/bench\_hybrid.sh}), with the moves
+(section~\ref{sec:hybrid-moves}) and the binning and cell list
+(section~\ref{sec:hybrid-bin}) on threads; 2026-12-23, mains power,
+idle; medians of three, spread 0.4 to 1.6\,\%. Every run made the same
+operations as before (38\,466 splits, 76\,388 collapses, 77\,083 flips),
+\fn{hm\_check} passed.
+
+\paragraph{The step} (s a step; $S$ against \emph{serial} $1 \times 1$;
+in brackets the first H6 run):
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r r r@{}}
+  \toprule
+  $P \times T$ & advect & smooth & project & topology$^*$ & step & $S$ \\
+  \midrule
+  serial $1 \times 1$ & 1.738 & 1.276 & 0.882 & 1.524 & 5.417 & 1.00 \\
+  $1 \times 1$ & 1.728 & 1.276 & 0.872 & 1.515 & 5.389 & 1.01 (0.99) \\
+  $1 \times 2$ & 1.046 & 0.807 & 0.604 & 1.515 & 3.969 & 1.36 (1.16) \\
+  $1 \times 4$ & 0.718 & 0.578 & 0.467 & 1.526 & 3.289 & 1.65 (1.26) \\
+  $1 \times 8$ & 0.538 & 0.469 & 0.412 & 1.538 & 2.952 & 1.83 (1.32) \\
+  $2 \times 4$ & 0.551 & 0.475 & 0.415 & 1.272 & 2.713 & 2.00 (1.69) \\
+  $4 \times 2$ & 0.479 & 0.382 & 0.312 & 0.789 & 1.961 & 2.76 (2.52) \\
+  $8 \times 1$ & 0.484 & 0.337 & 0.257 & 0.528 & 1.609 & 3.37 (3.38) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+$^*$ ref, split, collapse, flip: serial within a process.
+
+\paragraph{The advection alone} (ns a point a step; the step in ms, $S$
+against the serial build; in brackets the first H6 run's):
+\begin{center}
+\small
+\begin{tabular}{@{}ll r r r r r r@{}}
+  \toprule
+  & $T$ & ghosts & candid. & cut & write & ms & $S$ \\
+  \midrule
+  2D, $L = 15$ & serial & 1181 & 262.1 & 313.4 & 79.6 & 2214 (2382) & 1.00 \\
+  & 1 & 1550 & 266.3 & 323.0 & 79.9 & 2579 & 0.86 \\
+  & 8 & 577 & 48.5 & 63.4 & 17.1 & 785 (1185) & 2.82 (2.01) \\
+  \midrule
+  3D, $L = 5$ & serial & 180.7 & 658.9 & 1363 & 178.7 & 4172 (4320) & 1.00 \\
+  & 1 & 197.1 & 660.8 & 1364 & 176.8 & 4188 & 1.00 \\
+  & 8 & 59.5 & 112.0 & 205.5 & 25.6 & 742 (2081) & 5.63 (2.08) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{What it says.}
+\begin{itemize}
+  \item \emph{One process on 8 threads: 1.83, from 1.32.} The smoothing
+    gains 2.72 on 8 threads (1.46 before), the projection 2.14 (1.27),
+    the advection 3.21 (1.76).
+  \item \emph{The advection alone, 3D: 5.63 on 8 threads, from 2.08.} The
+    candidates gain 5.9, the cut cells 6.6. In 2D, 2.82: libb-amr's
+    ghost update is now 73\,\% of the step on 8 threads (577 of the
+    792\,ns a point), and 31\,\% slower with \fn{-fopenmp} on one
+    thread (1550 against 1181).
+  \item \emph{The sorted list is faster on one thread too}: the write
+    loop runs over the cells, not over a hash table twice their number
+    (2D 203 to 80\,ns a point, 3D 279 to 179); the serial advection
+    2214\,ms against 2382 (2D), 4172 against 4320 (3D).
+  \item \emph{What is left serial is the topology}: ref, split, collapse
+    and flip take 1.54\,s of the 2.95 on $1 \times 8$ (52\,\%). With
+    that part serial (28\,\% of a step on one thread), 8 threads cannot
+    pass $1 / (0.28 + 0.72/8) = 2.7$.
+  \item \emph{Pure MPI still wins on this laptop}: $8 \times 1$ 3.37,
+    $4 \times 2$ 2.76, $2 \times 4$ 2.00, $1 \times 8$ 1.83. The gap
+    narrowed: $1 \times 8$ took 2.57 times as long as $8 \times 1$, now
+    1.83.
+  \item \emph{The atomic of \fn{hm\_vertex\_move}} shows no cost that
+    can be separated: the smoothing on $1 \times 1$ is 1.276\,s in both
+    builds.
+\end{itemize}
+
+\paragraph{What follows.} Threads now gain most where the topology does
+not change; the topology (H3 to H5) is half of a step on 8 threads, and
+\fn{hm\_ref\_new} (0.47\,s) a third of that. libb-amr's ghost update
+limits the 2D advection.
+
 \subsection{Open choices}
 
 \begin{enumerate}
