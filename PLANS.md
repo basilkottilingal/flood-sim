@@ -11,29 +11,58 @@
 |---|---|---|
 | GPU advection (`doc/gpu-plan.md`) | M0, baseline | M1 kernel on the host, M2 OpenMP target, M3 CUDA, M4 measurements, M5 documents. Stretch: M6 point cache in CUDA, M7 cut cells on the device |
 | MPI + OpenMP (`remesh.tex` §10.3) | H0, H1, H2, H6, threaded moves and binning | H3 batch layer, H4 rounds on threads, H5 threads in the partitioned rounds |
+| Parallel mesh generation (below) | the one-process generator (`hm_tree_from_function ()`); partitioned remeshing | G0 to G6 |
 
 - **GPU:** M0 caps the gain from a displacement kernel at 1.12x a step in
   2D and 1.18x in 3D. A larger gain needs M7.
 - **OpenMP:** pure MPI still wins on 8 cores (3.37 against 1.83 for 1x8).
+
+**Parallel mesh generation from an implicit function** (agreed
+2027-01-01; algorithms in `doc/hmesh.tex`, "The interface from a function,
+in parallel"; no code yet). Today every process evaluates f over
+the whole domain at half the finest cell and holds the whole mesh until it
+is distributed: at depth 10 in 3D, some 3.5e13 evaluations. Instead, each
+process makes its own part:
+
+- **G0, the lattice:** one spacing everywhere, half the finest cell, from
+  the depth over all processes (fixes the different meshes below).
+- **G1, the points:** each process marches the lattice cubes (squares in
+  2D) in its own leaves, and a band around them. Points lie on the cubes'
+  edges, as the signs at the corners tell (a table of 256 cases). Blocks
+  far from f = 0 are skipped.
+- **G2, the connection:** a point is known by its lattice edge, so two
+  processes name and place a shared one alike. Owners by the min rule;
+  the owner gives the global id, sent to the neighbours in one exchange.
+- **G3, projection onto f = 0:** Newton steps along grad f, limited to a
+  part of a cell; no reference mesh.
+- **G4, remeshing:** `hm_remesh ()` with G3 as its projection, the volume
+  not kept.
+- **G5, c:** cut cells exact; in the others the sign of f at the centre, so
+  that no flood fill crosses the processes.
+- **G6, warnings:** features too small for the lattice, counted and
+  reported.
+
+Tests: the same mesh bit for bit on any number of processes, before and
+after the remeshing; closed (Euler characteristic); points on f = 0; memory
+and time a process against the number of processes.
 
 **Faults to fix**
 
 - Exact key ties (coincident points): splits may never end, and two
   conflicting flips or collapses may both win. The choice of remedy is
   postponed.
-- `manifold_advect ()` can give a wrong `c` in a cell the interface has
-  left.
+- `c` in a cell the interface has left is not assured at a level jump, or
+  if the remeshing takes the surface far (nothing bounds it).
 - `hm_tree_from_function ()` on a distributed tree can make different
-  meshes on different processes. It also doesn't scale, and doesn't warn
-  about features too small for the grid.
+  meshes on different processes (G0). It also doesn't scale (G1, G2), and
+  doesn't warn about features too small for the grid (G6).
 
 **Later**
 
 - **Partitioned remeshing:** expose the deferred refresh, refresh by
   changes, more winners a round, load balance by mesh edges.
 - **Advection:** cost items A-E.
-- **Remeshing:** boundaries, junctions and sharp features; remeshing after
-  `hm_tree_from_function ()`.
+- **Remeshing:** boundaries, junctions and sharp features.
 - **Curvature-based or anisotropic remeshing:** short edges where the
   surface bends, long ones where it is flat (or along the flat direction),
   in place of one length L everywhere. It needs the upper bound on edge
@@ -78,7 +107,7 @@ VTK converter.
 
 ## Suggested order
 
-1. Key ties, then the two `c` and initialisation faults.
+1. Parallel mesh generation, then key ties.
 2. Periodic boundaries and `@refine`, which the flood solver is likely to
    need.
 3. H3, which GPU remeshing shares; H4 and H5 only if many-core nodes become

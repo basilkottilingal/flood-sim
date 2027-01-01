@@ -3806,6 +3806,356 @@ work; with the colouring, some 90 waits a pass in 3D become about 7. The
 same holds for splits, collapses and flips.
 
 
+\subsection{The interface from a function, in parallel (design)}
+\label{sec:part-implicit}
+
+Agreed 2027-01-01, not built yet. \fn{hm\_tree\_from\_function}
+(section~\ref{sec:implicit}) evaluates $f$ over the whole domain on every
+process, and each holds the whole mesh until it is distributed. Here each
+process makes the part it will hold, and no other:
+\begin{enumerate}[label=(\arabic*)]
+  \item it marches the cubes (squares in 2D) of one global lattice, those of
+    its own leaves and of a band around them;
+  \item \fn{hm\_part\_distribute} keeps its held set, as it does today from
+    the whole mesh;
+  \item one exchange with the peers gives the points their global ids;
+  \item the mesh is remeshed, its points projected onto $f = 0$;
+  \item $c$ is made without a flood fill.
+\end{enumerate}
+Decided: cubes, not the Kuhn simplices; the band marched twice, not sent;
+the volume not kept by this remeshing, as the projection onto $f = 0$ is
+nearer the true one than the first mesh is.
+
+\subsubsection*{The lattice}
+
+One spacing everywhere, whatever the leaves, as a lattice following them
+would crack at the level jumps:
+\[
+  \eta = \tfrac12 h_{\min}, \qquad n = 2\, m\, 2^{\ell_{\max}}
+  \text{ cubes a side}, \qquad \ell_{\max} = \textsc{Allreduce}_{\max}
+  (\text{the depth of the leaves held}).
+\]
+Every process must take the same $\ell_{\max}$: with its own depth, as
+today, two processes may make two different meshes. Node $i \in [0, n]^D$
+is at $x_i = x_{\Omega} + i\, \eta$, computed from $i$ alone, so that $f
+(x_i)$ has the same bits on every process ($f$ must depend on nothing but
+$x$). A node is \emph{in} if $f (x_i) \le 0$. Every leaf is a union of
+cubes, and the centre of every cell, of any level, is a node.
+
+\textbf{The points.} A lattice edge $e = (i, d)$, from node $i$ along axis
+$d$, whose ends differ in sign has one point, at $x_i + t\, \eta\, e_d$: $t$
+the root of $f$ (Illinois, as today), then kept in $[\tau, 1 - \tau]$, $\tau
+= 10^{-3}$. So no two points coincide, even where $f = 0$ at a node: no flat
+triangle, and no two equal keys in the remeshing. The point is off $f = 0$
+by $\tau \eta$ at most, until it is projected. Its key is
+\[
+  \mathrm{key}(e) = D \sum_{a} i_a (n + 1)^a + d ,
+\]
+which fits 64 bits for $n < 2^{20}$ in 3D. Two processes that march the
+same cube make the same points, name them alike and place them alike, with
+no message.
+
+\subsubsection*{The pieces in a cube}
+
+A cube with in and out corners is cut by loops through the points of its
+edges. They are found from the signs of its $2^D$ corners alone, by a table
+of 256 cases in 3D (16 in 2D) made once:
+\begin{enumerate}[label=(\roman*)]
+  \item \textbf{On each face} a segment cuts off each run of neighbouring in
+    corners. Where two in corners are opposite (the ambiguous face), each
+    is cut off by its own segment: the in corners are kept apart.
+  \item \textbf{In the cube} the segments of its faces join into closed loops
+    of 3 to 7 points, turned so that the normal is towards $f > 0$.
+  \item \textbf{Each loop} is cut into triangles by diagonals, none of them
+    between two points of one face of the cube.
+\end{enumerate}
+In 2D the square is the face, and the segments of (i) are the mesh.
+
+\begin{proposition}[the marched mesh is a closed manifold]
+  \label{prop:cubes}
+  Away from the domain's boundary, every edge of the marched mesh has two
+  triangles, oppositely oriented, and the triangles at a point form one disc.
+\end{proposition}
+\begin{proof}
+  A point is on a lattice edge, and in each cube around it on the two faces
+  that share that edge, with one segment on each (i). So the segments join
+  into disjoint loops, and the point is on one loop, once, in each of the four
+  cubes. A segment lies on a face shared by two cubes; both see the same four
+  signs, so both have it, turned opposite ways. A diagonal is in one
+  cube: by (iii) its ends are on no common face, so they are in no other
+  cube together, and it has the two triangles of its loop beside it. At a
+  point, the triangles of one cube are a fan between its two segments; the
+  four fans join by the segments into one cycle.
+\end{proof}
+
+Without (iii) two cubes that share an ambiguous face may both draw the same
+diagonal on it: an edge with four triangles. Such diagonals can always be
+avoided. Checked by a script over the 256 cases, and on periodic lattices of
+$8^3$ with random signs (30 of them, 28\,952 triangles): no edge without
+its two triangles, no pinched point. On a sphere of radius $0.3$ and $40^3$
+cubes: 2714 points and 5424 triangles, $\chi = 2$, where the Kuhn
+simplices give 8134 and 16\,264, three times more to remesh.
+
+Two points of one cube are at most $\sqrt{3}\, \eta = 0.87\, h_{\min}$
+apart ($\sqrt2\, \eta$ in 2D): (A1) holds.
+
+\subsubsection*{Which cubes a process marches}
+
+Write $C$ for a closed cube and $p(C)$ for the leaf it is part of. Process
+$r$ marches
+\[
+  \mathcal{C}_r = \big\{ C : \mathrm{dist}_\infty \big( C, \Omega(q)
+    \big) \le h(p(C)) + \eta \text{ for some } q \in \mathcal{L}_r \big\} :
+\]
+its own leaves and a band of one cell and a half around them where the
+leaves are the finest.
+
+\begin{proposition}[the band is enough]
+  \label{prop:cubeband}
+  If $a \in \mathcal{M}_r$, every simplex of $\mathrm{St}(a)$ is in a cube
+  of $\mathcal{C}_r$; and $p(C) \in \mathcal{N}_L(\mathcal{L}_r)$ for every
+  $C \in \mathcal{C}_r$.
+\end{proposition}
+\begin{proof}
+  $a$ is a face of some $s \in \mathcal{A}_r$; $s$ is in a cube $C$, and
+  some $q \in \mathcal{L}_r$ is within $\varepsilon(s)$ of $B(s)$ ($0$ if
+  $s$ is owned). Let $t \in \mathrm{St}(a)$ be in $C'$ and $v$ a point of $a$:
+  $v \in C \cap C'$, and $B(s)$ is no wider than $\eta$, so
+  $\mathrm{dist}_\infty (v, \Omega(q)) \le \eta + \varepsilon(s)$, and so for
+  $C'$, which holds $v$. Now $\varepsilon(s) = \frac12 h(w)$ for a point $w$
+  of $s$, $|w - v|_\infty \le \eta$. As $v \in \overline{\Omega(p(C'))}$
+  and $\eta < w(p(C'))/2$, $\mathrm{leaf}(w)$ touches $p(C')$
+  (lemma~\ref{lem:band-open}), and $h(w) \le 2 h(p(C'))$ (A3): $\varepsilon(s)
+  \le h(p(C'))$. Last, for $C \in \mathcal{C}_r$, $h(p) + \eta \le \frac32
+  h(p) < w(p)/2$ with $p = p(C)$, so $q$ meets $U(p)$ and touches $p$.
+\end{proof}
+
+So the process has, from its own cubes, every simplex it will hold and every
+coface of each: it counts $n_f$ right, with no message, and it needs no
+leaf it does not have. This is what \fn{hm\_part\_distribute} asks of the
+whole mesh; it is called on the marched part as it is, and removes what is
+in the band and not held.
+
+\textbf{Skipping.} With a bound $\Lambda$ on $|\nabla f|$ (1 for a distance)
+a block of $b^D$ cubes about $x_B$ is skipped if $|f (x_B)| > \Lambda
+\frac{\sqrt D}{2} b\, \eta$: no zero can be in it. Tried on the leaf, then
+on its halves. Without a bound ($\Lambda = 0$ given) every cube of
+$\mathcal{C}_r$ is marched. A leaf of level $\ell$ has $(2m\,
+2^{\ell_{\max} - \ell})^D$ cubes, so without $\Lambda$ coarse leaves are the
+cost: the tree should be refined near $f = 0$ first, which the flow needs
+too.
+
+\begin{algorithm}[H]
+  \caption{\textsc{March} ($f$, $\Lambda$): the cubes of process $r$}
+  \label{alg:march}
+  \begin{algorithmic}[1]
+    \State $\ell_{\max} \gets \textsc{Allreduce}_{\max}$; $\eta$, $n$;
+      an empty map $E$ : key $\mapsto$ local point
+    \For{each leaf $p$ held, own or halo}
+      \For{each block of $p$ not skipped by $\Lambda$}
+        \State evaluate $f$ at its nodes, a layer at a time
+        \For{each cube $C$ of it with in and out corners}
+          \If{$p \notin \mathcal{L}_r$ and $C$'s box grown by $h(p) + \eta$
+              meets no leaf of $\mathcal{L}_r$}
+            \State \textbf{continue} \Comment{$C \notin \mathcal{C}_r$}
+          \EndIf
+          \For{each triangle (segment) of the table at $C$'s signs}
+            \State its points from $E$, or made: the root on the edge, in
+              $[\tau, 1 - \tau]$; \fn{hm\_vertex\_add}
+            \State \fn{hm\_add}
+          \EndFor
+        \EndFor
+      \EndFor
+    \EndFor
+    \State \Return $E$
+  \end{algorithmic}
+\end{algorithm}
+
+Each cube is part of one leaf, so it is marched once by a process.
+
+\subsubsection*{Global ids}
+
+A global id is made by the process that makes the point (rank and counter,
+section~\ref{sec:part-id}), but here several make it. Its owner decides. The
+lattice key itself is not used as the id: it would collide with the
+counters of the points made later.
+
+\begin{algorithm}[H]
+  \caption{\textsc{Connect} ($E$): owners, held sets, global ids}
+  \label{alg:connect}
+  \begin{algorithmic}[1]
+    \State owners by the min rule; $n_f$ from the cofaces; what is not in
+      $\mathcal{M}_r$ removed \Comment{\fn{hm\_part\_distribute}}
+    \For{each owned point $v$, by ascending key}
+      \State $g(v) \gets (r \ll 44) \mid c$; $c \gets c + 1$
+      \State put $(\mathrm{key}(v), g(v))$ for each peer with a leaf within
+        $h(v) + \eta$ of $x_v$
+    \EndFor
+    \State exchange with the peers
+    \For{each $(k, g)$ received}
+      \If{the point of key $k$ is held here} \State its id is $g$ \EndIf
+    \EndFor
+    \State $bad \gets$ the held points left without an id
+    \State \Return $-1$ on every process if $\textsc{Allreduce}_{+} (bad)
+      > 0$
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{No point is left out.} If $r'$ holds $v$, then $v \in s \in
+\mathcal{A}_{r'}$, and as in proposition~\ref{prop:cubeband} a leaf of $r'$
+is within $\eta + \varepsilon(s)$ of $x_v$, $\varepsilon(s) \le h(v)$. The
+owner sends to it, and it is a peer (proposition~\ref{prop:local}). The
+last test only guards the code.
+
+\subsubsection*{Onto $f = 0$}
+
+The smoothing and the collapses take the points off the surface. Today's
+projection returns them to a copy of the mesh as it was; here $f$ is at
+hand, and the surface itself is the target. No reference is made, held or
+searched, and a point's target depends on its position only, so it is the
+same on every process.
+
+\begin{algorithm}[H]
+  \caption{\textsc{Onto} ($f$, $x$): the target of a point}
+  \label{alg:onto}
+  \begin{algorithmic}[1]
+    \State $y \gets x$
+    \For{$it = 1, \ldots, 10$}
+      \State $v \gets f (y)$
+      \State $g \gets \nabla f (y)$, by central differences of step $10^{-3}
+        \eta$; $g_d \gets 0$ for each face of the box that $x$ is on
+      \If{$|g| = 0$} \State \Return $x$ \Comment{no direction: it stays}
+      \EndIf
+      \State $y' \gets y - v\, g / |g|^2$ \Comment{Newton along the gradient}
+      \If{$|y' - x|_\infty > \eta / 2$} \State \Return $x$
+        \Comment{too far: it stays}
+      \EndIf
+      \State $done \gets |y' - y|_\infty \le 10^{-12} \eta$; $y \gets y'$
+      \If{$done$} \State \Return $y$ \EndIf
+    \EndFor
+    \State \Return $y$
+  \end{algorithmic}
+\end{algorithm}
+
+The differences give only the direction: the root is that of $f$ itself. A
+point moves at most $\eta / 2 = h_{\min} / 4$, below the half cell (A2)
+allows. The moves are made in the rounds of \fn{hm\_project}, which refuse
+one that leaves the box or stretches an edge past its cells. The points
+that stay are counted.
+
+\subsubsection*{The whole}
+
+\begin{algorithm}[H]
+  \caption{\textsc{MeshFromFunction} ($f$, $\Lambda$, $L = 0.7\, h_{\min}$,
+    \textit{iterations})}
+  \label{alg:meshfrom}
+  \begin{algorithmic}[1]
+    \Require a distributed tree, 2:1 balanced
+    \State $E \gets$ \Call{March}{$f$, $\Lambda$}
+    \State \Call{Connect}{$E$}; $E$ freed
+    \For{\textit{iterations} times} \Comment{\fn{hm\_remesh ()}'s loop}
+      \State split the edges above $4L/3$; collapse those below
+        \fn{HM\_REMESH\_LMIN}$\,L$; flip towards valence 6 (3D)
+      \State smooth; each point to \Call{Onto}{$f$, $x$}
+    \EndFor
+    \State split the edges above $4L/3$; each point to \Call{Onto}{$f$, $x$}
+    \State \textsc{InitialC} (algorithm~\ref{alg:initc}, its branch for $f$)
+  \end{algorithmic}
+\end{algorithm}
+
+The last projection puts the last splits' midpoints on the surface; it may
+take an edge a little above $4L/3 = 0.93\, h_{\min}$, never above its cells.
+
+\textbf{$c$ agrees with the mesh.} A cell's centre is a node of the lattice,
+so the marched mesh and the sign of $f$ at the centre are the same datum: a
+drop so small that no node is in it gives neither a triangle nor a full
+cell. After the remeshing they still agree if it took the surface less than
+half a cell, as in proposition~\ref{prop:centre}.
+
+\textbf{On one process} the same path is run. The marched mesh is the same on
+any number of processes, positions bit for bit, and the remeshing keeps
+that as it does today: its keys are lengths and positions, not ids.
+
+\subsubsection*{What the lattice misses}
+
+A drop, a film or a neck thinner than $\eta$ can fall between the nodes.
+Two counts, summed over the processes over their own leaves and returned with
+the first place of each:
+\begin{itemize}
+  \item \textbf{thin:} cubes with an ambiguous face or more than one loop:
+    two sheets within $\eta$ of each other;
+  \item \textbf{missed:} cubes of one sign where $f$ has the other at the
+    middle of an edge, a face or the cube. Only cubes with $\min |f| \le
+    \Lambda \frac{\sqrt D}{2} \eta$ at their corners are tried, as the others
+    hold no zero; without $\Lambda$, all.
+\end{itemize}
+A miss is a sign seen, not a guess; but no miss counted is no proof, as a
+feature below $\eta / 2$ can escape the middles too.
+
+\subsubsection*{The cost}
+
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+  \toprule
+  & today, every process & here, process $r$ \\
+  \midrule
+  evaluations of $f$ & $(n + 1)^D$ & its leaves and band; with $\Lambda$,
+    $O(\text{its triangles})$ \\
+  mesh held at most & all of it & its held set and the band \\
+  messages & none & $\textsc{Allreduce}$s, one exchange with the peers \\
+  triangles to remesh & $1$ & $1/3$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The band is marched by two processes or more: its share falls as the part
+grows, like a ghost layer's.
+
+\textbf{Names (proposed).}
+\begin{center}
+\small
+\begin{tabularx}{0.98\textwidth}{@{}lX@{}}
+  \toprule
+  call & what \\
+  \midrule
+  \fn{hm\_part\_from\_function (M, f, lipschitz, \&counts)} & \textsc{March}
+    and \textsc{Connect}: the partition, made with its mesh \\
+  \fn{hm\_project\_function (M, f)} & every point to \textsc{Onto} \\
+  \fn{hm\_remesh\_function (M, L, iterations, f, \&counts)} &
+    \fn{hm\_remesh}'s loop, projecting onto $f = 0$ \\
+  \fn{hm\_vof\_function (M, f, c)} & \textsc{InitialC}, its branch for $f$ \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+\fn{hm\_from\_function} and \fn{hm\_tree\_from\_function} stay as they are,
+with the Kuhn simplices: a mesh on one process, without remeshing.
+
+\textbf{To test} (2D and 3D, 1 to 4 processes, level jumps):
+\begin{center}
+\small
+\begin{tabularx}{0.98\textwidth}{@{}>{\raggedright}p{0.44\textwidth}X@{}}
+  \toprule
+  case & against \\
+  \midrule
+  the table: 256 cases, random signs & every edge two triangles, every point
+    one disc \\
+  the marched mesh & one process's, bit for bit by positions; $\chi$ and
+    the number of pieces known \\
+  held sets, owners, $n_f$ & brute force on the mesh gathered
+    (\fn{test\_part.c}'s) \\
+  global ids & each point one id everywhere, each id one point \\
+  a node exactly on $f = 0$, a plane through nodes & no two points alike, no
+    flat triangle \\
+  after the remeshing & one process's, bit for bit; $|f|$ at the points at
+    round-off; edges in the band; the volume at order 2 \\
+  $c$ & \fn{hm\_vof ()} on one process \\
+  a drop, a film, a neck below $\eta$ & the counts \\
+  a process that no interface crosses & an empty part, no error \\
+  time and memory & a process's, as the processes grow (a run to ask for) \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
 \subsection{Volume fractions from scratch}
 
 The update of each step is local (algorithm~\ref{alg:part-step}). Making
