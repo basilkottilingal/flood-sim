@@ -881,7 +881,7 @@ limits the 2D advection.
     needs; \fn{\_Thread\_local} is the smaller change.
   \item The order against the GPU plan. H1 and the advection's part of
     H2 fit before M4 (the GPU's measurements against all the host's
-    cores). The rest waits until after M5 (about 2027-01-20).
+    cores). The rest waits until after M5.
   \item \fn{tests/mpi-fork} forks its processes in \fn{MPI\_Init}: a
     fork after libgomp has started threads is not safe. MPI must start
     before the first parallel region. \fn{tree ()} starts it first: the
