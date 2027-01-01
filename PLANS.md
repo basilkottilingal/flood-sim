@@ -61,15 +61,18 @@ and time a process against the number of processes.
 - `hm_tree_from_function ()` doesn't scale; `hm_part_from_function ()` does
   not hold the whole mesh, but makes no `c` yet (G5). Neither warns about
   features too small for the grid (G6).
-- libb-amr: the first ghost update of a face vector whose coarse and fine
-  values disagree at a level jump (one just filled from a formula) leaves
-  some ghosts stale, in 2D and 3D, on one process too, and not the same ones
-  on another number of processes. A coarse leaf's face 0 is set to the mean
-  of the fine faces in the second phase, after its neighbours copied it
-  (siblings on one process share the array and see the new value). The
-  second update is right, and vectors already consistent are not affected.
-  Remedy, tried on a copy: that step first, before any copy.
-  `ghosts_update_level ()` has the same order, not tested.
+- libb-amr, distributed tree: `ghosts_update_level (s, l)` can leave stale
+  values in a leaf's corner ghosts (past a sibling and out of the family),
+  for cell scalars too. Such a tree's exchange sends whole parents as
+  coarse sources, and `unpack ()` (`tree-mpi.c`) takes their ghosts as
+  valid, which that update did not make; they land in the frame siblings
+  share. `ghosts_update ()` and `ghosts_update_levels ()` are right.
+  `test_reflux.c` leaves those cells out. Multigrid reads them where they
+  are a received coarse leaf's face ghosts too (the prolongation at a
+  jump): on one of 15 trees in 3D, on 4 and 6 processes, not one process's
+  bits, the residual off by 4e-10 of itself; none of 29 in 2D. Remedy,
+  tried on a copy: in that update keep only the interior of a parent
+  received from the level below. Seen 2027-01, not fixed.
 - After a remeshing in 3D, the direction of a few edges depends on the
   number of processes, however the mesh was made; points and triangles do
   not. So the `.hmesh` file differs by those, and a field on edges with a

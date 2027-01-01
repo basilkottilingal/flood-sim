@@ -273,7 +273,26 @@ layer, so a face vector takes the same blocks as any scalar.
     (`restriction_face`), including their upper face m;
   - a block keeps the face m it made;
   - a coarse leaf takes the face it shares with a finer region from that
-    region's parent.
+    region: the mean of the fine faces on it (the reflux).
+
+  The reflux comes first in an update (`reflux_levels ()`), before any
+  restriction or copy, as the leaf's neighbours, its parent and the finer
+  blocks beside it all read that face. It was last of a level until
+  2027-01: where the two sides of a jump disagreed (a face vector just
+  filled from a formula), copies made before it kept the old value until
+  the next update, which ones depending on the number of processes.
+  `tests/test_reflux.c` checks one update, on fields that disagree:
+
+  | `test_reflux.c`, 1-3D, two trees | against |
+  |---|---|
+  | the leaves' faces, and their ghosts from leaves of their level | the formula, and its mean over the fine faces |
+  | every ghost, by `ghosts_update ()`, `ghosts_update_levels ()`, `ghosts_update_level ()` | a second update: no bit changed |
+  | the same on 1 to 4 processes | the whole tree on one: the same bits |
+
+  Caught, one change each: the reflux last (the old fault), the finest
+  jumps left out, one fine face for the mean (2D, 3D), no message (2
+  processes or more), the nodes of level l refluxed by
+  `ghosts_update_level (s, l)`.
 
   Every coarse face is then the mean of the fine faces on it, so what
   leaves one cell enters the next. The sum of the net fluxes over the
@@ -382,7 +401,7 @@ tested in one process for any number of processes. With `-D_MPI`,
   |---|---|---|
   | `TREE_MPI_RESTRICT` | restricting level l | the children of its parents owned elsewhere (restricted already if parents) |
   | `TREE_MPI_GHOSTS` | the ghosts of level l | the nodes of its `same` and `fine` bits (cells), and of its `coarse` bits (level l - 1, their ghosts just made, for the prolongation) |
-  | `TREE_MPI_FACES` | the same, face scalars only | the upper children of the parent below a leaf along each axis: the faces m that the reflux reads |
+  | `TREE_MPI_FACES` | the reflux of level l, first of all in an update; face scalars only | the upper children of the parent below a leaf along each axis: the faces m that the reflux reads |
 
   Each exchange is one list per peer, sorted by level, then k, j, i, on
   both sides. So one message per peer of known length is enough, with no
@@ -2362,10 +2381,10 @@ Deferred; none started. What is done is above ("Faces and fluxes",
    - Both would be `@boundary` operators, defaults by location as the
      restriction and prolongation are.
 6. **Faces and vertices on levels (multigrid).** `ghosts_update_level (s,
-   l)` treats a face or vertex scalar as a cell one. The solver needs only
-   `alpha`, made once by `ghosts_update_levels ()`. A flux-form smoother
-   (2) would need the faces of the depth-l grid to agree at its jumps:
-   the reflux of the depth-l grid.
+   l)` refluxes a face scalar at the jumps of the depth-l grid, as a
+   flux-form smoother (2) would need, and not at its level-l nodes, which
+   have none (`test_reflux.c`). Vertices on levels are not tested. The
+   solver needs only `alpha`, made once by `ghosts_update_levels ()`.
 7. **Diagonal-only level jumps for vertices.** A vertex is the owner's
    where blocks meet along an axis or across a wall, and corners take what
    the cell machinery gives them. A corner that touches a finer region

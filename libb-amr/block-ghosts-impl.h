@@ -674,9 +674,13 @@ static Index index_step (Index p, int a, int dir)
 .. m, the upper one, kept as the block made it where no node of its level
 .. is above (a wall, a coarser leaf: the fine side's faces); else that
 .. node's face 0, copied as any ghost: at a finer region a parent's, the
-.. mean of its children's (restriction_face). Second phase: a leaf's face 0
-.. where the node below is a parent (a finer region): the mean of the fine
-.. faces on it, its children's faces m.
+.. mean of its children's (restriction_face). No second phase. Before any
+.. restriction or ghost of an update, the reflux (block_reflux ()): a
+.. leaf's face 0 where the node below is a parent (a finer region) is the
+.. mean of the fine faces on it, its children's faces m. It is read by the
+.. leaf's neighbours as a ghost, by its parent's restriction and by a finer
+.. block's prolongation, so first; it reads only faces that fine leaves
+.. made themselves, so in any order.
 ..
 .. A vertex scalar, first phase: the vertices it owns on the upper walls
 .. kept. Second phase: those on an upper wall at m along axes that are not
@@ -686,10 +690,10 @@ static Index index_step (Index p, int a, int dir)
 .. The second phase reads only what the first has finished: ghosts_update
 .. runs it once every node of the level has had the first, at once.
 */
-static int block_ghosts_located (int s)
+static int block_ghosts_face (int s)
 {
   int loc = scalar_location (s);
-  return loc == CWRAP_VERTEX || (loc >= CWRAP_FACE_X && loc <= CWRAP_FACE_Z);
+  return loc >= CWRAP_FACE_X && loc <= CWRAP_FACE_Z;
 }
 
 static void block_ghosts_first_from (Index p, BAMRNode * self, int s,
@@ -739,52 +743,58 @@ static void block_ghosts_first_from (Index p, BAMRNode * self, int s,
 
 static void block_ghosts_second (Index p, int s)
 {
-  int loc = scalar_location (s);
+  if (scalar_location (s) != CWRAP_VERTEX)
+    return;
   BlockShape sh = tree_block_shape ();
   int m = sh.m;
   Real * b = block_data (index_node (p)->s, s);
-  if (loc == CWRAP_VERTEX)
+  /* towards a sibling, its rows too (block-loops.h, Layout): the frame
+   * there is p's ghosts as much as the sibling's, made the same by p
+   * (the sibling may be another process's) */
+  int walls = block_upper_walls (p), lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 };
+  int x [3] = { 0, 0, 0 };
+  if (!walls)
+    return;
+  int above = block_sibling_above (p);
+  int below = p.level ? ~above & ((1 << dimension) - 1) : 0;
+  for (int d = 0; d < dimension; d++)
+    lo [d] = (below >> d) & 1 ? -sh.g : 0,
+    hi [d] = (above >> d) & 1 ? m + sh.g : m + 1;
+  for (x [2] = lo [2]; x [2] < hi [2]; x [2]++)
+  for (x [1] = lo [1]; x [1] < hi [1]; x [1]++)
+  for (x [0] = lo [0]; x [0] < hi [0]; x [0]++)
   {
-    /* towards a sibling, its rows too (block-loops.h, Layout): the frame
-     * there is p's ghosts as much as the sibling's, made the same by p
-     * (the sibling may be another process's) */
-    int walls = block_upper_walls (p), lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 };
-    int x [3] = { 0, 0, 0 };
-    if (!walls)
-      return;
-    int above = block_sibling_above (p);
-    int below = p.level ? ~above & ((1 << dimension) - 1) : 0;
+    int at_m = 0;
+    for (int d = 0; d < dimension; d++)       /* m: p's, not a sibling's */
+      at_m |= (x [d] == m && !((above >> d) & 1)) << d;
+    int across = at_m & ~walls;
+    if (!(at_m & walls) || !across)
+      continue;
+    Index q = p;
+    int y [3] = { x [0], x [1], x [2] };
     for (int d = 0; d < dimension; d++)
-      lo [d] = (below >> d) & 1 ? -sh.g : 0,
-      hi [d] = (above >> d) & 1 ? m + sh.g : m + 1;
-    for (x [2] = lo [2]; x [2] < hi [2]; x [2]++)
-    for (x [1] = lo [1]; x [1] < hi [1]; x [1]++)
-    for (x [0] = lo [0]; x [0] < hi [0]; x [0]++)
-    {
-      int at_m = 0;
-      for (int d = 0; d < dimension; d++)       /* m: p's, not a sibling's */
-        at_m |= (x [d] == m && !((above >> d) & 1)) << d;
-      int across = at_m & ~walls;
-      if (!(at_m & walls) || !across)
-        continue;
-      Index q = p;
-      int y [3] = { x [0], x [1], x [2] };
-      for (int d = 0; d < dimension; d++)
-        if ((across >> d) & 1)
-          q = index_step (q, d, 1), y [d] = 0;
-      if (index_is_allocated (q))
-        b [block_at (sh, x)] = block_data (index_node (q)->s, s) [block_at (sh, y)];
-    }
-    return;
+      if ((across >> d) & 1)
+        q = index_step (q, d, 1), y [d] = 0;
+    if (index_is_allocated (q))
+      b [block_at (sh, x)] = block_data (index_node (q)->s, s) [block_at (sh, y)];
   }
-  if (loc < CWRAP_FACE_X || loc > CWRAP_FACE_Z)
+}
+
+/* the reflux: the leaf p's face 0 of a face scalar, at a finer region */
+static void block_reflux (Index p, int s)
+{
+  if (!block_ghosts_face (s))
     return;
-  int a = loc - CWRAP_FACE_X;
-  if (!(index_node (p)->flags & BAMR_NODE_LEAF) || !block_neighbour_at_level (p, a, -1))
+  int a = scalar_location (s) - CWRAP_FACE_X;
+  if (!(index_node (p)->flags & BAMR_NODE_LEAF)
+      || !block_neighbour_at_level (p, a, -1))
     return;
   Index lo = index_step (p, a, -1);
   if (!tree_has_children (index_node (lo)))
     return;
+  BlockShape sh = tree_block_shape ();
+  int m = sh.m;
+  Real * b = block_data (index_node (p)->s, s);
   /* each face of row 0: the mean of the fine faces on it, at m in lo's
    * upper children along a (restriction_face's, there) */
   int hi [3] = { 1, 1, 1 }, T [3] = { 0, 0, 0 };
@@ -830,9 +840,9 @@ static void block_ghosts_first (Index p, int s)
 
 void block_ghosts (Index p, int s)
 {
+  block_reflux (p, s);
   block_ghosts_first (p, s);
-  if (block_ghosts_located (s))
-    block_ghosts_second (p, s);
+  block_ghosts_second (p, s);
 }
 
 static void ghost_sources (Index p, GhostSources * g)
@@ -1102,10 +1112,41 @@ void tree_restrict (int s)
 }
 
 /*
+.. The reflux of the n scalars of s, on this process's leaves of the levels
+.. l0 to l1 - 1, before the rest of an update (block_reflux ()). With MPI
+.. the fine blocks others own received first (TREE_MPI_FACES), by the
+.. leaves' plan or the parents'. What a leaf writes none of the others
+.. reads, so the leaves at once.
+*/
+static void reflux_levels (int parents, int l0, int l1, int n, const int * s)
+{
+  const TreeCaches * tc = tree_caches ();
+  int f [NSCALAR_MAX], nf = 0, me = tree_rank ();
+  (void) parents;
+  for (int q = 0; q < n; q++)
+    if (block_ghosts_face (s [q]))
+      f [nf++] = s [q];
+  for (int l = l0; l < l1 && nf; l++)
+  {
+    #ifdef _MPI
+    if (tree_mpi_plan ())
+      tree_mpi_exchange (parents, TREE_MPI_FACES, l, nf, f);
+    #endif
+    BLOCK_PRAGMA (omp parallel for schedule (dynamic))
+    for (int b = tc->leaf_first [l]; b < tc->leaf_first [l + 1]; b++)
+      if (tc->leaves_by_level [b].node->pid == me)
+        for (int q = 0; q < nf; q++)
+          block_reflux (tc->leaves_by_level [b].p, f [q]);
+  }
+}
+
+/*
 .. The ghosts of the grid at depth l, foreach_level_or_leaf (l), for s
 .. alone: what the levels of a multigrid cycle need, without the
 .. restriction of the leaves that ghosts_update () does first, as on level
 .. l s is a field of its own (a correction).
+..   0. A face scalar's reflux, on the leaves coarser than l: a node of
+..      level l has no finer one beside it in the grid, a leaf or not.
 ..   1. The parents of levels depth_min .. l - 1, finest first, restricted
 ..      from the grid: a coarse leaf of the grid reads its neighbours of its
 ..      own level, which may be parents. Below depth_min no leaf is coarser
@@ -1131,6 +1172,7 @@ void ghosts_update_level (int s, int l)
   level_range (&depth, &dmin);
   (void) depth;
   int nx = exchange_list (s, x);
+  reflux_levels (1, dmin, L, 1, &s);
   if (scalar_get_ops (s).restriction != restriction_none)
     for (int k = L - 1; k >= dmin; k--)
     {
@@ -1139,20 +1181,19 @@ void ghosts_update_level (int s, int l)
         if (tc->parents_by_level [q].node->pid == me)
           block_restrict (tc->parents_by_level [q].p, s);
     }
-  int faces = scalar_location (s) >= CWRAP_FACE_X
-              && scalar_location (s) <= CWRAP_FACE_Z;
   for (int k = dmin < L ? dmin : L; k <= L; k++)
   {
     level_exchange (TREE_MPI_GHOSTS, k, nx, x);
-    if (faces)
-      level_exchange (TREE_MPI_FACES, k, 1, &s);
     /* the leaves of level k < L, the nodes of level L */
     const TreeItem * it = k < L ? tc->leaves_by_level : tc->by_level;
     int q0 = k < L ? tc->leaf_first [k] : tc->level_first [L];
     int q1 = k < L ? tc->leaf_first [k + 1] : tc->level_first [L + 1];
     for (int q = q0; q < q1; q++)
       if (it [q].node->pid == me)
-        block_ghosts (it [q].p, s);
+      {
+        block_ghosts_first (it [q].p, s);
+        block_ghosts_second (it [q].p, s);
+      }
   }
   ghosts_mark_dirty (s);
 }
@@ -1354,6 +1395,9 @@ void ghosts_update_list (int n, const int * given, int parents)
   #define IN_ROUND(p, r) 1
   #endif
 
+  /* 0. the reflux of the face scalars, before their faces are copied */
+  reflux_levels (parents != 0, lowest, depth, n, s);
+
   /* 1. restriction, finest first; within a level, at once: the scalars
    * whose restriction does something (restriction_none: no parent visited),
    * over the parents only (the tree's list of them). Without the parents'
@@ -1392,20 +1436,11 @@ void ghosts_update_list (int n, const int * given, int parents)
   }
 
   /* 2. the ghosts, coarsest first; within a level, at once */
-  #ifdef _MPI
-  int faces [NSCALAR_MAX], nf = 0;
-  for (int q = 0; q < n; q++)
-    if (scalar_location (s [q]) >= CWRAP_FACE_X
-        && scalar_location (s [q]) <= CWRAP_FACE_Z)
-      faces [nf++] = s [q];
-  #endif
   for (int l = 0; l <= depth; l++)
   {
     #ifdef _MPI
-    if (mp) {
+    if (mp)
       tree_mpi_exchange (parents != 0, TREE_MPI_GHOSTS, l, n, s);
-      tree_mpi_exchange (parents != 0, TREE_MPI_FACES, l, nf, faces);
-    }
     #endif
     /* with threads, the children of one rank a round: siblings share
      * their family's array (block-loops.h, Layout), and a fill writes the
@@ -1424,12 +1459,12 @@ void ghosts_update_list (int n, const int * given, int parents)
             block_ghosts_first_from (at [b].p, at [b].node, s [q], &g);
         }
     }
-    /* faces and vertices: their second phase, once the level's first is
+    /* vertices: their second phase, once the level's first is
      * done (it reads what the first leaves) */
-    int located = 0;
+    int vertices = 0;
     for (int q = 0; q < n; q++)
-      located |= block_ghosts_located (s [q]);
-    if (located)
+      vertices |= scalar_location (s [q]) == CWRAP_VERTEX;
+    if (vertices)
     {
       for (int r = 0; r < ROUNDS; r++)
       {
@@ -1438,8 +1473,7 @@ void ghosts_update_list (int n, const int * given, int parents)
           if ((parents == 1 || (at [b].node->flags & BAMR_NODE_LEAF))
               && BLOCK_MINE (at [b].node) && IN_ROUND (at [b].p, r))
             for (int q = 0; q < n; q++)
-              if (block_ghosts_located (s [q]))
-                block_ghosts_second (at [b].p, s [q]);
+              block_ghosts_second (at [b].p, s [q]);
       }
     }
   }

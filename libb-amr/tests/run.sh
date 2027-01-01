@@ -4,7 +4,7 @@
 # CWRAP: the cwrap to build with (default ../libc-pp/build/cwrap).
 # JOBS: the tests built and run at once (default: the processors).
 # QUICK=1: the pool, then tree, blocks, ghosts, adapt, stencil, faces,
-# vertices, partition (tree-mpi.h), morton (keys), output and restart
+# vertices, reflux, partition (tree-mpi.h), morton (keys), output and restart
 # (tree-output.h) and mpi (with tree_start, output, restart) (-D_MPI, on 1
 # and 3 processes
 # forked by tests/mpi-fork) in 1, 2
@@ -177,6 +177,7 @@ for prec in "" "-DBAMR_SINGLE"; do
     run stencil $d "$prec" tests/test_stencil.c "$lib/tree.c" $src
     run faces $d "$prec" tests/test_faces.c "$lib/tree.c" $src
     run vertices $d "$prec" tests/test_vertices.c "$lib/tree.c" $src
+    run reflux $d "$prec" tests/test_reflux.c "$lib/tree.c" $src
     run partition $d "$prec" tests/test_partition.c "$lib/tree.c" "$lib/tree-mpi.c" $src
     run morton $d "$prec" tests/test_morton.c "$lib/tree.c" $src
     runenv="BAMR_OUT=$dir/out-${d}D$prec.bamr"
@@ -186,6 +187,12 @@ for prec in "" "-DBAMR_SINGLE"; do
     runenv=
     # with -D_MPI, on processes forked by the stand-in tests/mpi-fork
     # 1D on 13 processes too: more than its 12 leaves, some own none
+    for np in 1 2 3 4; do
+      runenv=MPI_FORK_NP=$np
+      run reflux $d "$prec -D_MPI -I$lib/tests/mpi-fork" tests/test_reflux.c \
+        "$lib/tree.c" "$lib/tree-mpi.c" $src "$lib/tests/mpi-fork/mpi.c"
+      runenv=
+    done
     nps="1 3"; [ "$d" = 1 ] && nps="1 3 13"
     for np in $nps; do
       runenv=MPI_FORK_NP=$np
@@ -227,6 +234,7 @@ for d in 2 3; do
   run adapt  $d "-fopenmp" tests/test_adapt.c "$lib/tree.c" $src
   run stencil $d "-fopenmp" tests/test_stencil.c "$lib/tree.c" $src
   run faces $d "-fopenmp" tests/test_faces.c "$lib/tree.c" $src
+  run reflux $d "-fopenmp" tests/test_reflux.c "$lib/tree.c" $src
   run vertices $d "-fopenmp" tests/test_vertices.c "$lib/tree.c" $src
 done
 # stored blocks in the aligned layout: rows on 4 Reals

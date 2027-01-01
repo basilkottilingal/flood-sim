@@ -108,7 +108,7 @@
   ..                      prolongation, which reads them); in the parents'
   ..                      plan, its parent too (level l - 1, as the
   ..                      coarse ones: what the wavelet reads)
-  ..   TREE_MPI_FACES     with the ghosts of level l, face scalars only: for
+  ..   TREE_MPI_FACES     before any restriction, face scalars only: for
   ..                      each of r's leaves of level l whose lower
   ..                      neighbour along an axis a is a parent, that
   ..                      parent's upper children along a, whose faces m

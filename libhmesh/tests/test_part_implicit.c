@@ -805,16 +805,6 @@ static void fill (face_vector uf)
   foreach_face_z ()
     uf.z[] = (Real) (0.4 + 0.3*sin (5.*x));
 #endif
-  /* the coarse faces at a level jump made the fine ones' mean, as a
-     solver's are: libb-amr's first update of a face vector where they
-     disagree leaves some ghosts stale, which ones depends on the number of
-     processes (PLANS.md); the next does not */
-#if D == 2
-  int comp[D] = { uf.x, uf.y };
-#else
-  int comp[D] = { uf.x, uf.y, uf.z };
-#endif
-  ghosts_update_list (D, comp, 0);
 }
 
 /* M moved by a step, its edges split (new points, so new ids), then
