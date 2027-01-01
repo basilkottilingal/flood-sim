@@ -58,7 +58,10 @@
   ..                                split makes an edge longer than its
   ..                                triangle's longest, so they end with
   ..                                every edge within lmax (those refused
-  ..                                left). The number of splits
+  ..                                left). The cells are not tested here
+  ..                                (-DEULERIAN_LAGRANGIAN): edges longer
+  ..                                than them are what it splits. The
+  ..                                number of splits
   ..   hm_collapse_short (M, lmin, lmax)
   ..                                every edge shorter than lmin collapsed
   ..                                to its midpoint, the shortest first,

@@ -80,8 +80,8 @@ the end.
 \end{algorithm}
 
 On a curve a split's region is its edge alone: no two compete, every
-candidate wins. A refused split (a turned triangle, an edge not fitting its
-cells, a point off the box) is not tried again by the call, as on one
+candidate wins. A refused split (a turned triangle, a point off the box;
+not an edge longer than its cells, section~\ref{sec:stretch}) is not tried again by the call, as on one
 process.
 
 \subsection{Splits by records}

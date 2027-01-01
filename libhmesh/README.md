@@ -729,7 +729,8 @@ what threads, a GPU and MPI add: `doc/remesh.tex`.
   more) alike. At the midpoint the surface is unchanged (no area or
   volume moves, `c` unchanged). Refused, nothing changed, if `x` is off
   the box, a child would turn (normal more than `HM_REMESH_TURN`, 60
-  degrees, from its parent's), or a new edge does not fit its cells.
+  degrees, from its parent's), or a new edge does not fit its cells
+  (not tested by `hm_split_long ()`, which is there to split long edges).
 - **Collapse** `hm_collapse (M, e, x, lmax)`: `b` goes, `a` stays with its
   id, moved to `x`; the simplices at `b` are made again on `a`, the
   triangles on `e` vanish. Allowed only inside the surface (two triangles
@@ -849,6 +850,7 @@ Tested (`tests/test_remesh.c`, 1D to 3D, double and float, and with
 | split: a pair of triangles, a boundary edge, a junction of three, a curve | counts and the Euler characteristic by the formulas, `hm_check ()`, the orientation coherent (each directed edge once, from the tuples), the area or volume, the midpoint, the curve's direction | equal; area to 1e-15 |
 | split fields | a linear point field at the midpoint, a triangle's area carried to its children (twice theirs), an edge's tag to its halves, zeros on the new edges | yes |
 | split refused: off the box, a child turned | every level and coordinate, bit for bit | unchanged |
+| splits of edges longer than their cells (`-DEULERIAN_LAGRANGIAN`): a triangle with two (1.05, 1.02, 0.6 cells), one whose medians do not fit (1.9, 1.5, 1.5) | `hm_split_long`: every edge within `lmax`, `hm_check ()`, the area (2D); `hm_split` of the second refused, bit for bit | yes |
 | collapse: a grid's inside edge, an octahedron, a curve, a loop of four | counts, Euler, `hm_check`, orientation, the midpoint, the planar area kept (2D) | yes |
 | collapse fields | the point's linear field, each `(b, u)`'s tag on `(a, u)` | yes |
 | collapse refused: a boundary edge, an edge at the boundary, a turn, `lmax`, a tetrahedron (every edge), a triangular bipyramid's equator, a tube of rings of three, a loop of three, a curve's end, new edges not fitting their cells | bit for bit | unchanged |
@@ -1156,6 +1158,7 @@ before the smoothing; flipped (3D); collapsed below `0.8 L` with `lmax`
 | Check | How |
 |---|---|
 | the count | the same on every process |
+| edges longer than their cells | the first splits with cells of 1.01 `lmax`: none left, and the rows below |
 | the result | every owned edge within `lmax`; `hm_check ()`; the linear field exact at the new midpoints (1e-12) |
 | one process | the whole mesh gathered: every point's position and every top as its points' positions, bit for bit those of one process |
 | held sets | by brute force from the gathered mesh and leaf boxes: each point's owner by its box, each simplex's by the min rule, held if owned or its box grown by half the largest cell meets a leaf here, closed under faces; the sets, the owners, the coface counts |
@@ -1575,7 +1578,7 @@ only in the tests (a scan of the headers against the library's `.c` files,
 | `hm_tree_from_function (M, f)` or `hm_tree_clip (M)` | to make the mesh in the tree, or cut one made elsewhere to its box; both bind it (`hm_tree_bind ()`) | no box: `hm_output ()` refuses, `manifold_advect ()` cannot run (-2) |
 | `hm_vof (M, c)` | once, before the first step: `c` from scratch | `manifold_advect ()` updates a `c` that is not this mesh's: wrong fractions, silently |
 | `manifold_advect (M, uf, c, dt, uf_prev, dt_prev)` | each step, one process | (the step) |
-| `hm_remesh (M, L, ...)` (or `hm_split_long`, `hm_collapse_short`, `hm_flip_valence`, `hm_smooth`, `hm_project` by hand) | after a step that returned edges longer than their cells | the next steps run with edges longer than their cells, which `c`'s update assumes away (an element then reaches cells beyond its neighbours): `manifold_advect ()` only reports them, in its return value |
+| `hm_remesh (M, L, ...)` (or `hm_split_long`, `hm_collapse_short`, `hm_flip_valence`, `hm_smooth`, `hm_project` by hand) | after every step: an edge may come out of a step longer than its cell, and the next step assumes none is | the next steps run with edges longer than their cells, which `c`'s update assumes away (an element then reaches cells beyond its neighbours): `manifold_advect ()` only reports them, in its return value |
 | `hm_part_new (M)`, then `hm_part_distribute (P)` ... `hm_part_free (P)` | after `tree_mpi_partition ()`; the new sets `M->part` | no partition: each process keeps the whole mesh; `hm_output ()` and `hm_restart ()` stay one-process |
 | `hm_part_advect (P, uf, c, dt, uf_prev, dt_prev)` | each step, on every process (collective) | (the step) |
 | **`hm_part_tree_changed (P)`** | after every `adapt_wavelet ()`, `tree_mpi_refine ()`, `tree_mpi_coarsen ()`, `tree_mpi_repartition ()`, on every process | **owners, ghosts and margins still those of the old leaves: wrong held sets and wrong owners, silently**. libb-amr cannot call back into libhmesh. A guard is proposed, not made: `HmPart` keeping `tree_generation` at each refresh, the partitioned entry points comparing it |

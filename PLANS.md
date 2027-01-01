@@ -18,8 +18,6 @@
 
 **Faults to fix**
 
-- `hm_remesh ()` aborts with 10 steps between remeshings; the cause is
-  unknown.
 - Exact key ties (coincident points): splits may never end, and two
   conflicting flips or collapses may both win. The choice of remedy is
   postponed.
@@ -36,6 +34,15 @@
 - **Advection:** cost items A-E.
 - **Remeshing:** boundaries, junctions and sharp features; remeshing after
   `hm_tree_from_function ()`.
+- **Curvature-based or anisotropic remeshing:** short edges where the
+  surface bends, long ones where it is flat (or along the flat direction),
+  in place of one length L everywhere. It needs the upper bound on edge
+  lengths (hmax) relaxed. Today every edge must be shorter than its cells
+  (`-DEULERIAN_LAGRANGIAN`), which these rely on:
+  - the checks in `hm_add ()`, `hm_vertex_move ()` and `hm_check ()`;
+  - the partitioned mesh: the ghosts held, and the peers near a point
+    (boxes under 4 cells wide);
+  - `hm_restart ()`, which reads one layer of leaves about its own.
 - **Other:** periodic boxes, local re-clipping, `.hmesh` compression,
   quality statistics under MPI.
 
@@ -71,8 +78,7 @@ VTK converter.
 
 ## Suggested order
 
-1. The `hm_remesh ()` abort, then key ties and the two `c` and
-   initialisation faults.
+1. Key ties, then the two `c` and initialisation faults.
 2. Periodic boundaries and `@refine`, which the flood solver is likely to
    need.
 3. H3, which GPU remeshing shares; H4 and H5 only if many-core nodes become

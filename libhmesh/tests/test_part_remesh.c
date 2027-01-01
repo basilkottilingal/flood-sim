@@ -782,6 +782,13 @@ static void check_colours (HmPart * P, Hmesh * M, const char * when)
   free (counts), free (displs), free (mine2), free (pairs);
 }
 
+/* cells barely larger than the splits' bound */
+static double small_cell (const double * x, void * ctx)
+{
+  (void) x;
+  return *(double *) ctx;
+}
+
 int main (void)
 {
   int depth = D == 2 ? 4 : 2;
@@ -854,7 +861,16 @@ int main (void)
   /* shorter by these factors: fewer splits in 3D, for the time */
   const double f1 = 0.6, f2 = D == 2 ? 0.6 : 0.95;
   double lmax = f1 * lmean;
+  /* as after a step that stretched them: most edges, and the medians the
+     first splits make, longer than their cells */
+  double cell = 1.01 * lmax;
+  double (* cell_size) (const double *, void *) = M->cell_size;
+  void * cell_ctx = M->cell_ctx;
+  hm_set_cell_size (M, small_cell, &cell);
+  CHECK (hm_long_edges (M) > 0, "no edge longer than its cell");
   long n = hm_split_long (M, lmax);
+  CHECK (hm_long_edges (M) == 0, "edges left longer than their cells");
+  hm_set_cell_size (M, cell_size, cell_ctx);
   if (!DEFERRED)
     check_split (P, M, field, lmax, n, base ? ref[0] : NULL, "split");
 

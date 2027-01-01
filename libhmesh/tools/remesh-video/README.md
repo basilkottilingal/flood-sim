@@ -48,7 +48,6 @@ are slow, later ones 1 or 2 frames a picture.
 | every record is the whole mesh | each point and triangle owned once, closed, oriented, Euler characteristic 2, owners by the min rule |
 | the rounds shown are all of them | the winners whose edge went add up to `HmRemeshCounts` |
 
-**Steps between remeshings:** with `STEPS=10` (L 0.66 or 0.72 cells, a
-sphere of radius 0.3) `hm_remesh ()` aborts ("a simplex the tests allowed
-was refused"), traced or not; not looked into. With 5 no edge outgrows its
-cell.
+**Steps between remeshings:** with 5 no edge outgrows its cell. With
+`STEPS=10` some do, and the splits bring them back (until 2027-01-01
+`hm_remesh ()` aborted there).

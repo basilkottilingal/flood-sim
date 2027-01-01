@@ -332,7 +332,12 @@ static void split_apply (Hmesh * M, uint32_t e, uint32_t p)
   free (T.v), free (tri), free (fp), free (fe), free (ft);
 }
 
-static uint32_t split_core (Hmesh * M, uint32_t e, const double * x)
+/* the split tested, then made. cells: the new edges must fit their cells
+   (hm_split ()); not in the loops, whose splits are what brings long edges
+   back within their cells: a median may be longer than its cell until the
+   next splits (doc/remesh.tex, "The cell check") */
+static uint32_t split_core (Hmesh * M, uint32_t e, const double * x,
+                            int cells)
 {
   if (M->dim < 1 || M->dim > 2 || !hm_alive (M, 1, e))
     return HM_NONE;
@@ -351,7 +356,7 @@ static uint32_t split_core (Hmesh * M, uint32_t e, const double * x)
   Ids T = { NULL, 0, 0 };
   triangles_on (M, e, &T);
   uint32_t (* tri)[3] = grow (NULL, T.n, sizeof (*tri));
-  int ok = fits (M, xa, xp) && fits (M, xp, xb);
+  int ok = !cells || (fits (M, xa, xp) && fits (M, xp, xb));
   for (uint32_t i = 0; i < T.n && ok; i++) {
     double q[3][3], nb[3], n1[3], n2[3], xc[3] = { 0, 0, 0 };
     for (int j = 0; j < 3; j++) {
@@ -369,7 +374,8 @@ static uint32_t split_core (Hmesh * M, uint32_t e, const double * x)
       }
     normal3 (c1[0], c1[1], c1[2], n1);
     normal3 (c2[0], c2[1], c2[2], n2);
-    ok = !turns (nb, n1) && !turns (nb, n2) && fits (M, xp, xc);
+    ok = !turns (nb, n1) && !turns (nb, n2) &&
+      (!cells || fits (M, xp, xc));
   }
   if (!ok) {
     free (T.v), free (tri);
@@ -380,7 +386,16 @@ static uint32_t split_core (Hmesh * M, uint32_t e, const double * x)
   uint32_t p = hm_vertex_add (M, pd);
   if (p == HM_NONE)
     return HM_NONE;
+#ifdef EULERIAN_LAGRANGIAN
+  /* hm_add () tests every edge of a triangle, those already there too:
+     another long edge of it, split later, must not refuse it */
+  int check = M->no_edge_check;
+  M->no_edge_check = 1;
+#endif
   split_apply (M, e, p);
+#ifdef EULERIAN_LAGRANGIAN
+  M->no_edge_check = check;
+#endif
   return p;
 }
 
@@ -392,7 +407,7 @@ uint32_t hm_split (Hmesh * M, uint32_t e, const double * x)
   if (M->part)
     return HM_NONE;
 #endif
-  return split_core (M, e, x);
+  return split_core (M, e, x, 1);
 }
 
 /* -------- collapse -------- */
@@ -699,7 +714,7 @@ static long loop (Hmesh * M, int split, double bound, double lmax,
       continue;
     uint32_t v;
     if (split)
-      v = split_core (M, e, NULL);
+      v = split_core (M, e, NULL, 0);
     else if (volume) {                 /* at the point that keeps it */
       double x[3];
       v = hm_collapse_point (M, e, x) ? HM_NONE : hm_collapse (M, e, x,
@@ -4778,7 +4793,7 @@ static long part_split_long (HmPart * P, double lmax)
         if (m == 2)
           third_of[nold] = third (M, T.v[t], a, b);
       }
-      uint32_t p = split_core (M, e, NULL);
+      uint32_t p = split_core (M, e, NULL, 0);
       if (p == HM_NONE) {             /* refused: not tried again */
         if (e >= rcap) {
           uint32_t cap = hm_end (M, 1) > e + 1 ? hm_end (M, 1) : e + 1;

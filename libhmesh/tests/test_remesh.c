@@ -43,6 +43,9 @@
 ..   smoothing keeping it; hm_remesh () with the volume kept (an
 ..   ellipsoid, a circle: to 1e-13); no gradient where there is no volume
 ..   -DEULERIAN_LAGRANGIAN: a collapse whose new edges do not fit refused;
+..   splits of edges longer than their cells: a triangle with two, one
+..   whose median does not fit (hm_split () refuses it, hm_split_long ()
+..   ends with every edge within lmax);
 ..   smoothing with cells just above the longest edge, no edge past its
 ..   cell
 */
@@ -1059,6 +1062,56 @@ static double cell_of (const double * x, void * ctx)
   return *(double *) ctx;
 }
 
+/* a triangle of sides ab, bc, ca, made with no cell size */
+static Hmesh * sides (double ab, double bc, double ca)
+{
+  Hmesh * M = hmesh_new (2);
+  double x = (ab * ab + ca * ca - bc * bc) / (2. * ab);
+  uint32_t a = point (M, 0, 0, 0), b = point (M, ab, 0, 0),
+    c = point (M, x, sqrt (ca * ca - x * x), 0);
+  CHECK (tri (M, a, b, c) != HM_NONE, "sides: no triangle");
+  return M;
+}
+
+/* edges longer than their cells (a step's stretch), cells of size 1 */
+static void test_split_cells (void)
+{
+  double h = 1., lo, hi;
+  /* two long edges: the split of one keeps the other in a new triangle */
+  Hmesh * M = sides (1.05, 1.02, 0.6);
+  hm_set_cell_size (M, cell_of, &h);
+  CHECK (hm_long_edges (M) == 2, "two long: %u", hm_long_edges (M));
+  CHECK (hm_split (M, find_edge (M, 0, 1), NULL) != HM_NONE,
+         "two long: the split refused");
+  CHECK (M->no_edge_check == 0, "two long: the check left off");
+  CHECK (hm_long_edges (M) == 1, "two long: %u left", hm_long_edges (M));
+  hmesh_free (M);
+  /* the loop, and a triangle whose medians do not fit either */
+  for (int k = 0; k < 2; k++) {
+    M = k ? sides (1.9, 1.5, 1.5) : sides (1.05, 1.02, 0.6);
+    hm_set_cell_size (M, cell_of, &h);
+    double area = content (M);
+    if (k) {
+      Snap S = snap (M);
+      CHECK (hm_split (M, find_edge (M, 0, 1), NULL) == HM_NONE,
+             "a median too long: made");
+      hm_set_cell_size (M, NULL, NULL);      /* hm_check () in it: the
+                                                edges are long here */
+      unchanged (M, &S, "a median too long");
+      hm_set_cell_size (M, cell_of, &h);
+      free (S.w);
+    }
+    CHECK (hm_split_long (M, 0.93) > 0, "long edges %d: no split", k);
+    lengths (M, &lo, &hi);
+    CHECK (hi <= 0.93, "long edges %d: %g left", k, hi);
+    CHECK (hm_check (M) == 0 && hm_long_edges (M) == 0 && coherent (M),
+           "long edges %d: invariants", k);
+    CHECK (fabs (content (M) - area) <= 1e-14 * area || D == 3,
+           "long edges %d: the area", k);
+    hmesh_free (M);
+  }
+}
+
 /* a collapse whose new edges do not fit refused, the mesh unchanged */
 static void test_cells (void)
 {
@@ -1739,6 +1792,7 @@ int main (void)
 #endif
 #if defined (EULERIAN_LAGRANGIAN) && D >= 2
   test_cells ();
+  test_split_cells ();
 #endif
   if (fails)
     printf ("%d failed\n", fails);
