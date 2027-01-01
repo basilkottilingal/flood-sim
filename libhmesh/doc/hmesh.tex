@@ -3810,7 +3810,8 @@ same holds for splits, collapses and flips.
 \label{sec:part-implicit}
 
 Agreed 2027-01-01; built so far: the one lattice, in today's generator
-too, the table of the cubes, the march and the connection. \fn{hm\_tree\_from\_function}
+too, the table of the cubes, the march, the connection and the projection
+onto $f = 0$. \fn{hm\_tree\_from\_function}
 (section~\ref{sec:implicit}) evaluates $f$ over the whole domain on every
 process, and each holds the whole mesh until it is distributed. Here each
 process makes the part it will hold, and no other:
@@ -4256,32 +4257,80 @@ searched, and a point's target depends on its position only, so it is the
 same on every process.
 
 \begin{algorithm}[H]
-  \caption{\textsc{Onto} ($f$, $x$): the target of a point}
+  \caption{\textsc{Onto} ($f$, $x$): the target of a point
+    (\fn{hm\_project\_function ()}, \fn{hmesh-march.c})}
   \label{alg:onto}
   \begin{algorithmic}[1]
-    \State $y \gets x$
-    \For{$it = 1, \ldots, 10$}
-      \State $v \gets f (y)$
-      \State $g \gets \nabla f (y)$, by central differences of step $10^{-3}
-        \eta$; $g_d \gets 0$ for each face of the box that $x$ is on
-      \If{$|g| = 0$} \State \Return $x$ \Comment{no direction: it stays}
+    \State $y \gets x$; $v \gets f (x)$; $\delta \gets 10^{-12} \eta$, or 8
+      units of round-off of the domain's coordinates if more
+    \For{three lines at most}
+      \State $g \gets \nabla f (y)$, by differences of $10^{-3} \eta$ inside
+        the box; $g_d \gets 0$ for each face of the box that $x$ is on
+      \If{$v = 0$ or $|v| \le \delta\, |g|$} \State \Return $y$
+        \Comment{there already}
       \EndIf
-      \State $y' \gets y - v\, g / |g|^2$ \Comment{Newton along the gradient}
-      \If{$|y' - x|_\infty > \eta / 2$} \State \Return $x$
-        \Comment{too far: it stays}
-      \EndIf
-      \State $done \gets |y' - y|_\infty \le 10^{-12} \eta$; $y \gets y'$
-      \If{$done$} \State \Return $y$ \EndIf
+      \If{$|g| = 0$} \State \Return none \EndIf
+      \State $u \gets -\mathrm{sign} (v)\, g / |g|$; $s_{\max} \gets$ as far
+        along $u$ as $|y + s u - x|_\infty \le \eta / 2$ and inside the box
+      \For{$s = 1.05\, |v| / |g|$, then twice as far each time, $s_{\max}$ at
+          most}
+        \State $w \gets f (y + s u)$
+        \If{$w = 0$ or its sign is not $v$'s}
+          \State \Return the root between the last two (Illinois), within
+            $\delta$
+        \EndIf
+        \If{$|w|$ no longer falls, or $s = s_{\max}$}
+          \State \textbf{break} \Comment{past a crease, or too far}
+        \EndIf
+      \EndFor
+      \State $y \gets$ the place on the line of least $|f|$, $v$ its value;
+        none better than the start: \Return none
     \EndFor
-    \State \Return $y$
+    \State \Return none
   \end{algorithmic}
 \end{algorithm}
 
-The differences give only the direction: the root is that of $f$ itself. A
-point moves at most $\eta / 2 = h_{\min} / 4$, below the half cell (A2)
-allows. The moves are made in the rounds of \fn{hm\_project}, which refuse
-one that leaves the box or stretches an edge past its cells. The points
-that stay are counted.
+A change of sign proves the root: no point is taken for one on the surface that
+is not. The differences give only the direction. Newton steps, agreed first
+(2027-01-01), take the gradient again at each and have no such proof: for $f$
+with no slope at $f = 0$ they stop short after any fixed number. The line
+was decided 2027-01-01, from a script (not in the repository), 2000 points
+moved by up to $\eta / 4$ an axis:
+\begin{center}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+  \toprule
+  & \multicolumn{2}{c}{calls of $f$ a point} & \multicolumn{2}{c}{not on
+    $f = 0$} \\
+  & Newton & lines & Newton & lines \\
+  \midrule
+  a sphere, $f$ a distance & 19.2 & 9.6 & 0 & 0 \\
+  a sphere, $f = r^2 - R^2$ & 26.6 & 12.4 & 0 & 0 \\
+  a box, half the points by its edges & 15.0 & 9.1 & 0 & 0 \\
+  two spheres joined, half by the crease & 20.8 & 10.0 & 0 & 12 \\
+  a sphere, $f = (r - R)^3$ & 70.0 & 92.7 & 2000 & 0 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The lines' 12 are counted as left off; Newton's 2000 were not. As built, 7 to
+11 calls a point (\fn{tests/test\_onto.c}), the cube 118 (2D) and 168 (3D).
+
+A point moves at most $\eta / 2 = h_{\min} / 4$ an axis, below the half cell
+(A2) allows. The moves are made in the rounds of \fn{hm\_project}, which refuse
+one that leaves the box or stretches an edge past its cells. The points left
+off $f = 0$ are counted: no root within reach, no slope, or a move refused.
+
+\textbf{On the box's faces} a point slides along them, its coordinates across
+them unchanged, as the splits of a curved contact line put points off it.
+It does not go onto one face more: where $f = 0$ runs along an edge of the
+box, the last point of each face stays, and is counted.
+
+\textbf{Not on a mesh just marched.} Where $f = 0$ passes through a node
+several points lie within $\tau \eta$ of it, and the projection may turn a
+triangle between them over. The collapses come first, as below.
+
+\textbf{$f$ on threads.} The targets are found on OpenMP threads, so $f$ must
+depend on nothing but $x$, as the lattice asks already.
 
 \subsubsection*{The whole}
 
@@ -4293,18 +4342,80 @@ that stay are counted.
     \Require a distributed tree, 2:1 balanced
     \State $E \gets$ \Call{March}{$f$, $\Lambda$}
     \State \Call{Connect}{$E$}; $E$ freed
-    \For{\textit{iterations} times} \Comment{\fn{hm\_remesh ()}'s loop}
-      \State split the edges above $4L/3$; collapse those below
-        \fn{HM\_REMESH\_LMIN}$\,L$; flip towards valence 6 (3D)
-      \State smooth; each point to \Call{Onto}{$f$, $x$}
-    \EndFor
-    \State split the edges above $4L/3$; each point to \Call{Onto}{$f$, $x$}
+    \State \Call{RemeshOnto}{$f$, $L$, \textit{iterations}}
+      \Comment{algorithm~\ref{alg:remeshonto}}
     \State \textsc{InitialC} (algorithm~\ref{alg:initc}, its branch for $f$)
   \end{algorithmic}
 \end{algorithm}
 
-The last projection puts the last splits' midpoints on the surface; it may
-take an edge a little above $4L/3 = 0.93\, h_{\min}$, never above its cells.
+\begin{algorithm}[H]
+  \caption{\textsc{RemeshOnto} ($f$, $L$, \textit{iterations}):
+    \fn{hm\_remesh\_function ()} (planned)}
+  \label{alg:remeshonto}
+  \begin{algorithmic}[1]
+    \State $T \gets$ the target $x \mapsto$ \Call{Onto}{$f$, $x$}, points on
+      the box's faces included \Comment{\fn{HmTarget}}
+    \For{\textit{iterations} times} \Comment{\fn{hm\_remesh ()}'s loop}
+      \State split the edges above $4L/3$
+      \State collapse those below \fn{HM\_REMESH\_LMIN}$\,L$, to their
+        midpoints
+      \State flip towards valence 6 (3D)
+      \State on a partition: the owners and a refresh, if deferred; the
+        points coloured
+      \State smooth by $1/2$, then each point to $T$: one colouring for both
+    \EndFor
+    \State split the edges above $4L/3$; the owners and a refresh, if deferred
+    \State each point to $T$; \textit{off} $\gets$ the points left off $f = 0$
+    \State \Return the edges above $4L/3$, over every process
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{One loop.} \fn{hm\_remesh} without the volume is the same loop with
+another target, the closest point of a reference mesh, and without the last
+projection. Both are to call one internal loop, on one process and on a
+partition; \fn{hm\_remesh}'s results stay as they are, bit for bit. Here there
+is no reference to copy or to search, and the volume is not kept: $f$ tells
+where the surface is.
+
+\textbf{The last projection} puts the last splits' midpoints on the surface. It
+may take an edge a little above $4L/3 = 0.93\, h_{\min}$, never above its
+cells; such edges are returned, not split again.
+
+\textbf{One colouring} serves the smoothing and the projection, as in
+\fn{hm\_smooth\_project}: every point has a colour, those on the box's faces
+too, so they can slide with no more messages.
+
+\textbf{How many iterations.} The caller says; three are recommended. Tried
+2027-01-01 by a script (not in the repository), one process, 3D, $L = 0.7\,
+h_{\min}$; the smallest angle in degrees:
+\begin{center}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+  \toprule
+  & marched & 1 & 3 & 6 iterations \\
+  \midrule
+  a ball: triangles & 14828 & 8014 & 7700 & 7498 \\
+  \quad smallest angle & 0.1 & 21.4 & 27.6 & 30.6 \\
+  two balls joined: triangles & 11428 & 6136 & 5882 & 5772 \\
+  \quad smallest angle & 0.1 & 21.4 & 29.4 & 30.6 \\
+  a wave: triangles & 12442 & 7860 & 7744 & 7626 \\
+  \quad smallest angle, no point on the box & 0.4 & 25.9 & 31.9 & 31.4 \\
+  \quad smallest angle, a point on the box & 0.4 & 0.9 & 0.9 & 0.8 \\
+  \quad short edges with a point on the box & 184 & 168 & 137 & 129 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+Every point ended on $f = 0$, no triangle faced against $\nabla f$, and no edge
+was left above $4L/3$.
+
+\textbf{The limit: walls.} A collapse is refused if an end is on the
+surface's boundary, so the slivers the march leaves along the box's faces stay,
+however many the iterations (the last two rows). \fn{hm\_remesh} has the same
+limit wherever the interface meets a wall. Decided 2027-01-01: stated here, and
+mended after as a step of its own, before $c$ (G5), in the collapses on one
+process and in their rounds: two points of a wall merge along it, and an inner
+point merges into the wall's. Until then the projection of a mesh from the
+march has no proof there that it turns no triangle; none was seen.
 
 \textbf{$c$ agrees with the mesh.} A cell's centre is a node of the lattice,
 so the marched mesh and the sign of $f$ at the centre are the same datum: a
@@ -4412,9 +4523,12 @@ grows, like a ghost layer's.
   \fn{hm\_part\_from\_function (M, f, lipschitz)} & \textsc{March}
     and \textsc{Connect}: the partition, made with its mesh; the counts to be
     added with them \\
-  \fn{hm\_project\_function (M, f)} & every point to \textsc{Onto} \\
+  \fn{hm\_project\_function (M, f, keep, \&off)} & every point not kept to
+    \textsc{Onto} (built); \textit{off}: those left off $f = 0$ \\
   \fn{hm\_remesh\_function (M, L, iterations, f, \&counts)} &
-    \fn{hm\_remesh}'s loop, projecting onto $f = 0$ \\
+    \textsc{RemeshOnto}:
+    the edges left above $4L/3$, $-1$ on a fault; \fn{counts.off}, new in
+    \fn{HmRemeshCounts}: the points left off $f = 0$ at the end \\
   \fn{hm\_vof\_function (M, f, c)} & \textsc{InitialC}, its branch for $f$ \\
   \bottomrule
 \end{tabularx}
@@ -4438,8 +4552,11 @@ with the Kuhn simplices: a mesh on one process, without remeshing.
   global ids & each point one id everywhere, each id one point \\
   a node exactly on $f = 0$, a plane through nodes & no two points alike, no
     flat triangle \\
-  after the remeshing & one process's, bit for bit; $|f|$ at the points at
-    round-off; edges in the band; the volume at order 2 \\
+  after the remeshing & one process's points and triangles, bit for bit
+    (not the directions of some edges in 3D, a known fault); $|f|$ at the
+    points at round-off; no edge above $4L/3$ but those counted; $\chi$; the
+    volume at order 2 \\
+  \fn{hm\_remesh} & its meshes before the loop was shared, bit for bit \\
   $c$ & \fn{hm\_vof ()} on one process \\
   a drop, a film, a neck below $\eta$; films of $0.3\, \eta$ to $2\, \eta$ at
     any angle & the counts; none stitched above $\sqrt{D}\, \eta$ \\

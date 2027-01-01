@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <float.h>
 
 #include "tree.h"
 #include "tree-mpi.h"
@@ -18,6 +19,7 @@
 #include "hmesh-cubes.h"
 #include "hmesh-utils.h"
 #include "hmesh-implicit-impl.h"
+#include "hmesh-remesh-impl.h"
 
 #if D > 1
 
@@ -313,6 +315,143 @@ long hm_tree_march (Hmesh * M, HmFunction f, double lipschitz,
   else
     *key = C.key ? C.key : grow (NULL, 1, sizeof (uint64_t));
   return C.fail ? -1 : C.made;
+}
+
+/* -------- onto f = 0 -------- */
+
+#define ONTO_LINES 3
+
+typedef struct {
+  HmFunction f;
+  double lo[D], hi[D], eta, tol;       /* tol: a length taken for none */
+} Onto;
+
+/* grad f at y into g, its components along the axes of faces 0; |g| */
+static double slope (const Onto * C, const double * y, int faces, double * g)
+{
+  double h = 1e-3 * C->eta, sum = 0;
+  for (int d = 0; d < D; d++) {
+    g[d] = 0;
+    if ((faces >> (2 * d)) & 3)
+      continue;
+    double a[D], b[D];
+    for (int e = 0; e < D; e++)
+      a[e] = b[e] = y[e];
+    a[d] = fmin (y[d] + h, C->hi[d]), b[d] = fmax (y[d] - h, C->lo[d]);
+    g[d] = (eval (C->f, a) - eval (C->f, b)) / (a[d] - b[d]);
+    sum += g[d] * g[d];
+  }
+  return sqrt (sum);
+}
+
+/* the root of f on the segment from a (v0 there) to b (v1), of opposite
+   signs, into y: as root () (hmesh-implicit-impl.h), but done when it is
+   known within tol, l the segment's length */
+static void root_within (const Onto * C, const double * a, const double * b,
+                         double v0, double v1, double l, double * y)
+{
+  double t0 = 0, t1 = 1, t = 1;
+  for (int it = 0, side = 0; it < 100 && (t1 - t0) * l > C->tol; it++) {
+    t = (t0 * v1 - t1 * v0) / (v1 - v0);
+    if (!(t > t0 && t < t1))
+      t = 0.5 * (t0 + t1);
+    for (int d = 0; d < D; d++)
+      y[d] = a[d] + t * (b[d] - a[d]);
+    double w = eval (C->f, y);
+    if (w == 0)
+      break;
+    if ((w > 0) == (v1 > 0)) {
+      t1 = t, v1 = w;
+      if (side == -1)
+        v0 *= 0.5;
+      side = -1;
+    }
+    else {
+      t0 = t, v0 = w;
+      if (side == 1)
+        v1 *= 0.5;
+      side = 1;
+    }
+  }
+  for (int d = 0; d < D; d++)
+    y[d] = a[d] + t * (b[d] - a[d]);
+}
+
+/* the point of f = 0 for x (an HmTarget's of), into y; -1: none within
+   reach */
+static int onto (const void * ctx, const double * x, int faces, double * y)
+{
+  const Onto * C = ctx;
+  double v = eval (C->f, x), reach = HM_ONTO_REACH * C->eta;
+  for (int d = 0; d < D; d++)
+    y[d] = x[d];
+  for (int line = 0; line < ONTO_LINES; line++) {
+    if (v == 0)
+      return 0;
+    double g[D], n = slope (C, y, faces, g), lim = HUGE_VAL;
+    if (!(n > 0))
+      return -1;
+    if (fabs (v) <= C->tol * n)
+      return 0;                        /* there already */
+    /* down f's slope: as far as the reach, and short of the walls */
+    for (int d = 0; d < D; d++) {
+      g[d] *= (v > 0 ? -1 : 1) / n;
+      if (g[d] == 0)
+        continue;
+      double gone = g[d] > 0 ? y[d] - x[d] : x[d] - y[d];
+      double wall = g[d] > 0 ? C->hi[d] - y[d] : y[d] - C->lo[d];
+      lim = fmin (lim, fmin (reach - gone, 0.99 * wall) / fabs (g[d]));
+    }
+    if (!(lim > 0))
+      return -1;
+    /* the first change of sign, by steps twice as long each time */
+    double s0 = 0, v0 = v, best = 0, vbest = v;
+    double s = 1.05 * fabs (v) / n;
+    for (;;) {
+      double z[D];
+      s = fmin (s, lim);
+      for (int d = 0; d < D; d++)
+        z[d] = y[d] + s * g[d];
+      double w = eval (C->f, z);
+      if (w == 0 || (w > 0) != (v > 0)) {
+        double a[D];
+        for (int d = 0; d < D; d++)
+          a[d] = y[d] + s0 * g[d];
+        if (w == 0)
+          for (int d = 0; d < D; d++)
+            y[d] = z[d];
+        else
+          root_within (C, a, z, v0, w, s - s0, y);
+        return 0;
+      }
+      if (fabs (w) < fabs (vbest))
+        best = s, vbest = w;
+      if (!(fabs (w) < fabs (v0)) || s >= lim)
+        break;                         /* past a crease, or too far */
+      s0 = s, v0 = w, s *= 2;
+    }
+    if (best == 0)
+      return -1;
+    for (int d = 0; d < D; d++)
+      y[d] += best * g[d];
+    v = vbest;
+  }
+  return -1;
+}
+
+long hm_project_function (Hmesh * M, HmFunction f,
+                          const unsigned char * keep, long * off)
+{
+  if (!M->domain)
+    return -1;
+  Onto C = { .f = f, .eta = tree_get_size () / hm_tree_lattice_side () };
+  double far = 0;
+  for (int d = 0; d < D; d++) {
+    C.lo[d] = M->origin[d], C.hi[d] = M->origin[d] + M->size;
+    far = fmax (far, fmax (fabs (C.lo[d]), fabs (C.hi[d])));
+  }
+  C.tol = fmax (1e-12 * C.eta, 8 * DBL_EPSILON * far);
+  return hm_project_to (M, (HmTarget) { onto, &C, 1 }, keep, off);
 }
 
 #ifdef EULERIAN_LAGRANGIAN

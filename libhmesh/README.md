@@ -329,6 +329,14 @@ hm_part_advect (P, uf, HM_NO_VOF, dt, uf, 0.);
 - **Global ids.** The keys serve as ids while `hm_part_distribute ()` finds
   the owners and the held sets; then each owner numbers its points and sends
   the numbers by key, in one exchange.
+- **Back onto f = 0** (G3): `hm_project_function (M, f, keep, &off)` puts
+  the points a remeshing moved off the surface back on it, from f alone, no
+  reference mesh: a search along grad f for a change of sign, then the root.
+  At most a quarter of the finest cell an axis. Points on the box's faces
+  slide along them. Returns the points moved; `off` counts those left off f
+  = 0 (beyond reach, in a crease, the move refused). f is called on OpenMP
+  threads, 7 to 11 times a point: no static state in it. Partitioned or
+  not. `hm_remesh ()` does not call it yet (G4).
 - **No volume fractions yet** (G5): `HM_NO_VOF` until then.
 - **Limits.** n below 2^20 cubes a side in 3D (depth 14 with blocks of 16).
   Features thinner than `eta` may be missed, and two facing sheets less
@@ -364,6 +372,23 @@ Bugs made on purpose are caught: a band without `eta`, no band, own leaves
 about a halo leaf missed, points not kept off the nodes, edge directions by
 the order of marching, a skip twice too eager, the bound not checked; ids
 not sent far enough, a peer left out, the counter or the id map not set.
+
+`hm_project_function ()` (`tests/test_onto.c`, 2D and 3D, 1-4 processes, and
+OpenMP threads): a marched interface collapsed, split and smoothed, then put
+back.
+
+| case | result |
+|---|---|
+| a ball (f a distance, its square's, its cube), two balls joined, a wave reaching the walls | every point on f = 0, by the test's own gradient; no triangle against the slope; again: nothing moves |
+| a plane through the nodes and along edges of the box | the same, but the last point of each wall (2 in 2D, 258 of 65952 in 3D), counted in `off` |
+| points on the walls | still on them |
+| on 1-4 processes, 1-4 threads; partitioned or not | the same bits |
+| 3000 loose points, half by a box's edges | none left off (190 in 2D, 251 in 3D with one line of search) |
+| a surface 0.3 eta away; 1 eta away | every point reaches it; none moves, all counted |
+
+Nine bugs made on purpose are caught: no limit, walls not held or skipped,
+the slope's sign, no root found, one line only, f called outside the box,
+no test for a point there already, one step taken for the root.
 
 ## Edges shorter than the cells (-DEULERIAN_LAGRANGIAN)
 
@@ -1948,7 +1973,7 @@ else in memory.
   function, in parallel"; steps G0 to G6 in `PLANS.md`). G0 is done: one
   lattice, from the finest level over all processes. Before, each took the
   depth it held, and on a distributed tree made its own mesh
-  (`tests/test_part_implicit.c`). G1 and G2 too: `hm_part_from_function ()`,
+  (`tests/test_part_implicit.c`). G1 to G3 too: `hm_part_from_function ()`, `hm_project_function ()`,
   each process its own part.
 - **The interface from a function, remeshed to the grid's band** (with
   `-DEULERIAN_LAGRANGIAN`). The marched mesh keeps the upper end of the

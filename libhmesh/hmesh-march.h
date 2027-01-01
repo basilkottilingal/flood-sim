@@ -69,14 +69,48 @@
   .. interface comes near holds an empty mesh: no failure.
   */
 
+  /*
+  .. hm_project_function (M, f, keep, &off): every point of M moved onto
+  .. f = 0, after a remeshing took it off (a split's midpoint, a collapse,
+  .. the smoothing). As hm_project () (hmesh-remesh.h), but with no
+  .. reference mesh: a point's target comes from f and its own position,
+  .. the same on every process. Collective; M is bound to the tree, and
+  .. partitioned or not (doc/hmesh.tex, "Onto f = 0").
+  ..
+  ..   - the line through the point along grad f, by central differences of
+  ..     1e-3 eta; on it the first change of sign of f; there the root. If
+  ..     there is none (a crease), again from the best point of the line,
+  ..     three lines at most
+  ..   - never farther than HM_ONTO_REACH eta (a quarter of the finest cell)
+  ..     an axis from where it was
+  ..   - a point on faces of the box stays on them, its coordinates across
+  ..     them unchanged; it does not go onto another face (an edge of the
+  ..     box that f = 0 runs along): left off
+  ..   - keep (may be NULL): the points with keep[v] stay
+  ..
+  .. Returns the points moved, and in off (may be NULL) those left off f =
+  .. 0: no root within reach, no slope, or the move refused (out of the box,
+  .. an edge past its cells); over every process. -1 if M is not bound to a
+  .. tree, or on a fault. Called again at once it moves none of the points
+  .. it put on f = 0.
+  ..
+  .. f is called on OpenMP threads, inside the box only, 7 to 11 times a
+  .. point: it must depend on nothing but its arguments (no static state).
+  .. Not to be called on a mesh just marched, if f = 0 passes through nodes:
+  .. points HM_MARCH_TAU eta apart may turn a triangle over; collapse first.
+  */
+
   #include "hmesh.h"
   #include "hmesh-tree.h"
 
-  #define HM_MARCH_TAU 1e-3
+  #define HM_MARCH_TAU   1e-3
+  #define HM_ONTO_REACH  0.5
 
   #if HM_DIMENSION > 1
   long hm_tree_march (Hmesh * M, HmFunction f, double lipschitz,
                       uint64_t ** key);
+  long hm_project_function (Hmesh * M, HmFunction f,
+                            const unsigned char * keep, long * off);
 
   #ifdef EULERIAN_LAGRANGIAN
   #include "hmesh-mpi.h"

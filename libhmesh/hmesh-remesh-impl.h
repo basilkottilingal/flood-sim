@@ -36,6 +36,21 @@
   ..
   .. Between two rounds the simplices each process owns are the whole
   .. mesh, each once. Without the flag the calls compile to nothing.
+  ..
+  .. The projection onto any target: hm_project () onto a reference mesh,
+  .. hm_project_function () (hmesh-march.h) onto f = 0.
+  ..
+  ..   hm_project_to (M, T, keep, off)   each point not kept moved to
+  ..                                 T.of (ctx, x, faces, to), faces those
+  ..                                 of the box it is on
+  ..                                 (hm_domain_faces ()); left where it is
+  ..                                 if of returns not 0. Points on the
+  ..                                 box's faces only if T.walls. The moves,
+  ..                                 *off (may be NULL) the points left: no
+  ..                                 target, or the move refused; over every
+  ..                                 process, -1 on a fault
+  .. T.of is called on OpenMP threads, and by the point's owner: it must
+  .. depend on nothing but its arguments.
   */
 
   #include "hmesh-remesh.h"
@@ -45,6 +60,14 @@
                         double lmax);
   uint32_t hm_flip (Hmesh * M, uint32_t e);
   int      hm_collapse_point (const Hmesh * M, uint32_t e, double * x);
+
+  typedef struct {
+    int (* of) (const void * ctx, const double * x, int faces, double * to);
+    const void * ctx;
+    int walls;                         /* the points on the box's too */
+  } HmTarget;
+  long     hm_project_to (Hmesh * M, HmTarget T, const unsigned char * keep,
+                          long * off);
 
   #if defined (HM_REMESH_TRACE) && defined (EULERIAN_LAGRANGIAN)
     #include "hmesh-mpi.h"

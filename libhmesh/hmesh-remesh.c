@@ -1444,8 +1444,8 @@ static int smooth_adjust (Hmesh * M, uint32_t v, double * to,
 #ifdef EULERIAN_LAGRANGIAN
 static long part_smooth (HmPart * P, double lambda,
                          const unsigned char * keep);
-static long part_project (HmPart * P, const HmRef * R,
-                          const unsigned char * keep);
+static long part_project (HmPart * P, HmTarget T,
+                          const unsigned char * keep, long * off);
 static long part_smooth_project (HmPart * P, double lambda,
                                  const HmRef * R, const unsigned char * keep,
                                  long * projected);
@@ -1818,47 +1818,67 @@ long hm_smooth_project (Hmesh * M, double lambda, const HmRef * R,
   return s;
 }
 
-/* the closest points of R, on threads (hm_ref_closest () reads R only, a
-   point's target its own position only): to[v], and go[v] where it is
-   not where v is, for the points owned (o0[v] == me; o0 NULL: all), not
-   kept, not on the box's faces */
-static void closest_targets (const Hmesh * M, const HmRef * R,
+/* the closest point of a reference (an HmTarget's of) */
+static int ref_target (const void * ctx, const double * x, int faces,
+                       double * to)
+{
+  (void) faces;
+  return hm_ref_closest (ctx, x, to);
+}
+
+static HmTarget onto_ref (const HmRef * R)
+{
+  return (HmTarget) { ref_target, R, 0 };
+}
+
+/* the targets, on threads (a point's target depends on its own position
+   only): to[v], and go[v] where it is not where v is, for the points
+   owned (o0[v] == me; o0 NULL: all), not kept, on the box's faces only
+   if T.walls. The points to move and those with no target, in all */
+static long project_targets (const Hmesh * M, HmTarget T,
                              const unsigned char * keep, const int32_t * o0,
                              int me, double (* to)[3], unsigned char * go)
 {
   uint32_t end = hm_end (M, 0);
-  HM_PRAGMA (omp parallel for schedule (dynamic, 256))
+  long want = 0;
+  HM_PRAGMA (omp parallel for schedule (dynamic, 256) reduction (+:want))
   for (uint32_t v = 0; v < end; v++) {
-    if (!hm_alive (M, 0, v) || (o0 && o0[v] != me) || (keep && keep[v]) ||
-        hm_domain_faces (M, 0, v))
+    if (!hm_alive (M, 0, v) || (o0 && o0[v] != me) || (keep && keep[v]))
+      continue;
+    int faces = hm_domain_faces (M, 0, v);
+    if (faces && !T.walls)
       continue;
     double x[D], q[D];
     for (int d = 0; d < D; d++)
       x[d] = M->x[d][v];
-    hm_ref_closest (R, x, q);
+    if (T.of (T.ctx, x, faces, q)) {
+      want++;
+      continue;
+    }
     int same = 1;
     for (int d = 0; d < 3; d++) {
       to[v][d] = d < D ? q[d] : 0.;
       same &= d >= D || q[d] == x[d];
     }
     go[v] = (unsigned char) !same;
+    want += !same;
   }
+  return want;
 }
 
-long hm_project (Hmesh * M, const HmRef * R, const unsigned char * keep)
+long hm_project_to (Hmesh * M, HmTarget T, const unsigned char * keep,
+                    long * off)
 {
 #ifdef EULERIAN_LAGRANGIAN
   if (M->part)
-    return part_project (M->part, R, keep);
+    return part_project (M->part, T, keep, off);
 #endif
-  if (!R || !R->n)
-    return 0;
   /* the targets on threads, then the moves in the order of the ids: a
      move changes no other point's target */
   uint32_t end = hm_end (M, 0);
   double (* to)[3] = grow (NULL, end, sizeof (*to));
   unsigned char * go = grab (end, 1);
-  closest_targets (M, R, keep, NULL, 0, to, go);
+  long want = project_targets (M, T, keep, NULL, 0, to, go);
   long moved = 0;
   hm_foreach (M, 0, v) {
     double q[D];
@@ -1868,7 +1888,21 @@ long hm_project (Hmesh * M, const HmRef * R, const unsigned char * keep)
       moved++;
   }
   free (to), free (go);
+  if (off)
+    *off = want - moved;
   return moved;
+}
+
+long hm_project (Hmesh * M, const HmRef * R, const unsigned char * keep)
+{
+#ifndef EULERIAN_LAGRANGIAN
+  if (!R || !R->n)
+    return 0;
+#else
+  if (!M->part && (!R || !R->n))
+    return 0;                          /* partitioned: collective still */
+#endif
+  return hm_project_to (M, onto_ref (R), keep, NULL);
 }
 
 /* the projection that keeps the volume: each point that has a gradient
@@ -2820,9 +2854,9 @@ static long part_smooth (HmPart * P, double lambda,
 /* the projection; with colour, the smoothing's rounds replayed, on the
    held sets the smoothing left (no refresh after it: hm_smooth_project
    ()) */
-static long part_project_moves (HmPart * P, const HmRef * R,
+static long part_project_moves (HmPart * P, HmTarget T,
                                 const unsigned char * keep,
-                                uint8_t * colour, int ncolour)
+                                uint8_t * colour, int ncolour, long * off)
 {
   Hmesh * M = P->M;
   if (!ncolour)
@@ -2830,17 +2864,19 @@ static long part_project_moves (HmPart * P, const HmRef * R,
   uint32_t end = hm_end (M, 0);
   double (* to)[3] = grow (NULL, end, sizeof (*to));
   unsigned char * go = calloc (end ? end : 1, 1);
-  if (R && R->n)
-    closest_targets (M, R, keep, owner_of (P, 0), tree_rank (), to, go);
+  long want = project_targets (M, T, keep, owner_of (P, 0), tree_rank (),
+                               to, go);
   long moved = part_moves (P, to, go, NULL, NULL, colour, ncolour, 1);
+  if (off)
+    *off = hm_part_reduce_sum (want) - (moved < 0 ? 0 : moved);
   free (to), free (go);
   return moved;
 }
 
-static long part_project (HmPart * P, const HmRef * R,
-                          const unsigned char * keep)
+static long part_project (HmPart * P, HmTarget T,
+                          const unsigned char * keep, long * off)
 {
-  return part_project_moves (P, R, keep, NULL, 0);
+  return part_project_moves (P, T, keep, NULL, 0, off);
 }
 
 /* smoothing then projection with one colouring (part_colour ()) and no
@@ -2858,7 +2894,7 @@ static long part_smooth_project (HmPart * P, double lambda,
       !(lambda <= (M->dim == 2 ? 0.75 : 0.5))) {
     s = part_smooth (P, lambda, keep);
     P->mine_smooth = P->mine - m0;
-    p = s < 0 ? 0 : part_project (P, R, keep);
+    p = s < 0 ? 0 : part_project (P, onto_ref (R), keep, NULL);
   }
   else {
     hm_part_set_owners (P);
@@ -2867,7 +2903,8 @@ static long part_smooth_project (HmPart * P, double lambda,
     s = ncolour < 0 ? -1 :
       part_smooth_moves (P, lambda, keep, M->colour, ncolour);
     P->mine_smooth = P->mine - m0;
-    p = s < 0 ? -1 : part_project_moves (P, R, keep, M->colour, ncolour);
+    p = s < 0 ? -1 : part_project_moves (P, onto_ref (R), keep, M->colour,
+                                      ncolour, NULL);
   }
   if (projected)
     *projected = p;
