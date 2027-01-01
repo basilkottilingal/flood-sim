@@ -729,18 +729,160 @@ carry the flag of the edge.
     crossing along the edge whose signs do not cancel (several elements
     may cross at one point); $\nu < 0$ means the phase lies after it.
   \item \textbf{A face or edge no element reaches}: $S_m(B_{k-1})$ empty,
-    so $\phi_{k-1} \in \{0, 1\}$ is not given by its own sum. Since
-    $\phi_k \in [0, 1]$, the sum over $S_m(B_k)$, which is $\phi_k -
-    \phi_{k-1}$, is negative only if $\phi_{k-1} = 1$: a negative sum (below
-    $-10^{-13}$, the round-off of the unit box) adds 1, otherwise
-    $\phi_{k-1} = 0$ (a sum of exactly 0 does not decide, and 0 is
-    taken). An edge whose crossings all cancel is the same case one level
+    so $\phi_{k-1} \in \{0, 1\}$ is not given by its own sum. The normals
+    of the pieces of $B_k$ tell it (``The face no element reaches'',
+    below). An edge whose crossings all cancel is the same case one level
     down.
   \item \textbf{Unknown cells}: $S_m(B_D)$ empty, so $\phi \in \{0, 1\}$;
     found from the neighbours (section~\ref{sec:vof-tree}).
 \end{itemize}
 
 The result is clamped to $[0, 1]$, for round-off.
+
+\textbf{The face no element reaches.} Let $k \ge 2$ and $S_m(B_{k-1})$ be
+empty: $B_{k-1}$, the face $u_k = 1$ of $B_k$, is wholly in the phase or
+wholly out of it. Write
+\[
+  N_k = \sum_{\sigma \in S_m(B_k)} \nu_k(\sigma_k), \qquad
+  V_k = \sum_{\sigma \in S_m(B_k)} \nu_k(\sigma_k)\, \bar u_k(\sigma_k),
+  \qquad
+  W_k = \sum_{\sigma \in S_m(B_k)} |\nu_k(\sigma_k)|,
+\]
+and $\phi'_{k-1} \in [0, 1]$ for the fraction in the phase of the opposite
+face, $u_k = 0$.
+
+\begin{proposition}[the state of the face from the normals]
+  \label{prop:vof-far}
+  $N_k = \phi'_{k-1} - \phi_{k-1}$. So if $\phi_{k-1} \in \{0, 1\}$,
+  \begin{enumerate}[label=(\alph*)]
+    \item $N_k < 0 \Rightarrow \phi_{k-1} = 1$, and $N_k > 0 \Rightarrow
+      \phi_{k-1} = 0$;
+    \item if $N_k = 0$, both faces are in the same state, and $V_k < 0
+      \Rightarrow \phi_{k-1} = 1$, $V_k > 0 \Rightarrow \phi_{k-1} = 0$.
+  \end{enumerate}
+\end{proposition}
+
+\begin{proof}
+  The divergence theorem on $B_k \cap \Omega$ for the constant field
+  $e_k$, of divergence 0: the pieces give $N_k$, the face $u_k = 1$ gives
+  $+\phi_{k-1}$, the face $u_k = 0$ gives $-\phi'_{k-1}$, the others
+  nothing. (a) If $N_k < 0$ then $\phi_{k-1} > \phi'_{k-1} \ge 0$, so
+  it is 1; if $N_k > 0$ then $\phi_{k-1} < \phi'_{k-1} \le 1$, so it is 0.
+  (b) $N_k = 0$ gives $\phi'_{k-1} = \phi_{k-1}$. By
+  proposition~\ref{prop:vof-sums} $V_k = \phi_k - \phi_{k-1}$ with $\phi_k
+  \in [0, 1]$: negative only if $\phi_{k-1} = 1$, positive only if it is 0.
+\end{proof}
+
+Nothing is asked of the pieces but that they bound the phase: they may be
+many, folded, or several sheets; only the totals enter. Case (b) is a
+drop or a bubble that touches neither face
+(figure~\ref{fig:vof-far}).
+
+\begin{figure}[H]
+  \centering
+\begin{tikzpicture}[scale=2.6]
+  \begin{scope}
+    \fill[c0!18] (0,0) -- (1,0) -- (1,1) -- (0.3,1) -- (0,0.65) -- cycle;
+    \draw[black!70] (0,0) rectangle (1,1);
+    \draw[c1, line width=1.6pt] (1,0) -- (1,1);
+    \draw[c0, line width=1.1pt] (0,0.65) -- (0.3,1);
+    \draw[c0, -{Stealth[length=3pt]}] (0.15,0.825) -- (-0.02,0.97);
+    \node[font=\scriptsize] at (0.5,0.4) {$\Omega$};
+    \node[font=\scriptsize, anchor=north, align=center] at (0.5,-0.05)
+      {$N < 0$: in the phase\\ $\phi = 1 + V$};
+  \end{scope}
+  \begin{scope}[xshift=1.55cm]
+    \fill[c0!18] (0,0.65) -- (0.3,1) -- (0,1) -- cycle;
+    \draw[black!70] (0,0) rectangle (1,1);
+    \draw[c1, line width=1.6pt] (1,0) -- (1,1);
+    \draw[c0, line width=1.1pt] (0,0.65) -- (0.3,1);
+    \draw[c0, -{Stealth[length=3pt]}] (0.15,0.825) -- (0.32,0.68);
+    \node[font=\scriptsize, anchor=north, align=center] at (0.5,-0.05)
+      {$N > 0$: out of it\\ $\phi = V$};
+  \end{scope}
+  \begin{scope}[xshift=3.1cm]
+    \fill[c0!18] (0,0) rectangle (1,1);
+    \filldraw[fill=white, draw=c0, line width=1.1pt]
+      (0.35,0.4) -- (0.65,0.45) -- (0.5,0.7) -- cycle;
+    \draw[black!70] (0,0) rectangle (1,1);
+    \draw[c1, line width=1.6pt] (1,0) -- (1,1);
+    \node[font=\scriptsize, anchor=north, align=center] at (0.5,-0.05)
+      {$N = 0$, $V < 0$: in it\\ $\phi = 1 + V$};
+  \end{scope}
+  \begin{scope}[xshift=4.65cm]
+    \filldraw[fill=c0!18, draw=c0, line width=1.1pt]
+      (0.35,0.4) -- (0.65,0.45) -- (0.5,0.7) -- cycle;
+    \draw[black!70] (0,0) rectangle (1,1);
+    \draw[c1, line width=1.6pt] (1,0) -- (1,1);
+    \node[font=\scriptsize, anchor=north, align=center] at (0.5,-0.05)
+      {$N = 0$, $V > 0$: out of it\\ $\phi = V$};
+  \end{scope}
+\end{tikzpicture}
+  \caption{The face $u_k = 1$ (the thick side, $u_k$ to the right) that no
+    element reaches: its state from the sum $N$ of the normals along
+    $u_k$ and, where they cancel, from the sign of $V$.}
+  \label{fig:vof-far}
+\end{figure}
+
+\textbf{In round-off.} $N_k$ and $V_k$ are compared with what is summed,
+$W_k$, not with a fixed number, as the pieces may be of any size:
+$|N_k| \le \epsilon W_k$ counts as $N_k = 0$, $|V_k| \le \epsilon W_k$ as
+$V_k = 0$ (then 0 is taken), $\epsilon = 10^{-11}$ (\fn{HM\_VOF\_EPS} is
+$10^{-12}$: the snapping moves a point by that much).
+\begin{algorithm}[H]
+  \caption{The measure of $B_k$, $k \ge 2$ (\fn{box\_measure ()}, $k = D$;
+    \fn{face\_measure ()}, $k = D - 1$ in 3D)}
+  \label{alg:vof-far}
+  \begin{algorithmic}[1]
+    \State $N, V, W \gets 0$
+    \For{each piece $\sigma_k$ of $S_m(B_k)$, not on $\partial B_k$}
+      \State $N \gets N + \nu_k(\sigma_k)$; \quad
+        $V \gets V + \nu_k(\sigma_k)\, \bar u_k(\sigma_k)$; \quad
+        $W \gets W + |\nu_k(\sigma_k)|$
+    \EndFor
+    \State $(\phi_{k-1}, known) \gets$ the measure of $B_{k-1}$
+    \If{not $known$} \Comment{no element reaches it: \fn{far\_state ()}}
+      \If{$|N| > \epsilon W$}
+        \State $\phi_{k-1} \gets 1$ if $N < 0$, else 0
+      \Else
+        \State $\phi_{k-1} \gets 1$ if $V < - \epsilon W$, else 0
+      \EndIf
+    \EndIf
+    \State \Return $V + \phi_{k-1}$, clamped to $[0, 1]$
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{Why not the sign of $V$ alone.} Until 2027-01-01 the code added 1
+when $V_k < -10^{-13}$ (the paper's $F_v$, with a fixed tolerance for the
+round-off of the unit box). A cell in the phase but for a corner of width
+$\delta$ at $u_k = 0$ has $V_k = -O(\delta^k)$: below $\delta \approx
+10^{-4}$ in 3D, $10^{-6}$ in 2D, the sum passed for round-off and a full
+cell got $\phi = 0$. Found in an oblique 3D flow (\fn{tests/test\_part.c}):
+$\delta = 5 \cdot 10^{-5}$, $V = -3.9 \cdot 10^{-14}$, where $N = -2.2
+\cdot 10^{-9}$. The interface left the cell in the next step, and
+\fn{manifold\_advect}, which keeps an old $c$ of 0 or 1, kept the 0.
+$N_k = O(\delta^{k-1})$ is larger by $1/\delta$, and its comparison with
+$W_k$ has no scale. One corner cut off random cells at random widths
+($4 \cdot 10^5$ in each dimension; wrong: 0 for 1 or 1 for 0):
+\begin{center}
+\small
+\begin{tabular}{@{}l r r r r@{}}
+  \toprule
+  & \multicolumn{2}{c}{2D} & \multicolumn{2}{c}{3D} \\
+  $\delta$ & $V$, fixed & normals & $V$, fixed & normals \\
+  \midrule
+  $10^{-4}$ to $10^{-2}$ & 0 & 0 & 0 & 0 \\
+  $10^{-5}$ to $10^{-4}$ & 0 & 0 & 15\,\% & 0 \\
+  $10^{-7}$ to $10^{-6}$ & 8\,\% & 0 & 29\,\% & 0 \\
+  $10^{-11}$ to $10^{-10}$ & 25\,\% & 0 & 37\,\% & 0 \\
+  $10^{-12}$ to $10^{-11}$ & 23\,\% & 0 & 31\,\% & 4 cases \\
+  \bottomrule
+\end{tabular}
+\end{center}
+The 25\,\% are the corners at $u_k = 0$ with the phase on the large side;
+in 3D, half of the corners at $u_k = 1$ fail too, in the face's own
+measure. In the last row, the 4 are moved by the snapping as much as they
+are wide. A thinner corner is snapped away and the cell is unknown.
 
 \subsection{On the tree}
 \label{sec:vof-tree}

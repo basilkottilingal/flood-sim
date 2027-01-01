@@ -13,8 +13,8 @@
 ..   Algorithm 3 (F2V)    box_measure (), face_measure (), line_measure ():
 ..                        the divergence theorem in the box, then on its face
 ..                        x = 1, then on that face's edge, written once for
-..                        2D and 3D; F_v as the wrap where the face (edge)
-..                        below gave nothing
+..                        2D and 3D; F_v from the normals where no element
+..                        reaches the face (edge) below: far_state ()
 ..   Algorithm 4 (F2VEF)  hm_vof_inside (): the side of the closest element,
 ..                        by the closest point on it (not its centroid)
 */
@@ -255,8 +255,23 @@ static inline int sign (double x)
   return (x > 0) - (x < 0);
 }
 
-/* below this a sum is 0 for the wrap: the round-off of the unit box */
-#define WRAP_TOL 1e-13
+/*
+.. The state (0 or 1) of the face u_k = 1 that no piece reaches, k the axis
+.. of the sums over the pieces: n of their normals along it, v of the
+.. normals times the centroids (the fraction less this state), w of the
+.. normals' sizes. n is the phase's share of the face u_k = 0 less that of
+.. this one: n < 0 only if this one is in the phase, n > 0 only if it is
+.. out. n = 0 (a drop or a bubble on neither face): v < 0 only if in
+.. (doc/hmesh.tex, "The face no element reaches"). Both against w, not a
+.. fixed size: a cut corner may be of any. FAR_TOL above HM_VOF_EPS, by
+.. which the points are snapped.
+*/
+#define FAR_TOL 1e-11
+
+static int far_state (double n, double v, double w)
+{
+  return fabs (n) > FAR_TOL * w ? n < 0 : v < -FAR_TOL * w;
+}
 
 #define CROSSINGS_MAX 4096
 
@@ -293,7 +308,7 @@ static double face_measure (const Pieces * S, int a, int s, int * known)
   return 0.;
 #else
   int b = (a + 1) % 3, c = (a + 2) % 3, traces = 0;
-  double v = 0;
+  double v = 0, n = 0, w = 0;          /* far_state ()'s sums */
   for (int i = 0; i < S->n; i++) {
     const Piece * P = &S->p[i];
     if (P->on_face)
@@ -310,6 +325,7 @@ static double face_measure (const Pieces * S, int a, int s, int * known)
       if (dot < 0)
         nb = -nb, nc = -nc;
       v += nb * 0.5 * (P->u[k][b] + P->u[l][b]);
+      n += nb, w += fabs (nb);
       traces++;
       /* its ends on the face's edge u_b = 1, along c */
       int ends[2] = { k, l };
@@ -326,8 +342,8 @@ static double face_measure (const Pieces * S, int a, int s, int * known)
   *known = traces > 0 || kl;
   if (kl)
     v += L;
-  else if (v < -WRAP_TOL)              /* the edge was in the phase: F_v */
-    v += 1;
+  else                                 /* the edge, whole: F_v */
+    v += far_state (n, v, w);
   return v < 0 ? 0 : v > 1 ? 1 : v;
 #endif
 }
@@ -335,11 +351,12 @@ static double face_measure (const Pieces * S, int a, int s, int * known)
 /* the fraction of the box: the pieces along x, plus its face x = 1 */
 static double box_measure (const Pieces * S, int * known)
 {
-  double v = 0;
+  double v = 0, n = 0, w = 0;          /* far_state ()'s sums */
   int pieces = 0;
   for (int i = 0; i < S->n; i++)
     if (!S->p[i].on_face) {
       v += S->p[i].A[0] * S->p[i].c[0];
+      n += S->p[i].A[0], w += fabs (S->p[i].A[0]);
       pieces++;
     }
   if (!pieces) {
@@ -350,8 +367,8 @@ static double box_measure (const Pieces * S, int * known)
   double F = face_measure (S, 0, 1, &kf);
   if (kf)
     v += F;
-  else if (v < -WRAP_TOL)              /* the face was in the phase: F_v */
-    v += 1;
+  else                                 /* the face, whole: F_v */
+    v += far_state (n, v, w);
   *known = 1;
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }

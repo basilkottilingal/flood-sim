@@ -6,6 +6,9 @@
 ..   both orientations; alpha through the corners (1/3, 1/2, 2/3), 0 and 1
 ..   (the box wholly in or out: unknown, then hm_vof_inside ()); a slab
 ..   between two parallel elements (3.2)
+..   one corner cut off the box at widths down to 1e-10, every corner, both
+..   orientations; a drop and a bubble wholly inside, of the same sizes:
+..   full or empty to round-off, never one for the other
 ..   on a tree refined over half its domain, every cell against a fraction
 ..   computed another way: 2D a convex polygon, a star (several pieces in a
 ..   cell), the same reversed (1 - c), a water line cut to the domain (the
@@ -193,6 +196,80 @@ static void test_box (void)
     hmesh_free (M);
   }
   printf ("one box: %d cases, the largest error %.2g\n", cases, emax);
+}
+
+/* -------- thin cuts -------- */
+
+/* each corner of the unit box cut off at the distance delta along m, the
+   phase the corner or the rest; a closed simplex of side delta inside, the
+   phase it or the rest: the far face, which no element reaches, in the
+   phase or out of it (doc/hmesh.tex, "The face no element reaches") */
+static void test_thin (void)
+{
+  const double m0[3] = { 0.5, 0.8, 0.3 };
+  double lo[3] = { 0, 0, 0 }, emax = 0;
+  int cases = 0;
+  for (int i = 2; i <= 20; i++) {
+    double delta = pow (10., - 0.5 * i);
+    double v = 1;                      /* the corner's volume */
+    for (int d = 0; d < D; d++)
+      v *= delta / (m0[d] * (d + 1));
+    for (int s = 0; s < 1 << D; s++)
+      for (int flip = 0; flip < 2; flip++) {
+        double m[3] = { 0, 0, 0 }, c0[3] = { 0, 0, 0 };
+        for (int d = 0; d < D; d++) {
+          m[d] = s >> d & 1 ? - m0[d] : m0[d];
+          c0[d] = s >> d & 1 ? 1 - delta / (D * m0[d]) : delta / (D * m0[d]);
+        }
+        Hmesh * M = hmesh_new (D - 1);
+        uint32_t e = plane_element (M, m, c0, flip);
+        int known;
+        double f = hm_vof_box (M, lo, 1., &e, 1, &known);
+        double want = flip ? 1 - v : v;
+        CHECK (known, "corner %d, %g: unknown", s, delta);
+        CHECK (fabs (f - want) < 1e-11, "corner %d, %s, %g: %.17g, not "
+               "%.17g", s, flip ? "-m" : "+m", delta, f, want);
+        emax = fmax (emax, fabs (f - want));
+        cases++;
+        hmesh_free (M);
+      }
+    v = 1;
+    for (int d = 0; d < D; d++)
+      v *= delta / (d + 1);
+    for (int bubble = 0; bubble < 2; bubble++) {
+      /* (0, e_1, ..., e_D) delta about (0.4, 0.5, 0.3), the facets' points
+         in the order that turns the normals out, or in */
+      Hmesh * M = hmesh_new (D - 1);
+      uint32_t p[D + 1], e[D + 1];
+      for (int k = 0; k <= D; k++) {
+        double x[3] = { 0.4, 0.5, 0.3 };
+        if (k)
+          x[k - 1] += delta;
+        p[k] = hm_vertex_add (M, x);
+      }
+      for (int k = 0; k <= D; k++) {   /* the facet opposite k */
+        uint32_t w[D];
+        int n = 0;
+        for (int j = 0; j <= D; j++)
+          if (j != k)
+            w[n++] = p[j];
+        if ((k + bubble) % 2) {
+          uint32_t t = w[0];
+          w[0] = w[1], w[1] = t;
+        }
+        e[k] = hm_add (M, D - 1, w);
+      }
+      int known;
+      double f = hm_vof_box (M, lo, 1., e, D + 1, &known);
+      double want = bubble ? 1 - v : v;
+      CHECK (known && fabs (f - want) < 1e-11, "%s, %g: %.17g, not %.17g",
+             bubble ? "bubble" : "drop", delta, f, want);
+      emax = fmax (emax, fabs (f - want));
+      cases++;
+      hmesh_free (M);
+    }
+  }
+  printf ("thin cuts: %d cases, the largest error %.2g\n", cases, emax);
 }
 
 /* -------- on the tree -------- */
@@ -566,6 +643,7 @@ static void test_tree3 (void)
 int main (void)
 {
   test_box ();
+  test_thin ();
 #if D == 2
   test_tree2 ();
 #else

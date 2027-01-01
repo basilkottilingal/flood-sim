@@ -331,8 +331,12 @@ on one edge (from the crossings on it).
   face, and crossings at a corner are each left out.
 - **What the pieces cannot tell.** On an edge, the state of its corner is
   exact: it is the side the last crossing that does not cancel leaves.
-  Above that, a face or edge that no piece reached is taken as 0, and a
-  negative sum adds 1 (the paper's `F_v`).
+  Above that, a face or edge that no piece reached is wholly in the phase or
+  out of it (the paper's `F_v`), and the sum of the pieces' normals along the
+  axis tells which: negative, in; positive, out; zero (a drop or a bubble),
+  the sign of the volume's sum. Compared with the sizes summed, so a cut
+  corner of any width is right (`doc/hmesh.tex`, "The face no element
+  reaches").
 - **Unknown cells.** A cell with no piece strictly inside is "unknown":
   its fraction is 0 or 1.
 
@@ -361,14 +365,18 @@ Tested (`tests/test_vof.c`, 2D and 3D, double and float):
 |---|---|---|
 | one cell cut by a large element in the plane `m . x = alpha` (the paper's 3.1): `m` along one, two or three axes, both normals, `alpha` from 0 to 1 and through the corners | the fraction under a plane, exactly | 6e-16 |
 | a slab between two parallel elements (3.2) | the difference of two | 6e-16 |
+| one corner cut off at widths 0.1 to 1e-10, every corner, both normals; a drop and a bubble of these sizes inside | the simplex's volume, or 1 less it | 1.1e-16 |
 | 2D: a 97-gon, the same reversed, a seven-armed star, a water line cut to the domain, on a tree refined over half the domain | the region's polygon clipped to each cell | 2e-13 a cell, totals 2e-16 |
 | 3D: a tilted plane with triangles larger than the cells, cut to the domain | the plane formula in each cell | 7e-15 a cell |
 | 3D: an octahedron | its tetrahedra cut to each cell by `hm_clip ()` | 5e-15 a cell |
 | 3D: a sphere of 2208 triangles | its volume by the divergence theorem | 2e-16 total |
 | no manifold | every cell left at 0 and counted | |
 
-Three bugs made on purpose are caught: no `F_v` wrap, the corner rule of an
-edge inverted, and no spreading into full and empty cells.
+Bugs made on purpose, all caught: no `F_v` wrap, the corner rule of an edge
+inverted, no spreading into full and empty cells; the normals' sign
+inverted, no volume's sign where they cancel (the bubbles), and a fixed
+1e-13 for the wrap, as until 2027-01-01: a full cell with a corner thinner
+than 1e-4 (3D) cut off got 0, and `manifold_advect ()` kept it.
 
 ## Advection (manifold_advect, hmesh-vof.h)
 
@@ -1846,10 +1854,6 @@ else in memory.
   of doc/remesh.tex ("Collapses across processes: other ways") would take over.
 - **The partitioned mesh.** The distributed flood fill for c (see
   "Waiting for decisions").
-- **A cell the interface left** (`manifold_advect ()`, hmesh-vof.c): the
-  state of a face shared with a cut cell can come out wrong, a cell set to
-  0 where `hm_vof ()` gives 1 (one cell in `test_part.c`'s oblique 3D
-  flow, reported by the test).
 - **Order.** The halves' vertices, twins and facets could be interleaved
   into one record, if cycle walks are where the time goes.
 - **Topological operations.** Split, collapse, flip, smoothing,

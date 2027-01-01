@@ -955,6 +955,17 @@ int main (void)
     if (r < 0)
       break;
     longer = r;
+    if (npe == 1) {                   /* c against hm_vof () on the mesh
+                                         moved, after every step: a wrong
+                                         cell may be cut again later */
+      scalar c2 = scalar_new ();
+      hm_vof (M, c2);
+      double worst = 0.;
+      foreach (reduction (max:worst))
+        worst = fmax (worst, fabs (c[] - c2[]));
+      CHECK (worst <= 1e-13, "step %d: c off hm_vof () by %g", t, worst);
+      scalar_free (c2);
+    }
   }
   CHECK (hm_check (M) == 0, "the invariants after the steps");
   long moved = 0, moved_all = 0;
@@ -968,28 +979,8 @@ int main (void)
   MPI_Allreduce (&moved, &moved_all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
   CHECK (npe == 1 || moved_all > 0, "no point changed hands");
   const char * ref = getenv ("HM_REF");
-  if (npe == 1) {
-    if (ref)
-      write_ref (ref, P, M, c);
-    /* c against hm_vof () on the mesh moved */
-    scalar c2 = scalar_new ();
-    hm_vof (M, c2);
-    double worst = 0., off = 0.;
-    foreach (reduction (max:worst) reduction (+:off)) {
-      worst = fmax (worst, fabs (c[] - c2[]));
-      off += fabs (c[] - c2[]) > 1e-13;
-    }
-    /* KNOWN BUG, not this code's: manifold_advect ()'s update of a cell
-       the interface left (hmesh-vof.c, the state of a face shared with a
-       cut cell) can give 0 where hm_vof () gives 1; the oblique 3D flow
-       here finds one cell. Reported, not failed, in 3D; 2D exact */
-    if (D == 2)
-      CHECK (worst <= 1e-13, "c off hm_vof () by %g", worst);
-    else if (off)
-      printf ("KNOWN BUG (hmesh-vof.c, a cell the interface left): "
-              "%g cells off hm_vof () by up to %g\n", off, worst);
-    scalar_free (c2);
-  }
+  if (npe == 1 && ref)
+    write_ref (ref, P, M, c);
   else if (ref) {
     Ref R;
     CHECK (read_ref (ref, &R, m) == 0, "read the reference %s", ref);

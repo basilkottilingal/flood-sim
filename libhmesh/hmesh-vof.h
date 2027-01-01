@@ -56,8 +56,11 @@
   .. is wholly in the phase or wholly out. On an edge the points tell it
   .. exactly: the corner at its end is in the phase if the last crossing
   .. before it leaves the phase behind (its sign). Above, when the face (or
-  .. the edge) below gave nothing, its term is taken as 0, and a negative
-  .. result means it was full: 1 is added (the paper's F_v). A box with no
+  .. the edge) below gave nothing, the sum of the pieces' normals along the
+  .. axis tells it: the phase's share of the near face less that of the far
+  .. one, negative only if the far one is full (1 is added, the paper's
+  .. F_v); where the normals cancel (a drop, a bubble), a negative volume
+  .. (doc/hmesh.tex, "The face no element reaches"). A box with no
   .. piece of positive measure strictly inside is "unknown": its fraction is
   .. 0 or 1, and the pieces cannot tell which.
   ..
