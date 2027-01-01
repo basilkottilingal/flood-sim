@@ -276,9 +276,8 @@ interface from a function under MPI".
 
 `hm_cube_table (&T)` fills the table of marching cubes (squares in 2D): for
 each case of a cube's corners, in or out of the phase, the triangles that
-join the points on its edges. Made for the parallel generator (G1); nothing
-in the library uses it yet, and `hm_from_function ()` still marches Kuhn
-simplices.
+join the points on its edges. `hm_tree_march ()` (next section) uses it;
+`hm_from_function ()` still marches Kuhn simplices.
 
 | | 2D | 3D |
 |---|---|---|
@@ -301,6 +300,53 @@ Tested (`tests/test_cubes.c`, 2D and 3D, double and float):
 The sphere has 2714 points, where the Kuhn simplices give 8134. Bugs made on
 purpose are caught: a plain fan, normals reversed, the in corners joined on
 half of the faces (3D) or on the square (2D), thin cases not marked.
+
+## From a function, each process its part (hmesh-march.h)
+
+`hm_tree_march (M, f, lipschitz, &key)` marches the cubes of this process's
+leaves and a band around them, on the one lattice of all the processes, and
+makes the interface there in `M` (empty before). Collective. The first half
+of the parallel generator: the global ids, and so the partition, are still
+to come (G2 in `PLANS.md`), and nothing in the library calls it yet.
+
+- **Shared points.** A point is named by its lattice edge, `key[v]`, and its
+  position comes from f on that edge alone: processes that both make it have
+  the same key and the same bits.
+- **The band**: the cubes within `h + eta` of an own leaf (`h` the cell of
+  the leaf the cube is in, `eta` the lattice's). It holds all that
+  `hm_part_distribute ()` would keep here, with every coface.
+- **Skipping.** `lipschitz` bounds the slope of f (1 for a distance): blocks
+  too far from f = 0 are skipped after one evaluation. With 0 every cube is
+  marched. A bound seen to be too small is refused, on every process; that it
+  is not seen to be proves nothing.
+- **Limits.** n below 2^20 cubes a side in 3D (depth 14 with blocks of 16).
+  Features thinner than `eta` may be missed, and two facing sheets less
+  than `sqrt (D) eta` apart (3D: 0.87 of the finest cell) may be joined: the
+  mesh is still closed and passes `hm_check ()`, but its shape is wrong.
+  Seen for flat films up to 1.3 `eta` thick, for gaps between two phases
+  up to 0.9 `eta` (`doc/hmesh.tex`, "What the lattice misses"). No warning
+  yet (G6); the cure is a finer grid there.
+
+Tested (`tests/test_part_implicit.c`, 2D and 3D, 1-4 processes, leaves of
+levels 1 to 5 in 2D, 1 to 3 in 3D):
+
+| case | result |
+|---|---|
+| a ball, a wave, a plane, a drop on the whole tree | every cube of the lattice tried one by one: the same pieces; Euler characteristic |
+| each process's part | the cubes of the definition, tried one by one: the same pieces, the same bits |
+| what `hm_part_distribute ()` keeps of the whole mesh | all there, with all its cofaces |
+| with the bound | the same mesh |
+| planes through the nodes | no two points alike |
+| a bound too small, a mesh not empty | refused on every process |
+
+| evaluations of f, one process | no bound | with it |
+|---|---|---|
+| circle, n = 1024: 1636 segments | 1193591 | 23470 |
+| sphere, n = 256: 98792 triangles | 20413340 | 747410 |
+
+Bugs made on purpose are caught: a band without `eta`, no band, own leaves
+about a halo leaf missed, points not kept off the nodes, edge directions by
+the order of marching, a skip twice too eager, the bound not checked.
 
 ## Edges shorter than the cells (-DEULERIAN_LAGRANGIAN)
 
@@ -1885,7 +1931,8 @@ else in memory.
   function, in parallel"; steps G0 to G6 in `PLANS.md`). G0 is done: one
   lattice, from the finest level over all processes. Before, each took the
   depth it held, and on a distributed tree made its own mesh
-  (`tests/test_part_implicit.c`).
+  (`tests/test_part_implicit.c`). G1 too: `hm_tree_march ()`, each process
+  its own part.
 - **The interface from a function, remeshed to the grid's band** (with
   `-DEULERIAN_LAGRANGIAN`). The marched mesh keeps the upper end of the
   band (E) of doc/hmesh.tex already: an edge lies in one lattice simplex

@@ -11,7 +11,7 @@
 |---|---|---|
 | GPU advection (`doc/gpu-plan.md`) | M0, baseline | M1 kernel on the host, M2 OpenMP target, M3 CUDA, M4 measurements, M5 documents. Stretch: M6 point cache in CUDA, M7 cut cells on the device |
 | MPI + OpenMP (`remesh.tex` §10.3) | H0, H1, H2, H6, threaded moves and binning | H3 batch layer, H4 rounds on threads, H5 threads in the partitioned rounds |
-| Parallel mesh generation (below) | the one-process generator (`hm_tree_from_function ()`); partitioned remeshing; G0; G1's table of cubes | G1 (the march) to G6 |
+| Parallel mesh generation (below) | the one-process generator (`hm_tree_from_function ()`); partitioned remeshing; G0, G1 (`hm_tree_march ()`) | G2 to G6 |
 
 - **GPU:** M0 caps the gain from a displacement kernel at 1.12x a step in
   2D and 1.18x in 3D. A larger gain needs M7.
@@ -19,7 +19,7 @@
 
 **Parallel mesh generation from an implicit function** (agreed
 2027-01-01; algorithms in `doc/hmesh.tex`, "The interface from a function,
-in parallel"; G0 and G1's table built, no code yet for the rest). Today every process evaluates f over
+in parallel"; G0 and G1 built, no code yet for the rest). Today every process evaluates f over
 the whole domain at half the finest cell and holds the whole mesh until it
 is distributed: at depth 10 in 3D, some 3.5e13 evaluations. Instead, each
 process makes its own part:
@@ -30,7 +30,8 @@ process makes its own part:
 - **G1, the points:** each process marches the lattice cubes (squares in
   2D) in its own leaves, and a band around them. Points lie on the cubes'
   edges, as the signs at the corners tell (a table of 256 cases). Blocks
-  far from f = 0 are skipped.
+  far from f = 0 are skipped if the caller bounds f's slope. Done
+  2027-01-01, `hm_tree_march ()`.
 - **G2, the connection:** a point is known by its lattice edge, so two
   processes name and place a shared one alike. Owners by the min rule;
   the owner gives the global id, sent to the neighbours in one exchange.
@@ -41,7 +42,9 @@ process makes its own part:
 - **G5, c:** cut cells exact; in the others the sign of f at the centre, so
   that no flood fill crosses the processes.
 - **G6, warnings:** features too small for the lattice, counted and
-  reported.
+  reported. Also facing sheets joined by mistake, possible when they are
+  less than sqrt (D) of a lattice cube apart: a simplex whose points have
+  opposing gradients of f.
 
 Tests: the same mesh bit for bit on any number of processes, before and
 after the remeshing; closed (Euler characteristic); points on f = 0; memory

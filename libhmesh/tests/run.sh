@@ -43,7 +43,8 @@
 #                  whole output the same as the build without OpenMP on
 #                  as many processes
 #   test_part_implicit.c  the interface from a function on a distributed
-#                  tree: one lattice, the same mesh on every process; 1-4
+#                  tree: one lattice, the same mesh on every process; then
+#                  hm_tree_march (), each process its part; 1-4
 #   test_part.c    the partitioned mesh (hmesh-mpi.h): held sets, owners,
 #                  cofaces against brute force; then steps
 #                  (hm_part_advect ()) against one process's: positions
@@ -196,7 +197,7 @@ for d in $([ "$FROM" = part ] || echo ${DIMS:-1 2 3}); do
   fi
 done
 # the partitioned mesh: on 1 to 4 processes forked by libb-amr's stand-in
-psrc="$tsrc $amr/tree-mpi.c $amr/tests/mpi-fork/mpi.c $lib/hmesh-mpi.c $lib/hmesh-output.c $lib/hmesh-remesh.c"
+psrc="$tsrc $lib/hmesh-march.c $lib/hmesh-cubes.c $amr/tree-mpi.c $amr/tests/mpi-fork/mpi.c $lib/hmesh-mpi.c $lib/hmesh-output.c $lib/hmesh-remesh.c"
 for d in 2 3; do
   case " ${DIMS:-1 2 3} " in *" $d "*) ;; *) continue ;; esac
   for np in 1 2 3 4; do

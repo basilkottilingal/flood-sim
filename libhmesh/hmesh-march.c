@@ -1,0 +1,318 @@
+/*
+.. The interface from a function, each process its part: see hmesh-march.h,
+.. and the algorithm "March" in doc/hmesh.tex. Built with cwrap, as tree.h
+.. is.
+..
+.. Everything about where a cube is, is in integers: node i of the lattice,
+.. 0 ... n an axis, and eta = 1. A leaf of level l is then 2 m 2^(L - l)
+.. cubes wide and its cells 2^(L - l + 1), L the finest level.
+*/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+
+#include "tree.h"
+#include "tree-mpi.h"
+#include "hmesh-march.h"
+#include "hmesh-cubes.h"
+#include "hmesh-utils.h"
+#include "hmesh-implicit-impl.h"
+
+#if D > 1
+
+#define BLOCK_MAX  16      /* cubes a side evaluated at once */
+#define BLOCK_MIN  4       /* the smallest block tried for skipping */
+#define NEAR_MAX   (1 << (2 * D))
+
+typedef struct {
+  int lo[D], w;            /* its lowest node, its side */
+} Box;
+
+typedef struct {
+  Hmesh     * M;
+  HmFunction  f;
+  double      o[D], eta, lipschitz;
+  int         n;
+  HmCubeTable table;
+  Map         map;         /* a lattice edge's key: its point + 1 */
+  uint64_t  * key;         /* a point's key, by its id */
+  uint32_t    cap;         /* room in key */
+  double    * val;         /* f at a block's nodes */
+  long        made;
+  int         fail;
+  int         centre[D], ncentres;     /* the last block centre tried */
+  double      at_centre;               /* f there */
+  /* the leaf marched: if it is another process's, the own leaves about it */
+  Box         near[NEAR_MAX];
+  int         own, nnear, reach;
+} March;
+
+static double f_at (const March * C, const int * i)
+{
+  double x[D];
+  for (int d = 0; d < D; d++)
+    x[d] = C->o[d] + i[d] * C->eta;
+  return eval (C->f, x);
+}
+
+/* f went from f0 to f1 over the distance l: refused if faster than the
+   bound allows */
+static void check_bound (March * C, double f0, double f1, double l)
+{
+  if (!(C->lipschitz > 0) || C->fail ||
+      fabs (f1 - f0) <= C->lipschitz * l * (1 + 1e-6))
+    return;
+  fprintf (stderr, "hmesh: f changes by %g over a distance of %g, more than "
+           "the bound given, %g, allows\n", fabs (f1 - f0), l, C->lipschitz);
+  C->fail = 1;
+}
+
+/* the box at lo, w wide, is within reach of an own leaf */
+static int in_band (const March * C, const int * lo, int w)
+{
+  if (C->own)
+    return 1;
+  for (int q = 0; q < C->nnear; q++) {
+    const Box * b = &C->near[q];
+    int in = 1;
+    for (int d = 0; d < D; d++)
+      in &= lo[d] - (b->lo[d] + b->w) <= C->reach &&
+        b->lo[d] - (lo[d] + w) <= C->reach;
+    if (in)
+      return 1;
+  }
+  return 0;
+}
+
+/* the point on the edge from node i along d, f0 and f1 at its ends, of
+   opposite signs: made once. HM_NONE if refused */
+static uint32_t point_on (March * C, const int * i, int d, double f0,
+                          double f1)
+{
+  uint64_t key = 0;
+  for (int a = D - 1; a >= 0; a--)
+    key = key * ((uint64_t) C->n + 1) + (uint64_t) i[a];
+  key = key * D + (uint64_t) d;
+  uint32_t * slot = map_find (&C->map, key, 1);
+  if (*slot)
+    return *slot - 1;
+  check_bound (C, f0, f1, C->eta);
+  if (C->fail)
+    return HM_NONE;
+  double a[D], b[D], x[D], t = f0 == 0 ? 0. : 1.;
+  for (int e = 0; e < D; e++) {
+    a[e] = C->o[e] + i[e] * C->eta;
+    b[e] = C->o[e] + (i[e] + (e == d)) * C->eta;
+    x[e] = a[e];
+  }
+  if (f0 != 0 && f1 != 0)
+    t = root (C->f, a, b, f0, f1);
+  t = fmin (fmax (t, HM_MARCH_TAU), 1. - HM_MARCH_TAU);
+  x[d] = a[d] + t * (b[d] - a[d]);
+  uint32_t v = hm_vertex_add (C->M, x);
+  if (v == HM_NONE)
+    return v;
+  if (v >= C->cap) {
+    C->cap = v >= 2 * C->cap ? v + 1024 : 2 * C->cap;
+    C->key = grow (C->key, C->cap, sizeof (uint64_t));
+  }
+  C->key[v] = key;
+  *slot = v + 1;
+  return v;
+}
+
+/* the simplex of points v, its edges from the lower key to the higher
+   (on every process, whatever it marched first) */
+static int add (March * C, const uint32_t * v)
+{
+#if D == 3
+  for (int j = 0; j < 3; j++) {
+    uint32_t e[2] = { v[j], v[(j + 1) % 3] };
+    if (C->key[e[0]] > C->key[e[1]]) {
+      uint32_t t = e[0];
+      e[0] = e[1], e[1] = t;
+    }
+    if (hm_add (C->M, 1, e) == HM_NONE)
+      return -1;
+  }
+#endif
+  return hm_add (C->M, D - 1, v) == HM_NONE ? -1 : 0;
+}
+
+/* the cubes of the block at lo, w wide, f at all its nodes first */
+static void march_block (March * C, const int * lo, int w)
+{
+  int s = w + 1, nodes = D == 2 ? s * s : s * s * s;
+  for (int c = 0; c < nodes; c++) {
+    int i[D];
+    for (int d = 0, r = c; d < D; d++, r /= s)
+      i[d] = lo[d] + r % s;
+    C->val[c] = f_at (C, i);
+  }
+  int step[3] = { 1, s, s * s }, cubes = D == 2 ? w * w : w * w * w;
+  for (int c = 0; c < cubes && !C->fail; c++) {
+    int i[D], at = 0, S = 0, node[1 << D];
+    for (int d = 0, r = c; d < D; d++, r /= w) {
+      i[d] = lo[d] + r % w;
+      at += r % w * step[d];
+    }
+    for (int a = 0; a < 1 << D; a++) {
+      node[a] = at;
+      for (int d = 0; d < D; d++)
+        node[a] += (a >> d & 1) * step[d];
+      S |= (C->val[node[a]] <= 0) << a;
+    }
+    int np = C->table.n[S];
+    if (!np || !in_band (C, i, 1))
+      continue;
+    for (int p = 0; p < np && !C->fail; p++) {
+      uint32_t v[D];
+      for (int j = 0; j < D && !C->fail; j++) {
+        int e = C->table.piece[S][p][j];
+        int a = C->table.corner[e], d = C->table.axis[e], k[D];
+        for (int q = 0; q < D; q++)
+          k[q] = i[q] + (a >> q & 1);
+        v[j] = point_on (C, k, d, C->val[node[a]],
+                         C->val[node[a] + step[d]]);
+        C->fail |= v[j] == HM_NONE;
+      }
+      if (!C->fail && add (C, v))
+        C->fail = 1;
+      C->made += !C->fail;
+    }
+  }
+}
+
+/* the block at lo, w wide (a power of 2): left if no cube of it is in the
+   band, or if f is too far from 0 at its centre; else its halves, down to
+   blocks worth marching whole */
+static void march_box (March * C, const int * lo, int w)
+{
+  if (C->fail || !in_band (C, lo, w))
+    return;
+  if (C->lipschitz > 0) {
+    int mid[D];
+    double v, l = 0;
+    for (int d = 0; d < D; d++) {
+      mid[d] = lo[d] + w / 2;
+      double e = (mid[d] - C->centre[d]) * C->eta;
+      l += e*e;
+      C->centre[d] = mid[d];
+    }
+    v = f_at (C, mid);
+    /* against the last centre: a bound too small is seen here even if
+       every block is skipped */
+    if (C->ncentres++)
+      check_bound (C, C->at_centre, v, sqrt (l));
+    C->at_centre = v;
+    /* a little further, for f's round-off */
+    double far = C->lipschitz * sqrt (D) / 2. * w * C->eta * (1 + 1e-9);
+    if (C->fail || fabs (v) > far)
+      return;
+  }
+  if (w <= (C->lipschitz > 0 ? BLOCK_MIN : BLOCK_MAX)) {
+    march_block (C, lo, w);
+    return;
+  }
+  for (int c = 0; c < 1 << D; c++) {
+    int half[D];
+    for (int d = 0; d < D; d++)
+      half[d] = lo[d] + (c >> d & 1) * (w / 2);
+    march_box (C, half, w / 2);
+  }
+}
+
+static Box leaf_box (Index p, int w0)
+{
+  Box b = { .w = w0 >> p.level };
+  b.lo[0] = p.i * b.w;
+  b.lo[1] = p.j * b.w;
+#if D == 3
+  b.lo[2] = p.k * b.w;
+#endif
+  return b;
+}
+
+static int is_own (Index p)
+{
+  return tree_npe () == 1 || tree_partition_owner (p) == tree_rank ();
+}
+
+/* the own leaves that touch the leaf of box b, into C->near. Under the 2:1
+   balance a leaf that touches it holds one of the points at -1/4, 1/4, 3/4
+   and 5/4 of its side, on each axis */
+static void own_about (March * C, const Box * b)
+{
+  const TreeCaches * tc = tree_caches ();
+  C->nnear = 0;
+  for (int c = 0; c < NEAR_MAX; c++) {
+    double x[D];
+    int inside = 1;
+    for (int d = 0; d < D; d++) {
+      int i = b->lo[d] + ((c >> (2 * d) & 3) * 2 - 1) * (b->w / 4);
+      inside &= i >= 0 && i < C->n;
+      x[d] = C->o[d] + i * C->eta;
+    }
+    uint32_t q = inside ? hm_tree_locate (C->M, x) : HM_NONE;
+    if (q == HM_NONE || !is_own (tc->leaves[q].p))
+      continue;
+    Box near = leaf_box (tc->leaves[q].p, C->n);
+    int have = 0;
+    for (int i = 0; i < C->nnear && !have; i++) {
+      have = 1;
+      for (int d = 0; d < D; d++)
+        have &= C->near[i].lo[d] == near.lo[d];
+    }
+    if (!have)
+      C->near[C->nnear++] = near;
+  }
+}
+
+long hm_tree_march (Hmesh * M, HmFunction f, double lipschitz,
+                    uint64_t ** key)
+{
+  March C = { .M = M, .f = f, .lipschitz = lipschitz };
+  if (key)
+    *key = NULL;
+  C.n = hm_tree_lattice_side ();
+  C.fail = M->dim != D - 1 || hm_count (M, 0) || hm_end (M, 0) ||
+    !(lipschitz >= 0) || C.n < 1;
+  if (D == 3 && C.n >= 1 << 20) {
+    fprintf (stderr, "hmesh: a lattice of %d cubes a side, its edges' keys "
+             "take more than 64 bits\n", C.n);
+    C.fail = 1;
+  }
+  if (!C.fail) {
+    for (int d = 0; d < D; d++)
+      C.o[d] = tree_get_origin (d);
+    C.eta = tree_get_size () / C.n;
+    hm_cube_table (&C.table);
+    size_t s = BLOCK_MAX + 1;
+    C.val = grow (NULL, D == 2 ? s * s : s * s * s, sizeof (double));
+    const TreeCaches * tc = tree_caches ();
+    for (int q = 0; q < tc->nleaves; q++) {
+      Index p = tc->leaves[q].p;
+      Box b = leaf_box (p, C.n);
+      C.own = is_own (p);
+      if (!C.own) {
+        own_about (&C, &b);
+        /* h + eta, h the cells' side: the leaf's over m */
+        C.reach = b.w / tree_get_block_m () + 1;
+      }
+      march_box (&C, b.lo, b.w);
+    }
+    free (C.val), free (C.map.key), free (C.map.id);
+    /* bound after the points are in, as the cells about the band's outer
+       points may not be held: nothing checks their edges */
+    C.fail |= !C.fail && hm_tree_bind (M);
+  }
+  tree_reduce (&C.fail, TREE_INT, TREE_MAX);
+  if (C.fail || !key)
+    free (C.key);
+  else
+    *key = C.key ? C.key : grow (NULL, 1, sizeof (uint64_t));
+  return C.fail ? -1 : C.made;
+}
+
+#endif

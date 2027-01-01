@@ -3810,7 +3810,7 @@ same holds for splits, collapses and flips.
 \label{sec:part-implicit}
 
 Agreed 2027-01-01; built so far: the one lattice, in today's generator
-too, and the table of the cubes. \fn{hm\_tree\_from\_function}
+too, the table of the cubes and the march. \fn{hm\_tree\_from\_function}
 (section~\ref{sec:implicit}) evaluates $f$ over the whole domain on every
 process, and each holds the whole mesh until it is distributed. Here each
 process makes the part it will hold, and no other:
@@ -4160,7 +4160,8 @@ cost: the tree should be refined near $f = 0$ first, which the flow needs
 too.
 
 \begin{algorithm}[H]
-  \caption{\textsc{March} ($f$, $\Lambda$): the cubes of process $r$}
+  \caption{\textsc{March} ($f$, $\Lambda$): the cubes of process $r$
+    (\fn{hm\_tree\_march ()}, \fn{hmesh-march.c}; collective)}
   \label{alg:march}
   \begin{algorithmic}[1]
     \State $n, \eta \gets$ \Call{Lattice}{} (algorithm~\ref{alg:lattice});
@@ -4176,7 +4177,8 @@ too.
           \For{each triangle (segment) of the table at $C$'s signs}
             \State its points from $E$, or made: the root on the edge, in
               $[\tau, 1 - \tau]$; \fn{hm\_vertex\_add}
-            \State \fn{hm\_add}
+            \State its edges from the lower key to the higher;
+              \fn{hm\_add}
           \EndFor
         \EndFor
       \EndFor
@@ -4185,7 +4187,18 @@ too.
   \end{algorithmic}
 \end{algorithm}
 
-Each cube is part of one leaf, so it is marched once by a process.
+Each cube is part of one leaf, so it is marched once by a process. In the
+code the places are integers, in units of $\eta$: the band is exact. A whole
+block is left at once if it is out of the band.
+
+\textbf{Edge directions.} \fn{hm\_add} gives a new edge the direction its first
+triangle induces, and two processes do not march the same triangle first. So
+the edges are added before it, from the lower key to the higher.
+
+\textbf{A wrong $\Lambda$} loses pieces of the surface. $f$ is seen at the
+blocks' centres and on the crossed edges: if it changes faster than $\Lambda$
+from one centre to the next, or along such an edge, every process returns
+$-1$. This costs no evaluation, and proves nothing if it passes.
 
 \subsubsection*{Global ids}
 
@@ -4292,13 +4305,63 @@ that as it does today: its keys are lengths and positions, not ids.
 
 \subsubsection*{What the lattice misses}
 
-A drop, a film or a neck thinner than $\eta$ can fall between the nodes.
-Two counts, summed over the processes over their own leaves and returned with
-the first place of each:
+A drop, a film or a neck thinner than $\eta$ can fall between the nodes, and
+two sheets a little further apart can still be joined.
+
+\textbf{Sheets stitched.} The march sees the nodes, not the sheets. Where a
+node inside a thin film has no neighbour inside it, the points on the edges
+around it are on both sheets, and the table joins them into a closed blob; where
+the film is seen in parts, its two sheets are joined round each hole. The
+mesh is still closed and oriented: the invariants do not show it.
+
+\begin{proposition}[far enough apart]
+  \label{prop:stitch}
+  Two parallel flat sheets more than $\sqrt{D}\, \eta$ apart are joined by no
+  simplex.
+\end{proposition}
+\begin{proof}
+  The points of a simplex are in one closed cube, whose diameter is
+  $\sqrt{D}\, \eta$.
+\end{proof}
+
+In 3D that is $\sqrt3\, \eta = 0.87\, h_{\min}$. Below it depends on the
+direction. A film normal to $(1, 1, 0)$ and thinner than $\sqrt2\, \eta$ may
+hold a single plane of nodes, no two of them neighbours in the plane $(x,
+y)$: it is made as separate rods. Flat films were tried by a script (not in
+the repository) in 24 positions, 6 each normal to $(1,0,0)$, $(1,1,0)$,
+$(1,1,1)$ and to random directions:
+\begin{center}
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+  \toprule
+  thickness / $\eta$ & 0.3 & 0.6 & 0.9 & 1.0 & 1.3 & $\ge 1.5$ \\
+  \midrule
+  a film of the phase: stitched, of 24 & 10 & 15 & 13 & 9 & 2 & 0 \\
+  \quad stitched triangles & 2327 & 4403 & 3625 & 2057 & 355 & 0 \\
+  \quad those in cubes with $thin[S] = 0$ & 294 & 343 & 39 & 0 & 0 & 0 \\
+  a gap between two phases: stitched, of 24 & 6 & 6 & 1 & 0 & 0 & 0 \\
+  \quad stitched triangles & 793 & 859 & 26 & 0 & 0 & 0 \\
+  \quad those in cubes with $thin[S] = 0$ & 418 & 455 & 12 & 0 & 0 & 0 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+A film of the phase suffers more than a gap, as the in corners of an
+ambiguous face are kept apart: the rule breaks a thin film and keeps a thin
+gap open. The remeshing works along the edges there are: it stitches no
+separate sheets, and undoes no stitch.
+
+Three counts, summed over the processes over their own leaves and returned with
+the first place of each (none is built yet):
 \begin{itemize}
   \item \textbf{thin:} cubes with an ambiguous face or more than one loop
     ($thin[S]$, algorithm~\ref{alg:cubetable}):
-    two sheets within $\eta$ of each other;
+    two sheets may be close there. It misses some stitches (the table
+    above);
+  \item \textbf{stitched:} simplices with two points $a$, $b$ where
+    $\nabla f (x_a) \cdot \nabla f (x_b) < 0$: on two facing sheets the
+    gradients are opposite. $\nabla f$ by central differences, $2D$
+    evaluations a point, no message. A sheet that turns by more than a right
+    angle within a cube is counted too: it is not resolved either;
   \item \textbf{missed:} cubes of one sign where $f$ has the other at the
     middle of an edge, a face or the cube. Only cubes with $\min |f| \le
     \Lambda \frac{\sqrt D}{2} \eta$ at their corners are tried, as the others
@@ -4364,7 +4427,8 @@ with the Kuhn simplices: a mesh on one process, without remeshing.
   after the remeshing & one process's, bit for bit; $|f|$ at the points at
     round-off; edges in the band; the volume at order 2 \\
   $c$ & \fn{hm\_vof ()} on one process \\
-  a drop, a film, a neck below $\eta$ & the counts \\
+  a drop, a film, a neck below $\eta$; films of $0.3\, \eta$ to $2\, \eta$ at
+    any angle & the counts; none stitched above $\sqrt{D}\, \eta$ \\
   a process that no interface crosses & an empty part, no error \\
   time and memory & a process's, as the processes grow (a run to ask for) \\
   \bottomrule

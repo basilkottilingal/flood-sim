@@ -89,6 +89,9 @@
   .. Collective: depth is the finest level over all the processes, so that
   .. on a distributed tree too each makes the same whole mesh, as
   .. hm_part_new () (hmesh-mpi.h) needs.
+  ..
+  .. hm_tree_lattice_side (): the cells a side of that lattice, 2 m 2^depth,
+  .. the same on every process; 0 if above 2^30. Collective.
   */
 
   #include "hmesh.h"
@@ -126,6 +129,7 @@
                                              uint32_t * const * order,
                                              uint32_t ** remap);
   long                hm_tree_from_function (Hmesh * M, HmFunction f);
+  int                 hm_tree_lattice_side (void);
   uint32_t            hm_tree_locate (Hmesh * M, const double * x);
   double              hm_tree_cell_size (Hmesh * M, const double * x);
 

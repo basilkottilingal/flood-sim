@@ -448,12 +448,13 @@ static double tree_cell_size (const double * x, void * ctx)
 
 /* the cells a side of the lattice f is sampled on: half the finest cell of
    the whole tree, the same on every process (tree_get_depth () is the
-   deepest level held here only). Collective */
-static int lattice_side (void)
+   deepest level held here only) */
+int hm_tree_lattice_side (void)
 {
   int depth = tree_get_depth ();
   tree_reduce (&depth, TREE_INT, TREE_MAX);
-  return 2 * tree_get_block_m () << depth;
+  long n = 2L * tree_get_block_m () << depth;
+  return n <= 1L << 30 ? (int) n : 0;
 }
 
 long hm_tree_from_function (Hmesh * M, HmFunction f)
@@ -462,7 +463,7 @@ long hm_tree_from_function (Hmesh * M, HmFunction f)
     return -1;
   double o[D], h;
   tree_box (o, &h);
-  long added = hm_from_function (M, f, o, h, lattice_side ());
+  long added = hm_from_function (M, f, o, h, hm_tree_lattice_side ());
   if (added < 0 || hm_tree_bind (M))
     return -1;
   return added;
