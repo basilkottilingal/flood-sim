@@ -18,6 +18,24 @@
   ..
   .. On a partitioned mesh the first three refuse (HM_NONE, nothing
   .. changed): only the rounds of the loops tell every owner.
+  ..
+  .. The rounds watched (-DHM_REMESH_TRACE, a partitioned mesh): the
+  .. program defines hm_remesh_trace (), called on every process at the
+  .. same places, to read the mesh and change nothing (tools/remesh-video):
+  ..
+  ..   hm_remesh_trace (P, stage, round, after, k, cand, win)
+  ..     "split", "collapse", "flip"  twice a round: after = 0, this
+  ..                              process's candidates and winners (edges,
+  ..                              k = 1) before the changes; after = 1,
+  ..                              the changes made (cand, win NULL)
+  ..     "colour"                 after = 0 once, the points to colour
+  ..                              (k = 0); after = 1 each round, win the
+  ..                              points coloured by it
+  ..     "smooth", "project"      once a round, win the points moved
+  ..     "refresh"                the held sets rebuilt, a stage's end
+  ..
+  .. Between two rounds the simplices each process owns are the whole
+  .. mesh, each once. Without the flag the calls compile to nothing.
   */
 
   #include "hmesh-remesh.h"
@@ -27,5 +45,13 @@
                         double lmax);
   uint32_t hm_flip (Hmesh * M, uint32_t e);
   int      hm_collapse_point (const Hmesh * M, uint32_t e, double * x);
+
+  #if defined (HM_REMESH_TRACE) && defined (EULERIAN_LAGRANGIAN)
+    #include "hmesh-mpi.h"
+    #include "hmesh-utils.h"
+    void   hm_remesh_trace (HmPart * P, const char * stage, int round,
+                            int after, int k, const Ids * cand,
+                            const Ids * win);
+  #endif
 
 #endif

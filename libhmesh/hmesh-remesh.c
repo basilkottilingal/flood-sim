@@ -23,6 +23,12 @@
   #include "tree.h"
   #include "tree-mpi.h"
   #include "hmesh-mpi-impl.h"
+  /* each round shown to the program (hmesh-remesh-impl.h), or nothing */
+  #ifdef HM_REMESH_TRACE
+    #define HM_TRACE(...) hm_remesh_trace (__VA_ARGS__)
+  #else
+    #define HM_TRACE(...) ((void) 0)
+  #endif
 #endif
 
 
@@ -2554,6 +2560,7 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
     }
     free (send), free (recv);
     hm_touch (M);
+    HM_TRACE (P, adjust ? "smooth" : "project", round, 1, 0, NULL, &win);
     if (replay) {
       free (win.v);
       continue;
@@ -2578,8 +2585,10 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
   }
   free (own.v), free (heard.v), free (round_of);
   hm_part_set_owners (P);
-  if (refresh)
+  if (refresh) {
     bad |= hm_part_refresh (P) != 0;
+    HM_TRACE (P, "refresh", 0, 1, 0, NULL, NULL);
+  }
   free (mark), free (cand), free (K), free (E.v), free (N.v), free (memo);
   free (stirred), free (dirty), free (pick), free (lq);
   if (hm_part_reduce_sum (bad)) {
@@ -2665,6 +2674,7 @@ static int part_colour (HmPart * P, long * recoloured)
       ids_push (&own, v);
   long count = hm_part_reduce_sum ((long) own.n), before = -1;
   P->colour_rounds = 0;
+  HM_TRACE (P, "colour", 0, 0, 0, &own, NULL);
 
   /* the uncoloured, in rounds */
   for (long left = count; left;) {
@@ -2722,6 +2732,7 @@ static int part_colour (HmPart * P, long * recoloured)
       free (send[q].p), free (recv[q].p);
     }
     free (send), free (recv);
+    HM_TRACE (P, "colour", P->colour_rounds - 1, 1, 0, &own, &win);
     uint32_t kept = 0;
     for (uint32_t i = 0; i < own.n; i++)
       if (colour[own.v[i]] == HM_NO_COLOUR)
@@ -3972,6 +3983,7 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax,
       if (wins)
         ids_push (&win, e);
     }
+    HM_TRACE (P, "collapse", round, 0, 1, &own, &win);
     uint64_t * busy = NULL;           /* their regions' global ids */
     uint32_t nbusy = 0;
     for (uint32_t i = 0; i < win.n; i++) {
@@ -4128,6 +4140,7 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax,
       free (ncg), free (busy);
     own_at (P, &changed, &T);
     drop_at (P, &changed, &T);
+    HM_TRACE (P, "collapse", round, 1, 1, NULL, NULL);
 #ifdef HM_REMESH_CHECK
     bad |= check_held_sets (P, np, peer) != 0;
 #endif
@@ -4165,6 +4178,7 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax,
   }
   hm_part_set_owners (P);
   bad |= (P->deferred ? hm_part_compact (P) : hm_part_refresh (P)) != 0;
+  HM_TRACE (P, "refresh", 0, 1, 0, NULL, NULL);
   free (mark), free (memo), free (refused), free (T.v), free (V.v),
     free (S.v), free (changed.v), free (inS), pushes_free (&PS),
     free (K), free (st);
@@ -4421,6 +4435,20 @@ static long part_flip_valence (HmPart * P, int sweeps, int owe,
     HmBuf * rem = calloc ((size_t) np + 1, sizeof (HmBuf));
     HmBuf * ent = calloc ((size_t) np + 1, sizeof (HmBuf));
     Tuples mine = { NULL, 0, 0 };
+#ifdef HM_REMESH_TRACE
+    {                                 /* the winners, before any changes */
+      Ids win = { NULL, 0, 0 };
+      for (uint32_t i = 0; i < own.n; i++) {
+        uint32_t e = own.v[i], n = 0;
+        for (int j = 0; j < 4; j++)
+          n += key_cmp (&tag[quad[e][j]], &K[e]) == 0;
+        if (n == 4)
+          ids_push (&win, e);
+      }
+      HM_TRACE (P, "flip", round, 0, 1, &own, &win);
+      free (win.v);
+    }
+#endif
     for (uint32_t i = 0; i < own.n; i++) {
       uint32_t e = own.v[i], * v = quad[e];
       int wins = 1;
@@ -4489,6 +4517,7 @@ static long part_flip_valence (HmPart * P, int sweeps, int owe,
     own_changed (P, &changed, nmine, 0, &T);
     if (np)                           /* else every top is owned here */
       drop_at (P, &changed, &T);
+    HM_TRACE (P, "flip", round, 1, 1, NULL, NULL);
 
     /* the kept results forgotten at the changed points: every edge of a
        triangle at one (the edges whose quads hold it) */
@@ -4520,6 +4549,7 @@ static long part_flip_valence (HmPart * P, int sweeps, int owe,
   free (VS.s), free (VS.rank);
   hm_part_set_owners (P);
   bad |= (P->deferred ? hm_part_compact (P) : hm_part_refresh (P)) != 0;
+  HM_TRACE (P, "refresh", 0, 1, 0, NULL, NULL);
   free (val), free (kind), free (tag), free (tagged), free (K), free (st),
     free (quad), free (refused), free (T.v), free (changed.v),
     free (pushed.v);
@@ -4724,6 +4754,8 @@ static long part_split_long (HmPart * P, double lmax)
         ids_push (&win, e);
     }
 
+    HM_TRACE (P, "split", round, 0, 1, &own, &win);
+
     /* 3. made here; the records and the closures */
     HmBuf * rec = calloc ((size_t) np + 1, sizeof (HmBuf));
     HmBuf * ent = calloc ((size_t) np + 1, sizeof (HmBuf));
@@ -4854,6 +4886,7 @@ static long part_split_long (HmPart * P, double lmax)
     own_changed (P, &changed, known, known, &T);
     if (np)
       drop_at (P, &changed, &T);
+    HM_TRACE (P, "split", round, 1, 1, NULL, NULL);
 #ifdef HM_REMESH_CHECK
     bad |= check_held_sets (P, np, peer) != 0;
 #endif
@@ -4867,6 +4900,7 @@ static long part_split_long (HmPart * P, double lmax)
   }
   hm_part_set_owners (P);
   bad |= (P->deferred ? hm_part_compact (P) : hm_part_refresh (P)) != 0;
+  HM_TRACE (P, "refresh", 0, 1, 0, NULL, NULL);
   free (mark), free (refused), free (T.v), free (E.v), free (L.v),
     free (inL), free (changed.v);
   if (hm_part_reduce_sum (bad)) {    /* a bug: said on every process */

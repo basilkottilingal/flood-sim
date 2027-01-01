@@ -8,3 +8,4 @@ fig-held3d.tex
 callgraph.dot
 fig-callgraph-legend.tex
 __pycache__/
+gpu-plan.md

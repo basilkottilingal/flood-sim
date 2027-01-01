@@ -15,3 +15,5 @@ libb-amr/*_nodes.csv
 libb-amr/*_latency.csv
 libhmesh/teachme/*
 .papers/*
+.bcv/*
+libhmesh/tools/remesh-video/remesh-video.out/*.webm
