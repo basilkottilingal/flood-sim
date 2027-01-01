@@ -147,25 +147,51 @@
   .. crosses a cell in one step, and c changes only near it:
   ..
   ..   - the cells the interface cuts after the move: exact (hm_vof_box ())
-  ..   - the cells it may have cut before, or touches without a cut now:
-  ..       old c 0 or 1        kept
-  ..       old c in (0, 1)     the exact fraction of a face shared with a
-  ..                           cut cell, which no element crosses (0 or 1):
-  ..                           right however the interface left the cell,
-  ..                           from both sides too (a film, a thread); with
-  ..                           no cut neighbour, old c rounded (c > 1/2),
-  ..                           right when it left by one side
+  ..   - the cells it cut before and not now: the state of a face shared
+  ..     with a cut cell, which no element crosses (0 or 1); with no cut
+  ..     neighbour, the phase the cell's centre had (the interface cannot
+  ..     have passed the centre and left the cell)
   ..   - every other cell: not read, not written
   ..
   .. So the cost is the interface's, not the grid's. c is written in place,
   .. and its ghosts marked stale (ghosts_mark_dirty ()). The tree must not
   .. have changed under c since it was last right (adapt with a prolongation
   .. that keeps the cells away from the interface 0 or 1).
+  ..
+  .. With c = HM_NO_VOF no fraction is computed, and nothing is binned to
+  .. the cells: for a simulation that needs none, or to update c once, after
+  .. the mesh is remeshed as well:
+  ..
+  .. Once a step: mark, change, update
+  .. ---------------------------------
+  ..
+  ..   K = hm_vof_mark (M);           c is right for the mesh as it is
+  ..   manifold_advect (M, uf, HM_NO_VOF, dt, uf_prev, dt_prev);
+  ..   hm_remesh (M, ...);            any change of points and simplices
+  ..   hm_vof_update (M, K, c);       c is right for the mesh as it is now
+  ..
+  ..   hm_vof_mark (M)           the cells the interface may cut, with the
+  ..                             phase of the centre of each one cut; NULL
+  ..                             if m is not D - 1. c is not read
+  ..   hm_vof_update (M, K, c)   c as in the list above, K freed. Returns 0,
+  ..                             or -1 with c not touched: the tree changed
+  ..                             since the mark (then hm_vof ()), K is NULL
+  ..                             or another mesh's, c is HM_NO_VOF
+  ..   hm_vof_mark_free (K)      a mark not used
+  ..
+  .. What the two ask: the interface, at the update, nearer than half a cell
+  .. to every place it passed since the mark (doc/hmesh.tex, "One update a
+  .. step"). HM_ADVECT_CFL keeps the move alone below it; nothing checks the
+  .. remeshing: a time step of 0.4 of a cell leaves it 0.1. A move refused
+  .. leaves the mark good. Both are local on a partitioned mesh, in the
+  .. cells of the process's own leaves, the mesh refreshed (as
+  .. hm_part_advect () and hm_remesh () leave it).
   */
 
   #include "hmesh.h"
 
   #define HM_VOF_EPS 1e-12
+  #define HM_NO_VOF  (-1)              /* in the place of c: no scalar's id */
   #ifndef HM_ADVECT_CFL
     #define HM_ADVECT_CFL 0.5
   #endif
@@ -178,27 +204,29 @@
   int    hm_vof_inside (const Hmesh * M, const double * x,
                         const uint32_t * elem, uint32_t n);
   long   hm_vof (Hmesh * M, scalar c);
+  typedef struct HmVofMark HmVofMark;
+  HmVofMark * hm_vof_mark (Hmesh * M);
+  int    hm_vof_update (Hmesh * M, HmVofMark * K, scalar c);
+  void   hm_vof_mark_free (HmVofMark * K);
   int    manifold_advect (Hmesh * M, face_vector uf, scalar c, double dt,
                           face_vector uf_prev, double dt_prev);
 
   /*
   .. manifold_advect () in three steps, for a partitioned mesh
   .. (hmesh-mpi.h), which moves its own points only and exchanges the
-  .. others' before c is brought up to date:
+  .. others' before c is brought up to date (hm_vof_mark () before the move,
+  .. hm_vof_update () after the exchange):
   ..
   ..   hm_advect_begin (M, uf, dt, uf_prev, dt_prev, which)
   ..       the displacement of each point v with which[v] (all if which is
-  ..       NULL; the others stay), the CFL check, and the cells the
-  ..       interface may cut now; nothing moved yet
+  ..       NULL; the others stay) and the CFL check; nothing moved yet
   ..   hm_advect_status (A)   0, or -1 refused, -2 cannot run
   ..   hm_advect_move (A)     the chosen points moved (hm_touch ())
-  ..   hm_advect_end (A, c)   c brought up to date from the mesh as it is
-  ..                          then (points and simplices may have come and
-  ..                          gone in between; the tree must not have
-  ..                          changed): manifold_advect ()'s result; frees A
-  ..   hm_advect_free (A)     frees A without updating c (after a refusal)
+  ..   hm_advect_end (A)      manifold_advect ()'s result; frees A
+  ..   hm_advect_free (A)     frees A
   ..
-  .. manifold_advect () is the three in a row.
+  .. manifold_advect () is the three in a row, the mark and the update about
+  .. the move.
   */
   typedef struct HmAdvect HmAdvect;
   HmAdvect * hm_advect_begin (Hmesh * M, face_vector uf, double dt,
@@ -206,7 +234,7 @@
                               const char * which);
   int        hm_advect_status (const HmAdvect * A);
   void       hm_advect_move (HmAdvect * A);
-  int        hm_advect_end (HmAdvect * A, scalar c);
+  int        hm_advect_end (HmAdvect * A);
   void       hm_advect_free (HmAdvect * A);
 
   /*
@@ -219,7 +247,8 @@
   ..   HM_PHASE_GHOSTS      the ghosts of uf and uf_prev
   ..   HM_PHASE_LEAVES      the leaves' corners and sizes (the grid)
   ..   HM_PHASE_DISPLACE    each point's displacement and CFL check
-  ..   HM_PHASE_CANDIDATES  the cells the interface may cut before the move
+  ..   HM_PHASE_CANDIDATES  the mark: the cells the interface may cut before
+  ..                        the move, the cut ones' centres
   ..   HM_PHASE_MOVE        the points moved
   ..   HM_PHASE_CUT         the elements binned again, the cut cells' exact
   ..                        fractions

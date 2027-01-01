@@ -14,10 +14,20 @@
 ..   a step of 0.6 of a cell: refused, nothing changed
 ..   a cell far from the interface: neither read nor written
 ..   the edges longer than their cells, counted
+..   hm_vof_mark () and hm_vof_update () around a change of the mesh:
+..     the centres: simplices of many sizes, each alone, the phase it or
+..     the rest, and a sphere; marked, then all taken out of the box: each
+..     cell that was cut gets the phase its centre had (the winding number
+..     of the whole mesh about it, a formula of its own)
+..     a disc (a ball) of 0.3 of a cell about a cell's centre grown to 0.75,
+..     and a hole the same: 1 and 0 (rounding c says the reverse)
+..     HM_NO_VOF: the same points bit for bit, c not written
+..     the tree refined in between: refused, c not written
 */
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 
 #include "tree.h"
@@ -399,12 +409,329 @@ static void test_limits (void)
   tree_destroy ();
 }
 
+/* -------- the mark and the update -------- */
+
+/* the winding number of the mesh about p: 1 inside what its normals leave */
+static double winding (const Hmesh * M, const double * p)
+{
+  double w = 0;
+  hm_foreach (M, D - 1, s) {
+    double a[3][3] = { { 0 } }, l[3] = { 0, 0, 0 };
+    for (int i = 0; i < D; i++)
+      for (int d = 0; d < D; d++) {
+        a[i][d] = M->x[d][hm_vertex (M, D - 1, s, i)] - p[d];
+        l[i] += a[i][d]*a[i][d];
+      }
+#if D == 2
+    w += atan2 (a[0][0]*a[1][1] - a[0][1]*a[1][0],
+                a[0][0]*a[1][0] + a[0][1]*a[1][1]) / (2*M_PI);
+#else
+    double det = 0, dot[3] = { 0, 0, 0 };
+    for (int i = 0; i < 3; i++) {
+      int j = (i + 1) % 3, k = (i + 2) % 3;
+      l[i] = sqrt (l[i]);
+      det += a[0][i] * (a[1][j]*a[2][k] - a[1][k]*a[2][j]);
+      for (int d = 0; d < 3; d++)
+        dot[i] += a[j][d]*a[k][d];
+    }
+    w += 2*atan2 (det, l[0]*l[1]*l[2] + dot[0]*l[0] + dot[1]*l[1] +
+                  dot[2]*l[2]) / (4*M_PI);
+#endif
+  }
+  return w;
+}
+
+/* a closed simplex: x0 and the D points x0 + e[d], the normals out (or in) */
+static void drop (Hmesh * M, const double * x0, const double (* e)[3], int in)
+{
+  uint32_t p[D + 1];
+  double det = e[0][0]*e[1][1] - e[0][1]*e[1][0];
+#if D == 3
+  det = e[2][2]*det + e[2][0]*(e[0][1]*e[1][2] - e[0][2]*e[1][1]) -
+    e[2][1]*(e[0][0]*e[1][2] - e[0][2]*e[1][0]);
+#endif
+  for (int k = 0; k <= D; k++) {
+    double x[3] = { 0, 0, 0 };
+    for (int d = 0; d < D; d++)
+      x[d] = x0[d] + (k ? e[k - 1][d] : 0);
+    p[k] = hm_vertex_add (M, x);
+  }
+  for (int k = 0; k <= D; k++) {
+    uint32_t w[D];
+    int n = 0;
+    for (int j = 0; j <= D; j++)
+      if (j != k)
+        w[n++] = p[j];
+    if ((k + (det < 0) + in) % 2) {
+      uint32_t t = w[0];
+      w[0] = w[1], w[1] = t;
+    }
+    hm_add (M, D - 1, w);
+  }
+}
+
+static double uniform (void)
+{
+  return rand () / (double) RAND_MAX;
+}
+
+/* cells and their c, listed by a loop (one thread, one process) */
+static double (* cuts)[4];
+static int ncut, cutcap;
+
+static void cut_add (double x, double y, double z, double v)
+{
+  if (ncut == cutcap) {
+    cutcap = cutcap ? 2*cutcap : 1024;
+    cuts = realloc (cuts, (size_t) cutcap * sizeof (*cuts));
+  }
+  cuts[ncut][0] = x, cuts[ncut][1] = y, cuts[ncut][2] = z;
+  cuts[ncut++][3] = v;
+}
+
+/* the mesh marked, taken out of the box, c updated: the centres' phases in
+   the cells it cut, nothing written elsewhere. in: 1 for holes; the cells
+   and those in the phase added up in in[1], in[2] */
+static int marked (Hmesh * M, scalar c, int * in)
+{
+  scalar was = scalar_new ();
+  foreach ()
+    was[] = c[] = 0.5;                 /* no phase: a cell not marked */
+  HmVofMark * K = hm_vof_mark (M);
+  double * x = positions (M);
+  for (int d = 0; d < D; d++)
+    hm_foreach (M, 0, v)
+      M->x[d][v] += 10;
+  hm_touch (M);
+  int r = hm_vof_update (M, K, c), bad = 0, n = 0, full = 0;
+  for (int d = 0; d < D; d++)
+    hm_foreach (M, 0, v)
+      M->x[d][v] = x[3*v + (uint32_t) d];
+  hm_touch (M);
+  free (x);
+  CHECK (r == 0, "the mark's update: %d", r);
+  hm_vof (M, was);
+  ncut = 0;
+  foreach () {
+    int cut = was[] > 0 && was[] < 1;
+    cut |= sizeof (Real) == sizeof (float) && c[] != 0.5;
+    if (cut || c[] != 0.5)
+#if D == 2
+      cut_add (x, y, 0, cut ? c[] : 2);
+#else
+      cut_add (x, y, z, cut ? c[] : 2);
+#endif
+  }
+  for (int i = 0; i < ncut; i++) {
+    /* not cut, and written. With c in single precision a cell with a tiny
+       hole or drop reads 1 or 0 there: its phase is checked instead */
+    if (cuts[i][3] == 2) {                   /* not cut, and written */
+      bad++;
+      continue;
+    }
+    /* a hole alone: outside it 0 is the phase, inside -1 is not */
+    double w = winding (M, cuts[i]);
+    int want = in && in[0] ? w > -0.5 : w > 0.5;
+    bad += cuts[i][3] != want, full += want, n++;
+  }
+  CHECK (bad == 0 && n > 0, "centres: %d of %d cells wrong", bad, n);
+  if (in)
+    in[1] += n, in[2] += full;
+  scalar_free (was);
+  return n;
+}
+
+static void test_mark (void)
+{
+  tree (3, 4);
+  refine_half (D == 2 ? 2 : 1);
+  scalar c = scalar_new (), c2 = scalar_new ();
+  double h = cell_min ();
+  int sum[2][3] = { { 0, 0, 0 }, { 1, 0, 0 } };
+  for (int trial = 0; trial < (D == 2 ? 40 : 4); trial++)
+    for (int hole = 0; hole < 2; hole++) {
+      Hmesh * M = hmesh_new (D - 1);
+      int a = D == 2 ? 3 : 2, side = 1 << a;         /* a side, apart */
+      for (int i = 0; i < 1 << (a * D); i++) {
+        double x0[3], e[3][3] = { { 0 } }, size = pow (10, -4*uniform ());
+        for (int d = 0; d < D; d++)
+          x0[d] = (((i >> (a * d)) & (side - 1)) + 0.4 + 0.2*uniform ()) / side;
+        for (int k = 0; k < D; k++)
+          for (int d = 0; d < D; d++)
+            e[k][d] = 1.5 * h * size * ((k == d) + 0.8*uniform () - 0.4);
+        drop (M, x0, (const double (*)[3]) e, hole);
+      }
+      marked (M, c, sum[hole]);
+      hmesh_free (M);
+    }
+  Hmesh * M = hmesh_new (D - 1);
+  hm_tree_from_function (M, ball);
+  int n = marked (M, c, NULL);
+  printf ("the mark: %d cells with a drop, %d the centre in; %d with a hole, "
+          "%d in; a ball, %d cells\n", sum[0][1], sum[0][2], sum[1][1],
+          sum[1][2], n);
+
+  /* without c: the same points, c not written */
+  set_field (0.3, 0.2, 0.1, 1, 0);
+  face_vector uf;
+  fill (uf, 1.);
+  Hmesh * N = hmesh_new (D - 1);
+  hm_tree_from_function (N, ball);
+  hm_vof (M, c);
+  foreach ()
+    c2[] = c[];
+  int r = manifold_advect (M, uf, HM_NO_VOF, 0.3 * h, uf, 0.);
+  double e = 0;
+  foreach (reduction (max:e))
+    e = fmax (e, fabs (c[] - c2[]));
+  CHECK (r == manifold_advect (N, uf, c2, 0.3 * h, uf, 0.) && r >= 0 &&
+         e == 0, "HM_NO_VOF: %d, c off by %g", r, e);
+  int diff = 0;
+  for (int d = 0; d < D; d++)
+    hm_foreach (M, 0, v)
+      diff += hm_x (M, d)[v] != hm_x (N, d)[v];
+  CHECK (diff == 0, "HM_NO_VOF: %d coordinates differ", diff);
+  hmesh_free (N);
+
+  /* the tree changed in between; a mark of another mesh, none */
+  hm_vof (M, c);
+  HmVofMark * K = hm_vof_mark (M);
+  CHECK (hm_vof_update (M, K, HM_NO_VOF) == -1, "updated no scalar");
+  CHECK (hm_vof_update (M, NULL, c) == -1, "updated without a mark");
+  K = hm_vof_mark (M);
+  tree_refine (tree_caches ()->leaves[tree_caches ()->nleaves - 1].p);
+  foreach ()
+    c2[] = c[];
+  CHECK (hm_vof_update (M, K, c) == -1, "updated on a changed tree");
+  e = 0;
+  foreach (reduction (max:e))
+    e = fmax (e, fabs (c[] - c2[]));
+  CHECK (e == 0, "a changed tree: c written, off by %g", e);
+  hmesh_free (M);
+  free (cuts);
+  scalar_free (c), scalar_free (c2);
+  tree_destroy ();
+}
+
+/* a small polygon (an octahedron divided) about a cell's centre, grown */
+static void test_grown (void)
+{
+  for (int hole = 0; hole < 2; hole++) {
+    tree (3, 4);
+    double h = 1. / 32, xc[3] = { 16.5*h, 16.5*h, 16.5*h };
+    scalar c = scalar_new (), c2 = scalar_new ();
+    Hmesh * M = hmesh_new (D - 1);
+#if D == 2
+    uint32_t p[32];
+    for (int i = 0; i < 32; i++) {
+      double t = 2*M_PI*i/32;
+      p[i] = hm_vertex_add (M, (double []) { xc[0] + 0.3*h*cos (t),
+                                             xc[1] + 0.3*h*sin (t) });
+    }
+    for (int i = 0; i < 32; i++) {
+      uint32_t a = p[i], b = p[(i + 1) % 32];
+      hm_add (M, 1, hole ? (uint32_t []) { b, a } : (uint32_t []) { a, b });
+    }
+#else
+    enum { N = 8 };                    /* each face of the octahedron */
+    static uint32_t id[2*N + 1][2*N + 1][2*N + 1];
+    memset (id, 0xff, sizeof (id));
+    for (int s = 0; s < 8; s++)
+      for (int i = 0; i < N; i++)
+        for (int j = 0; i + j < N; j++)
+          for (int up = 0; up < 2; up++) {
+            if (up && i + j > N - 2)
+              continue;
+            int t[3][2] = { { i + up, j }, { i + 1, j + up },
+                            { i, j + 1 } };
+            if (up)
+              t[0][0] = i + 1, t[0][1] = j, t[1][0] = i + 1, t[1][1] = j + 1;
+            uint32_t w[3];
+            for (int k = 0; k < 3; k++) {
+              int n[3] = { t[k][0], t[k][1], N - t[k][0] - t[k][1] };
+              double x[3], l = 0;
+              for (int d = 0; d < 3; d++) {
+                n[d] *= s >> d & 1 ? -1 : 1;
+                l += n[d]*n[d];
+              }
+              uint32_t * v = &id[n[0] + N][n[1] + N][n[2] + N];
+              for (int d = 0; d < 3; d++)
+                x[d] = xc[d] + 0.3*h*n[d]/sqrt (l);
+              if (*v == HM_NONE)
+                *v = hm_vertex_add (M, x);
+              w[k] = *v;
+            }
+            int odd = (s & 1) ^ (s >> 1 & 1) ^ (s >> 2 & 1);
+            if (odd ^ hole) {
+              uint32_t q = w[0];
+              w[0] = w[1], w[1] = q;
+            }
+            hm_add (M, 2, w);
+          }
+#endif
+    hm_vof (M, c);
+    /* hm_vof () leaves the rest of the domain by the closest cut cells */
+    face_vector uf;
+    foreach_face_x ()
+      uf.x[] = (Real) (x - xc[0]);
+    foreach_face_y ()
+      uf.y[] = (Real) (y - xc[1]);
+#if D == 3
+    foreach_face_z ()
+      uf.z[] = (Real) (z - xc[2]);
+#endif
+    double before = 0, after = 0;
+#if D == 2
+    foreach (reduction (+:before))
+      if (fabs (x - xc[0]) < 0.1*h && fabs (y - xc[1]) < 0.1*h)
+        before += c[];
+#else
+    foreach (reduction (+:before))
+      if (fabs (x - xc[0]) < 0.1*h && fabs (y - xc[1]) < 0.1*h &&
+          fabs (z - xc[2]) < 0.1*h)
+        before += c[];
+#endif
+    double scale = D == 2 ? 2.5 : 3.1;  /* past the cell's corners in 2D */
+    HmVofMark * K = hm_vof_mark (M);
+    int r = 0;
+    if (D == 2)
+      r = manifold_advect (M, uf, HM_NO_VOF, scale - 1, uf, 0.);
+    else {                             /* the corners are 0.87 h away */
+      for (int d = 0; d < D; d++)
+        hm_foreach (M, 0, v)
+          M->x[d][v] = xc[d] + scale * (M->x[d][v] - xc[d]);
+      hm_touch (M);
+    }
+    CHECK (r >= 0 && hm_vof_update (M, K, c) == 0, "grown: %d", r);
+#if D == 2
+    foreach (reduction (+:after))
+      if (fabs (x - xc[0]) < 0.1*h && fabs (y - xc[1]) < 0.1*h)
+        after += c[];
+#else
+    foreach (reduction (+:after))
+      if (fabs (x - xc[0]) < 0.1*h && fabs (y - xc[1]) < 0.1*h &&
+          fabs (z - xc[2]) < 0.1*h)
+        after += c[];
+#endif
+    double e = against_vof (M, c, c2);
+    CHECK (after == !hole && e < tol_c, "a %s grown: the cell %g, then %g, "
+           "c off by %g", hole ? "hole" : "ball", before, after, e);
+    printf ("a %s grown past its cell: %.3f, then %g, c off hm_vof () by "
+            "%.2g\n", hole ? "hole" : "ball", before, after, e);
+    hmesh_free (M);
+    scalar_free (c), scalar_free (c2);
+    tree_destroy ();
+  }
+}
+
 int main (void)
 {
   test_steps ();
   test_order ();
   test_thread ();
   test_limits ();
+  test_mark ();
+  test_grown ();
   if (fails)
     printf ("%d failed\n", fails);
   else

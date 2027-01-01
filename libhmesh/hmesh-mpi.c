@@ -1280,6 +1280,7 @@ int hm_part_advect (HmPart * P, face_vector uf, scalar c, double dt,
         put (&sendlist[i], &v, sizeof (uint32_t));
   }
   free (memo);
+  HmVofMark * K = c < 0 ? NULL : hm_vof_mark (M);
   hm_advect_move (A);
 
   /* S2: the new positions to the peers, exact */
@@ -1379,8 +1380,9 @@ int hm_part_advect (HmPart * P, face_vector uf, scalar c, double dt,
      now */
   bad += refresh (P);
   save_K (P);
-  int longer = hm_advect_end (A, c);
-  (void) longer;
+  if (K)
+    hm_vof_update (M, K, c);
+  hm_advect_free (A);
   long own_long = 0;
   if (m >= 1) {
     const int32_t * o = owners (P, 1);

@@ -9,7 +9,11 @@
 #   test_clip.c    the mesh cut to a box (hm_clip ())
 #   test_vof.c     volume fractions from the manifold (hm_vof ()), 2D, 3D
 #   test_implicit.c  the interface f = 0 (hm_from_function ()), 2D, 3D
-#   test_advect.c  the manifold moved and c updated (manifold_advect ())
+#   test_advect.c  the manifold moved and c updated (manifold_advect ());
+#                  hm_vof_mark () and hm_vof_update ()
+#   test_vof_step.c  a step moved and remeshed, c updated once after both:
+#                  against hm_vof () on one process (double and float),
+#                  then one process's on 2-4 (-D_MPI)
 #   test_threads.c manifold_advect (), hm_smooth (), hm_project (),
 #                  hm_vof () on OpenMP threads: the hash of every bit
 #                  equal to a build without OpenMP (2 and 4 threads; 4
@@ -199,6 +203,12 @@ for d in 2 3; do
     runenv="MPI_FORK_NP=8 HM_REF=$dir/ref-${d}D"
     run "partition, 8 processes" $d tests/test_part.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
   fi
+  for np in 1 2 3 4; do
+    runenv="MPI_FORK_NP=$np HM_REF=$dir/stepref-${d}D"   # 1 process writes it
+    run "one c update a step, $np processes" $d tests/test_vof_step.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
+  done
+  runenv="MPI_FORK_NP=1"
+  run "one c update a step, float" $d tests/test_vof_step.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san -DBAMR_SINGLE
   for np in 1 2 3 4; do
     runenv="MPI_FORK_NP=$np HM_OUT_REF=$dir/outref-${d}D"   # 1 process writes it
     run "partitioned output, $np processes" $d tests/test_part_output.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san

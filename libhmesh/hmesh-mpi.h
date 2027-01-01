@@ -92,8 +92,9 @@
   ..       hm_simplex_keys (), without the cache); the cache kept
   ..       (hm_tree_compact_order ()); the map again; c brought up to
   ..       date from the
-  ..       mesh as it is then (hm_advect_end ()), in the cells of the
-  ..       process's own leaves
+  ..       mesh as it is then (hm_vof_update (), marked before S1's move),
+  ..       in the cells of the process's own leaves; not touched if c is
+  ..       HM_NO_VOF
   .. Returns manifold_advect ()'s values: -1 refused, -2 cannot run, else
   .. the owned edges longer than their cells, over every process; -3 if a
   .. message could not be applied (a bug).

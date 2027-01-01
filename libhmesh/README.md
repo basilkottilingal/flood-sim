@@ -122,7 +122,8 @@ top simplices alone.
 | `hm_clip (M, origin, size)`, `hm_tree_clip (M)` | the mesh cut to the box, which then holds |
 | `hm_domain_faces (M, k, s)`, `hm_half_on_domain (M, k, h)` | the faces of the box a simplex, or a boundary half's facet, lies on |
 | `hm_vof (M, c)` | the volume fraction of every leaf cell in the scalar `c` (`m = D - 1`) |
-| `manifold_advect (M, uf, c, dt, uf_prev, dt_prev)` | the points moved by a face velocity, `c` updated near the interface |
+| `manifold_advect (M, uf, c, dt, uf_prev, dt_prev)` | the points moved by a face velocity, `c` updated near the interface; no `c` with `HM_NO_VOF` |
+| `hm_vof_mark (M)`, `hm_vof_update (M, K, c)`, `hm_vof_mark_free (K)` | `c` updated once after any change of the mesh: marked before, updated after |
 | `hm_tree_locate (M, x)`, `hm_tree_cell_size (M, x)` | the leaf at a point, and its cell size |
 | `hm_from_function (M, f, lo, size, n)`, `hm_tree_from_function (M, f)` | the interface f = 0 of `f (x, y)` or `f (x, y, z)` |
 | `hm_set_cell_size`, `hm_edge_fits`, `hm_long_edges` | with `-DEULERIAN_LAGRANGIAN`: edges shorter than the cells |
@@ -424,13 +425,36 @@ crosses a cell in one step, and `c` changes only near it:
 | cells | new c |
 |---|---|
 | cut after the move | exact (F2V) |
-| cut before, or touched now without a cut, old c 0 or 1 | kept |
-| the same, old c in (0, 1) | the exact fraction of a face shared with a cut cell (0 or 1: no element crosses it); with no cut neighbour, old c rounded |
+| cut before and not now | the state of a face shared with a cut cell (0 or 1: no element crosses it); with no cut neighbour, the phase its centre had before |
 | every other cell | neither read nor written |
 
 The face check makes the update right however the interface left a cell,
-including from both sides at once (a thread widening, a film). Rounding old
-c is right only when it left through one side.
+including from both sides at once (a thread widening, a film). So does the
+centre: an interface that passed it and moved less than half a cell is still
+in the cell.
+
+**Without `c`.** `HM_NO_VOF` in the place of `c` skips all of it: nothing is
+binned to the cells, no fraction computed.
+
+**Once a step, after the remeshing too.** `hm_remesh ()` moves the surface a
+little and knows no `c`. Mark before, update after both:
+
+```c
+HmVofMark * K = hm_vof_mark (M);       /* c right for the mesh as it is */
+manifold_advect (M, uf, HM_NO_VOF, dt, uf_prev, dt_prev);
+hm_remesh (M, L, 1, 0, NULL);
+hm_vof_update (M, K, c);               /* c right again; K freed */
+```
+
+- The mark holds the phase of the centre of each cell the interface cuts, in
+  a list, not a scalar. It is made afresh each step.
+- The update returns -1, `c` not written, if the tree changed in between:
+  adapt or repartition before the mark or after the update.
+- The move and the remeshing together must keep the surface within half a
+  cell. The CFL check bounds the move alone; take 0.4 of a cell or less, to
+  leave the remeshing 0.1. Nothing checks the remeshing.
+- The same on a partitioned mesh, with `hm_part_advect ()`: no message added.
+- The algorithms and the proof: `doc/hmesh.tex`, 9.4.
 
 The cost is the interface's, not the grid's. `c` is written in place and its
 ghosts marked stale. If the tree adapted in between, `c` must have been
@@ -449,12 +473,20 @@ Tested (`tests/test_advect.c`, 2D and 3D, double and float):
 | 0.6 of a cell in one step | refused: no point moved, c unchanged |
 | a far cell set to 0.25 | still 0.25: neither read nor written |
 | stretched until edges outgrow their cells | the count returned is the count |
+| simplices of 1e-4 to 1 times 1.5 cells, each alone, the phase it or the rest, and a ball: marked, then the mesh taken out of the box | each of the 8870 cells cut gets the phase its centre had, by the winding number of the mesh |
+| a ball of 0.3 of a cell grown past its cell, and a hole | 1 and 0 (c was 0.28 and 0.72 in 2D), c equal to `hm_vof ()` |
+| `HM_NO_VOF` | the same points bit for bit, c not written |
+| the tree changed between mark and update | refused, c not written |
+| `tests/test_vof_step.c`: mark, move, remesh, update, 40 steps (8 in 3D) | c equal to `hm_vof ()` after every step; to 3e-16 of one process's on 2, 3, 4, a repartition halfway |
 
-Three bugs made on purpose are caught:
+Bugs made on purpose, all caught:
 - no face check, rounding only: the thread's column comes out 0;
 - the cells the interface left not updated: c is off by 0.03 after one step;
 - the face interpolation shifted by half a cell: the points are off by
-  4e-5.
+  4e-5;
+- the centre's phase inverted, its sub-boxes not mirrored, or the old c
+  rounded in its place: the centres' test;
+- no check that the tree is the mark's.
 
 ## In the tree (hmesh-tree.h)
 
@@ -1586,6 +1618,7 @@ only in the tests (a scan of the headers against the library's `.c` files,
 | `hm_tree_from_function (M, f)` or `hm_tree_clip (M)` | to make the mesh in the tree, or cut one made elsewhere to its box; both bind it (`hm_tree_bind ()`) | no box: `hm_output ()` refuses, `manifold_advect ()` cannot run (-2) |
 | `hm_vof (M, c)` | once, before the first step: `c` from scratch | `manifold_advect ()` updates a `c` that is not this mesh's: wrong fractions, silently |
 | `manifold_advect (M, uf, c, dt, uf_prev, dt_prev)` | each step, one process | (the step) |
+| `hm_vof_mark (M)` before the step, `hm_vof_update (M, K, c)` after `hm_remesh ()` | each step that remeshes, if `c` is wanted; `HM_NO_VOF` given to the step | `c` is the mesh's before the remeshing: a cell it leaves keeps an old fraction, silently |
 | `hm_remesh (M, L, ...)` (or `hm_split_long`, `hm_collapse_short`, `hm_flip_valence`, `hm_smooth`, `hm_project` by hand) | after every step: an edge may come out of a step longer than its cell, and the next step assumes none is | the next steps run with edges longer than their cells, which `c`'s update assumes away (an element then reaches cells beyond its neighbours): `manifold_advect ()` only reports them, in its return value |
 | `hm_part_new (M)`, then `hm_part_distribute (P)` ... `hm_part_free (P)` | after `tree_mpi_partition ()`; the new sets `M->part` | no partition: each process keeps the whole mesh; `hm_output ()` and `hm_restart ()` stay one-process |
 | `hm_part_advect (P, uf, c, dt, uf_prev, dt_prev)` | each step, on every process (collective) | (the step) |
@@ -1611,8 +1644,11 @@ manifold (D - 1);
 hm_tree_from_function (hmesh, f);   /* bound to the tree */
 hm_vof (hmesh, c);
 for (step ...) {
-  if (manifold_advect (hmesh, uf, c, dt, uf_prev, dt_prev) > 0)
-    hm_remesh (hmesh, L, 3, 1, NULL);
+  HmVofMark * K = hm_vof_mark (hmesh);
+  if (manifold_advect (hmesh, uf, HM_NO_VOF, dt, uf_prev, dt_prev) < 0)
+    break;                          /* refused: dt too long */
+  hm_remesh (hmesh, L, 3, 1, NULL);
+  hm_vof_update (hmesh, K, c);      /* c for the mesh moved and remeshed */
   if (adapt) adapt_wavelet (...);   /* one process: nothing to tell */
 }
 hm_output (hmesh, "end", fields, n);
@@ -1630,13 +1666,15 @@ tree_mpi_partition (NULL);
 HmPart * P = hm_part_new (hmesh);
 hm_part_distribute (P);
 for (step ...) {
-  hm_part_advect (P, uf, c, dt, uf_prev, dt_prev);
+  HmVofMark * K = hm_vof_mark (hmesh);
+  if (hm_part_advect (P, uf, HM_NO_VOF, dt, uf_prev, dt_prev) < 0)
+    break;
+  hm_remesh (hmesh, L, 3, 1, NULL); /* collective */
+  hm_vof_update (hmesh, K, c);
   if (adapt) {
     adapt_wavelet (...);
     hm_part_tree_changed (P);       /* owed: nothing else makes it */
   }
-  /* no remeshing yet on a partitioned mesh: designed in doc/hmesh.tex
-     (remeshing in rounds), not written */
 }
 hm_output (hmesh, "end", fields, n);  /* collective */
 hm_part_free (P);
@@ -1731,17 +1769,12 @@ else in memory.
 
 ## Next
 
-- **A vacated cell's fraction from its centre.** `manifold_advect ()`
-  sets a cell the interface has left, with no cut neighbour, to its old
-  c rounded. That is exact only for lambda < (1 - 2^(-1/D)) / 2 (0.25,
-  0.146, 0.103 in 1, 2, 3D) or when the side away from the centre is
-  convex; at lambda = 0.45 an expanding disc goes from c = 0.28 to 1,
-  and rounding gives 0. The old phase of the cell's centre is exact for
-  any lambda < 1/2 where the cells around have the cell's size
-  (`doc/hmesh.tex`, 9.3, proposition "a vacated cell"). To do: the
-  centre's side at t^n (`hm_vof_inside` on the old positions, or the
-  old c of the cell when it was 0 or 1), and a test with the expanding
-  disc.
+- **`c` after the remeshing, its limit.** `hm_vof_update ()` is right if the
+  move and the remeshing together keep the surface within half a cell;
+  nothing measures how far `hm_remesh ()` takes it. At a level jump the
+  centre is not assured, and a cell with no cut neighbour may be wrong.
+- **The mark's cost** is not measured; the table of `manifold_advect ()`'s
+  phases is from before it.
 - **Remeshing a partitioned mesh, the rest** (splits, flips, collapses
   and the moves are built; decided: one API, the same as one process bit
   for bit, candidates announced, keys of length classes and position

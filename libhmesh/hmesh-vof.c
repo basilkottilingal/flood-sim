@@ -224,9 +224,11 @@ static int by_x (const void * a, const void * b)
 .. The length of the phase on [0, 1], from the crossings: sum of s x, plus 1
 .. if the end 1 is in the phase, which the last crossing that does not
 .. cancel tells (s < 0: the phase lies after it). Unknown if every crossing
-.. cancels (the curve only touches): wholly in or out.
+.. cancels (the curve only touches): wholly in or out. corner: the state of
+.. that end, -1 if unknown.
 */
-static inline double line_measure (Crossing * p, int n, int * known)
+static inline double line_measure (Crossing * p, int n, int * known,
+                                   int * corner)
 {
   qsort (p, (size_t) n, sizeof (Crossing), by_x);
   double v = 0;
@@ -241,6 +243,7 @@ static inline double line_measure (Crossing * p, int n, int * known)
       end = net < 0;
     i = j;
   }
+  *corner = end;
   if (end < 0) {
     *known = 0;
     return 0.;
@@ -285,8 +288,12 @@ static int far_state (double n, double v, double w)
 .. edges on the face, not on its edges) each give nu_b mid_b, nu its normal
 .. in the face (the piece's normal projected) times its length; plus the
 .. length on the face's edge u_b = 1, from the traces' ends on it.
+..
+.. corner: the state of the face's corner where the other axes are 1, from
+.. the lowest of the edge and the face that is reached; -1 if neither is.
 */
-static double face_measure (const Pieces * S, int a, int s, int * known)
+static double face_measure (const Pieces * S, int a, int s, int * known,
+                            int * corner)
 {
   Crossing p[CROSSINGS_MAX];
   int np = 0;
@@ -301,10 +308,10 @@ static double face_measure (const Pieces * S, int a, int s, int * known)
           sign (P->A[b]) && np < CROSSINGS_MAX)
         p[np++] = (Crossing) { P->u[k][b], sign (P->A[b]) };
   }
-  return line_measure (p, np, known);
+  return line_measure (p, np, known, corner);
 #elif D == 1
   (void) S, (void) a, (void) s, (void) p, (void) np;
-  *known = 0;                          /* no manifold of dimension 0 here */
+  *known = 0, *corner = -1;            /* no manifold of dimension 0 here */
   return 0.;
 #else
   int b = (a + 1) % 3, c = (a + 2) % 3, traces = 0;
@@ -338,18 +345,21 @@ static double face_measure (const Pieces * S, int a, int s, int * known)
     }
   }
   int kl;
-  double L = line_measure (p, np, &kl);
+  double L = line_measure (p, np, &kl, corner);
   *known = traces > 0 || kl;
-  if (kl)
-    v += L;
-  else                                 /* the edge, whole: F_v */
-    v += far_state (n, v, w);
+  if (!kl) {                           /* the edge, whole: F_v */
+    L = far_state (n, v, w);
+    if (traces)
+      *corner = L > 0;
+  }
+  v += L;
   return v < 0 ? 0 : v > 1 ? 1 : v;
 #endif
 }
 
-/* the fraction of the box: the pieces along x, plus its face x = 1 */
-static double box_measure (const Pieces * S, int * known)
+/* the fraction of the box: the pieces along x, plus its face x = 1;
+   corner: the state of the corner (1, ..., 1), -1 if unknown */
+static double box_measure (const Pieces * S, int * known, int * corner)
 {
   double v = 0, n = 0, w = 0;          /* far_state ()'s sums */
   int pieces = 0;
@@ -360,15 +370,16 @@ static double box_measure (const Pieces * S, int * known)
       pieces++;
     }
   if (!pieces) {
-    *known = 0;
+    *known = 0, *corner = -1;
     return 0.;
   }
   int kf;
-  double F = face_measure (S, 0, 1, &kf);
-  if (kf)
-    v += F;
-  else                                 /* the face, whole: F_v */
-    v += far_state (n, v, w);
+  double F = face_measure (S, 0, 1, &kf, corner);
+  if (!kf) {                           /* the face, whole: F_v */
+    F = far_state (n, v, w);
+    *corner = F > 0;
+  }
+  v += F;
   *known = 1;
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
@@ -381,7 +392,8 @@ static double vof_box (const Hmesh * M, const double * lo, double h,
                        Pieces * S)
 {
   pieces_of (M, lo, h, elem, n, S);
-  return box_measure (S, known);
+  int corner;
+  return box_measure (S, known, &corner);
 }
 
 static double vof_face (const Hmesh * M, const double * lo, double h,
@@ -389,7 +401,8 @@ static double vof_face (const Hmesh * M, const double * lo, double h,
                         int * known, Pieces * S)
 {
   pieces_of (M, lo, h, elem, n, S);
-  return face_measure (S, a, s, known);
+  int corner;
+  return face_measure (S, a, s, known, &corner);
 }
 
 static Pieces scratch;
@@ -527,6 +540,64 @@ int hm_vof_inside (const Hmesh * M, const double * x, const uint32_t * elem,
   if (in < 0)
     return -1;
   return dmin == 0 ? 1 : in;
+}
+
+/* -------- the phase of a box's centre -------- */
+
+/* the pieces mirrored along d: u_d -> 1 - u_d */
+static void mirror (Pieces * S, int d)
+{
+  for (int i = 0; i < S->n; i++) {
+    Piece * P = &S->p[i];
+    for (int k = 0; k < P->n; k++) {
+      int lo = P->f[k] >> (2 * d) & 1, hi = P->f[k] >> (2 * d + 1) & 1;
+      P->u[k][d] = 1. - P->u[k][d];
+      P->f[k] = (P->f[k] & ~(3 << (2 * d))) | lo << (2 * d + 1) |
+        hi << (2 * d);
+    }
+    P->A[d] = -P->A[d];
+    P->c[d] = 1. - P->c[d];
+  }
+}
+
+/*
+.. The phase (0 or 1) of the centre of the box [lo, lo + h]^D, -1 if no
+.. element cuts the box. The centre is a corner of each of the 2^D boxes of
+.. half the size: turned to be the corner (1, ..., 1) of one the interface
+.. cuts, box_measure () gives its state (doc/hmesh.tex, "The phase of the
+.. centre"). The first tried holds the centroid of a piece, so that one is
+.. enough unless the piece lies in the planes between them. Means nothing
+.. if the interface passes through the centre itself.
+*/
+static int centre_phase (const Hmesh * M, const double * lo, double h,
+                         const uint32_t * elem, uint32_t n, Pieces * S)
+{
+  pieces_of (M, lo, h, elem, n, S);
+  int first = -1;
+  for (int i = 0; i < S->n && first < 0; i++)
+    if (!S->p[i].on_face) {
+      first = 0;
+      for (int d = 0; d < D; d++)
+        first |= (S->p[i].c[d] > 0.5) << d;
+    }
+  if (first < 0)
+    return -1;
+  double x[3] = { 0, 0, 0 };
+  for (int b = 0; b < 1 << D; b++) {
+    int q = first ^ b, known, corner;
+    for (int d = 0; d < D; d++)
+      x[d] = lo[d] + (q >> d & 1 ? 0.5 * h : 0.);
+    pieces_of (M, x, 0.5 * h, elem, n, S);
+    for (int d = 0; d < D; d++)
+      if (q >> d & 1)
+        mirror (S, d);
+    box_measure (S, &known, &corner);
+    if (corner >= 0)
+      return corner;
+  }
+  for (int d = 0; d < D; d++)
+    x[d] = lo[d] + 0.5 * h;
+  return hm_vof_inside (M, x, elem, n) > 0;
 }
 
 /* -------- on the tree -------- */
@@ -1105,7 +1176,7 @@ long hm_vof (Hmesh * M, scalar c)
   return left;
 }
 
-/* -------- manifold_advect () -------- */
+/* -------- c brought up to date near the interface -------- */
 
 /* the value of cell cc (interior, i fastest) of leaf q in a scalar's block:
    the leaf's node from the tree's list, its block, the cell's index in it;
@@ -1209,7 +1280,8 @@ static void step (const Grid * G, const double * x, double s,
 struct CellMap {
   uint64_t * key;
   double   * f;
-  uint8_t  * st;             /* 0 a candidate, 1 cut (f exact) */
+  uint8_t  * st;             /* 0 touched, 1 cut (f its fraction; in a
+                                mark the phase of its centre) */
   size_t     n, * first;
   uint32_t   ncell;
 };
@@ -1261,13 +1333,19 @@ static void map_from (CellMap * C, const Grid * G, const Work * W,
   }
 }
 
-/* the cells, recorded: grid_cells () gives them back in order */
-static void visit_candidate (Grid * G, uint32_t q, uint32_t cc,
-                             const uint32_t * elem, uint32_t n, void * ctx,
-                             Work * W)
+/* the cells, recorded: grid_cells () gives them back in order. Before a
+   change, the phase of the centre of each cell cut, of this process's */
+static void visit_mark (Grid * G, uint32_t q, uint32_t cc,
+                        const uint32_t * elem, uint32_t n, void * ctx,
+                        Work * W)
 {
-  (void) elem, (void) n, (void) ctx;
-  rec_push (&W->out, (uint64_t) q * G->ncell + cc, 0., 0);
+  (void) ctx;
+  if (!own_leaf (q))
+    return;
+  double lo[3], h;
+  cell_box (G, q, cc, lo, &h);
+  int in = centre_phase (G->M, lo, h, elem, n, &W->S);
+  rec_push (&W->out, (uint64_t) q * G->ncell + cc, in > 0, in >= 0);
 }
 
 static void visit_cut (Grid * G, uint32_t q, uint32_t cc,
@@ -1325,10 +1403,110 @@ static void phase_mark (int p)
 #define HM_PHASE(p)
 #endif
 
+struct HmVofMark {
+  Hmesh    * M;
+  Grid       G;              /* the leaves */
+  CellMap    cells;
+  unsigned   tree;           /* tree_generation */
+};
+
+HmVofMark * hm_vof_mark (Hmesh * M)
+{
+  if (M->dim != D - 1 || D < 2)
+    return NULL;
+  HM_PHASE (-1);
+  HmVofMark * K = grab (1, sizeof (HmVofMark));
+  K->M = M;
+  grid_leaves (&K->G, M);
+  K->tree = tree_generation;
+  grid_bin (&K->G);
+  grid_cells (&K->G, visit_mark, NULL, &K->cells);
+  grid_unbin (&K->G);
+  HM_PHASE (HM_PHASE_CANDIDATES);
+  return K;
+}
+
+void hm_vof_mark_free (HmVofMark * K)
+{
+  if (!K)
+    return;
+  cellmap_free (&K->cells);
+  grid_free (&K->G);
+  free (K);
+}
+
+int hm_vof_update (Hmesh * M, HmVofMark * K, scalar c)
+{
+  if (!K || K->M != M || K->tree != tree_generation || c < 0) {
+    hm_vof_mark_free (K);
+    return -1;
+  }
+  HM_PHASE (-1);
+  BlockShape sh = tree_block_shape ();
+  Grid * G = &K->G;
+  CellMap now = { NULL, NULL, NULL, 0, NULL, 0 };
+
+  /* the cells cut now: exact */
+  grid_bin (G);
+  grid_cells (G, visit_cut, NULL, &now);
+  HM_PHASE (HM_PHASE_CUT);
+  int m = G->m;
+  HM_PRAGMA (omp parallel for schedule (static))    /* a cell each */
+  for (size_t j = 0; j < now.n; j++)
+    if (now.st[j] == 1 && own_leaf ((uint32_t) (now.key[j] / G->ncell))) {
+      uint64_t k = now.key[j];
+      *cell_value (c, (uint32_t) (k / G->ncell), (uint32_t) (k % G->ncell), m,
+                   sh) = (Real) now.f[j];
+    }
+
+  /*
+  .. The cells cut at the mark and not now: the state of a face shared with
+  .. a cut cell, which no element crosses; else the phase the centre had,
+  .. which the interface cannot have passed (doc/hmesh.tex, "Why the
+  .. centre"). Every other cell keeps its c. A cell an iteration, on
+  .. threads: each writes its own cell and reads only the maps and the mesh;
+  .. state_across ()'s buffers the thread's.
+  */
+  const CellMap * was = &K->cells;
+  HM_PRAGMA (omp parallel)
+  {
+    uint32_t * buf = NULL, bcap = 0;
+    Pieces PS = { NULL, 0, 0 };
+    HM_PRAGMA (omp for schedule (dynamic, 256))
+    for (size_t j = 0; j < was->n; j++) {
+      if (was->st[j] != 1)
+        continue;
+      uint64_t k = was->key[j];
+      size_t i = cellmap_find (&now, k);
+      if (i != SIZE_MAX && now.st[i] == 1)
+        continue;
+      uint32_t q = (uint32_t) (k / G->ncell), cc = (uint32_t) (k % G->ncell);
+      int st = -1;
+      for (int a = 0; a < D && st < 0; a++)
+        for (int s = 0; s < 2 && st < 0; s++) {
+          uint32_t qn, cn;
+          if (!neighbour (G, q, cc, a, s, &qn, &cn))
+            continue;
+          i = cellmap_find (&now, (uint64_t) qn * G->ncell + cn);
+          if (i != SIZE_MAX && now.st[i] == 1)
+            st = state_across (G, qn, cn, q, cc, a, s, &buf, &bcap, &PS);
+        }
+      *cell_value (c, q, cc, m, sh) = (Real) (st >= 0 ? st : was->f[j]);
+    }
+    free (buf), free (PS.p);
+  }
+  cellmap_free (&now);
+  ghosts_mark_dirty (c);
+  hm_vof_mark_free (K);
+  HM_PHASE (HM_PHASE_WRITE);
+  return 0;
+}
+
+/* -------- manifold_advect () -------- */
+
 struct HmAdvect {
   Hmesh    * M;
   Grid       G;
-  CellMap    old;
   double  (* dx)[3];
   int        status;
 };
@@ -1415,17 +1593,8 @@ HmAdvect * hm_advect_begin (Hmesh * M, face_vector uf, double dt,
       refused = -1;
   }
   A->dx = dx;
+  A->status = refused;
   HM_PHASE (HM_PHASE_DISPLACE);
-  if (refused) {
-    A->status = refused;
-    return A;
-  }
-
-  /* the cells the interface may cut before the move */
-  grid_bin (G);
-  grid_cells (G, visit_candidate, NULL, &A->old);
-  grid_unbin (G);
-  HM_PHASE (HM_PHASE_CANDIDATES);
   return A;
 }
 
@@ -1439,7 +1608,6 @@ void hm_advect_free (HmAdvect * A)
   if (!A)
     return;
   free (A->dx);
-  cellmap_free (&A->old);
   grid_free (&A->G);                  /* zeros if never made: nothing */
   free (A);
 }
@@ -1457,7 +1625,7 @@ void hm_advect_move (HmAdvect * A)
   HM_PHASE (HM_PHASE_MOVE);
 }
 
-int hm_advect_end (HmAdvect * A, scalar c)
+int hm_advect_end (HmAdvect * A)
 {
   if (A->status) {
     int st = A->status;
@@ -1466,74 +1634,6 @@ int hm_advect_end (HmAdvect * A, scalar c)
   }
   HM_PHASE (-1);
   Hmesh * M = A->M;
-  BlockShape sh = tree_block_shape ();
-  Grid G = A->G;
-  CellMap old = A->old, now = { NULL, NULL, NULL, 0, NULL, 0 };
-
-  /* the cells cut after it: exact */
-  grid_bin (&G);
-  grid_cells (&G, visit_cut, NULL, &now);
-  HM_PHASE (HM_PHASE_CUT);
-  int m = G.m;
-  HM_PRAGMA (omp parallel for schedule (static))    /* a cell each */
-  for (size_t j = 0; j < now.n; j++)
-    if (now.st[j] == 1 && own_leaf ((uint32_t) (now.key[j] / G.ncell))) {
-      uint64_t k = now.key[j];
-      *cell_value (c, (uint32_t) (k / G.ncell), (uint32_t) (k % G.ncell), m,
-                   sh) = (Real) now.f[j];
-    }
-
-  /*
-  .. The cells not cut now that may have been, or are touched without a cut:
-  .. an old c of 0 or 1 is kept; else the exact fraction of a face shared
-  .. with a cut cell, which no element crosses; else the old c rounded.
-  .. Every other cell is left as it was.
-  */
-  for (int pass = 0; pass < 2; pass++) {
-    CellMap * S = pass ? &now : &old;
-    /* a cell an iteration, on threads: each writes its own cell and reads
-       only the maps and the mesh; state_across ()'s buffers the thread's */
-    HM_PRAGMA (omp parallel)
-    {
-    uint32_t * buf = NULL, bcap = 0;
-    Pieces PS = { NULL, 0, 0 };
-    HM_PRAGMA (omp for schedule (dynamic, 256))
-    for (size_t j = 0; j < S->n; j++) {
-      if (pass && S->st[j] == 1)
-        continue;
-      uint64_t k = S->key[j];
-      if (!pass) {
-        size_t i = cellmap_find (&now, k);
-        if (i != SIZE_MAX)
-          continue;                    /* in now: the second pass */
-      }
-      uint32_t q = (uint32_t) (k / G.ncell), cc = (uint32_t) (k % G.ncell);
-      if (!own_leaf (q))
-        continue;
-      Real * cv = cell_value (c, q, cc, m, sh);
-      double o = *cv;
-      if (o <= 0 || o >= 1)
-        continue;
-      int st = -1;
-      for (int a = 0; a < D && st < 0; a++)
-        for (int s = 0; s < 2 && st < 0; s++) {
-          uint32_t qn, cn;
-          if (!neighbour (&G, q, cc, a, s, &qn, &cn))
-            continue;
-          size_t jn = cellmap_find (&now, (uint64_t) qn * G.ncell + cn);
-          if (jn != SIZE_MAX && now.st[jn] == 1)
-            st = state_across (&G, qn, cn, q, cc, a, s, &buf, &bcap,
-                               &PS);
-        }
-      *cv = (Real) (st >= 0 ? st : o > 0.5);
-    }
-    free (buf), free (PS.p);
-    }
-  }
-  cellmap_free (&old);
-  cellmap_free (&now);
-  ghosts_mark_dirty (c);
-  HM_PHASE (HM_PHASE_WRITE);
 
   /* the edges now longer than their cells: a count, on threads */
   int longer = 0;
@@ -1552,9 +1652,7 @@ int hm_advect_end (HmAdvect * A, scalar c)
     longer += !(sqrt (l) < fmin (hm_tree_cell_size (M, a),
                                  hm_tree_cell_size (M, b)));
   }
-  free (A->dx);
-  free (A);
-  grid_free (&G);
+  hm_advect_free (A);
   HM_PHASE (HM_PHASE_EDGES);
   return longer;
 }
@@ -1568,6 +1666,9 @@ int manifold_advect (Hmesh * M, face_vector uf, scalar c, double dt,
     hm_advect_free (A);
     return st;
   }
+  HmVofMark * K = c < 0 ? NULL : hm_vof_mark (M);
   hm_advect_move (A);
-  return hm_advect_end (A, c);
+  if (K)
+    hm_vof_update (M, K, c);
+  return hm_advect_end (A);
 }

@@ -949,18 +949,18 @@ crosses a cell in one step, and $c$ changes only near it:
   cells & new $c$ \\
   \midrule
   cut after the move & exact (Front2VOF) \\
-  cut before, or touched now without a cut, old $c$ 0 or 1 & kept \\
-  the same, old $c$ in $(0, 1)$ & the exact fraction of a face shared with
-    a cut cell (0 or 1); with no cut neighbour, old $c$ rounded \\
+  cut before and not now & the state of a face shared with a cut cell (0 or
+    1); with no cut neighbour, the phase its centre had
+    (section~\ref{sec:vof-mark}) \\
   every other cell & neither read nor written \\
   \bottomrule
 \end{tabularx}
 \end{center}
 
 The face check is right however the interface left a cell, including from
-both sides at once (a thread widening, a film); rounding the old $c$ is right
-only when it left through one side. The cost is the interface's, not the
-grid's.
+both sides at once (a thread widening, a film). The cost is the interface's,
+not the grid's. Until 2027-01-01 a cell with no cut neighbour got its old $c$
+rounded; the centre replaced it, for the reasons below.
 
 \textbf{When is rounding right?} Let $C = l + [0, h)^D$ be a cell that no
 element meets after the move, so that $c^{n+1} \in \{0, 1\}$, and let
@@ -1049,6 +1049,229 @@ not assured and the proposition says nothing. (A1) is how the elements
 move between the two time levels; the midpoint rule changes only the end
 point. (A3) fails if the interface crosses itself during the step, which
 the code does not check.
+
+\subsection{One update a step: mark, change, update}
+\label{sec:vof-mark}
+
+A step moves the interface, then remeshes it. If only the advection
+updates $c$, a cell that smoothing, projection or a collapse takes the
+surface out of is no candidate in the next step, and can keep its old
+fraction. So the update can be taken out of the advection and made once,
+after both:
+\begin{center}
+\small
+\begin{tabularx}{0.98\textwidth}{@{}llX@{}}
+  \toprule
+  call & when & what \\
+  \midrule
+  \fn{K = hm\_vof\_mark (M)} & before & the cells the interface may cut;
+    the phase of the centre of each one cut \\
+  \fn{manifold\_advect (M, uf, HM\_NO\_VOF, ...)} & & the points moved, no
+    $c$ \\
+  \fn{hm\_remesh (M, ...)} & & the mesh changed, no $c$ \\
+  \fn{hm\_vof\_update (M, K, c)} & after & $c$ brought up to date; $K$
+    freed \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{No new scalar.} The phase of the centre is needed only in the cells
+cut at the mark: in every other, $c$ is 0 or 1 and is that phase. $K$ is a
+sorted list of cells, one state each (1 in, 0 out, $-$ not cut). It lives
+from the mark to the update, is made afresh each step, and is never
+prolonged, restricted or sent.
+
+\textbf{Without $c$.} A simulation that needs no fractions leaves out the
+mark and the update, and gives \fn{HM\_NO\_VOF} ($-1$, no scalar's id) to
+\fn{manifold\_advect} or \fn{hm\_part\_advect}. Then no element is binned to
+the cells and no piece is clipped: of table~\ref{tab:advect-cost}'s step the
+phases candid., cut and write go, 36\,\% in 2D and 71\,\% in 3D at $10^6$
+points. The CFL check and the count of long edges stay. With a scalar,
+\fn{manifold\_advect} does the mark, the move and the update itself, for
+a program that does not remesh.
+
+\subsubsection*{Why the centre}
+
+Let $\Gamma_t$, $t \in [0, 1]$, be the interface from the mark to the
+update, through the move and every operation of the remeshing, and $C$ a
+cell of size $h$, centre $x_C$. As in (A3), let $\Gamma_t$ bound the phase
+at every $t$, so that the phase of a point changes only when the interface
+passes through it.
+
+\begin{proposition}[the centre keeps its phase]
+  \label{prop:centre}
+  Suppose the interface, at the end, is nearer than $h/2$ to every point
+  of $C$ that it passed through: $y \in \Gamma_t \cap C \Rightarrow
+  \mathrm{dist} (y, \Gamma_1) < h/2$. If $C$ is not cut at the update,
+  then its fraction is the phase of $x_C$ at the mark.
+\end{proposition}
+
+\begin{proof}
+  If the phase of $x_C$ changed, $x_C \in \Gamma_t$ for some $t$, and a
+  point of $\Gamma_1$ is nearer than $h/2$ to $x_C$. The open ball of
+  radius $h/2$ about $x_C$ is inside $C$, so an element meets the interior
+  of $C$, and $C$ is cut: a contradiction. So $x_C$ has its old phase, and
+  $C$, not cut, has one phase, that of $x_C$.
+\end{proof}
+
+Nothing is asked of the shape of the interface or of the mesh, which may
+have other points and elements at the end. It holds for every cell not cut
+at the update, so it also gives the other rows of the update: a cell not cut
+at the mark either keeps its $c$.
+
+\textbf{The limit on the step.} Let the move take each point less than
+$\lambda h$, and let every point of every surface of the remeshing end
+within $\rho h$ of the last one. By the triangle inequality the hypothesis
+holds if
+\[
+  \lambda + \rho < \tfrac12 .
+\]
+The code checks $\lambda < 0.5$ (\fn{HM\_ADVECT\_CFL}); nothing checks
+$\rho$. A split moves nothing. Flips, collapses, smoothing and the
+projection move the surface by about its distance to a smooth one, small
+where the mesh resolves the curvature, but not bounded by the code. A time
+step with $\lambda \le 0.4$ leaves $0.1h$ for it. At a level jump $h$ is
+the smaller cell's and $\lambda$ may reach 1, as in
+proposition~\ref{prop:vacated}: the centre is then not assured, and the
+face check, made first, is what decides where there is a cut neighbour.
+
+\subsubsection*{The phase of the centre}
+
+The planes through $x_C$ cut $C$ into $2^D$ sub-boxes of size $h/2$, each
+with a corner at $x_C$. Turn each axis, where needed, so that this
+corner is $(1, \ldots, 1)$: it is $B_0$ of
+proposition~\ref{prop:vof-sums} for the sub-box. Its state $\phi_0$ comes
+from the lowest $B_k$ that the interface reaches: $B_{k-1}, \ldots, B_0$
+are then whole, all of one phase, and proposition~\ref{prop:vof-far} gives
+it.
+
+\begin{algorithm}[H]
+  \caption{\textsc{Centre} ($C$, $E$): the phase of $x_C$, from the elements
+    $E$ that meet $C$}
+  \label{alg:centre}
+  \begin{algorithmic}[1]
+    \For{each sub-box $Q$ of $C$, its corner at $x_C$ turned to
+        $(1, \ldots, 1)$}
+      \State clip $E$ to $Q$: the pieces $S_m(B_D), \ldots, S_m(B_1)$
+      \If{crossings on the edge $B_1$ that do not cancel}
+        \State \Return 1 if the last one has $\nu < 0$, else 0
+      \EndIf
+      \For{$k = 2, \ldots, D$}
+        \If{$S_m(B_k) \ne \emptyset$}
+          \State \Return \fn{far\_state} $(N_k, V_k, W_k)$
+            \Comment{algorithm~\ref{alg:vof-far}}
+        \EndIf
+      \EndFor
+    \EndFor \Comment{no piece inside $Q$: the next one}
+    \State \Return the side of the element closest to $x_C$
+      \Comment{\fn{hm\_vof\_inside ()}}
+  \end{algorithmic}
+\end{algorithm}
+
+The last line is reached only when every piece in $C$ lies in the planes
+between the sub-boxes. If the interface passes through $x_C$ itself the
+state means nothing, and is not read: by the proof above, $C$ is then cut
+at the update.
+
+\subsubsection*{The two calls}
+
+\begin{algorithm}[H]
+  \caption{\fn{hm\_vof\_mark (M)}}
+  \label{alg:vof-mark}
+  \begin{algorithmic}[1]
+    \Require $c$ right for the mesh and the tree as they are (not read here)
+    \State bin the elements to the leaves, and to the cells their boxes meet
+    \For{each such cell $C$ of a leaf of this process, $E$ its elements}
+      \Comment{on threads}
+      \If{a piece of $E$ is inside $C$}
+        \State $K[C] \gets$ \Call{Centre}{$C$, $E$}
+      \Else
+        \State $K[C] \gets -$ \Comment{touched, not cut: $c$ is its phase}
+      \EndIf
+    \EndFor
+    \State $K.tree \gets$ \fn{tree\_generation}
+    \State \Return $K$, sorted by leaf and cell
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[H]
+  \caption{\fn{hm\_vof\_update (M, K, c)}}
+  \label{alg:vof-update}
+  \begin{algorithmic}[1]
+    \If{$K.tree \ne$ \fn{tree\_generation}}
+      \State free $K$; \Return $-1$ \Comment{the tree changed: $c$ not
+        touched, \fn{hm\_vof ()} is needed}
+    \EndIf
+    \State bin the elements again; $now \gets$ the cells they meet, each cut
+      one with its exact fraction
+    \For{each cell $C$ of $now$, cut, of this process}
+      \State $c[C] \gets$ its fraction
+    \EndFor
+    \For{each cell $C$ of $K$ with $K[C] \ne -$, not cut in $now$}
+      \If{a face of $C$ is shared with a cut cell of $now$}
+        \State $c[C] \gets$ the state of that face, 0 or 1
+          \Comment{\fn{state\_across ()}}
+      \Else
+        \State $c[C] \gets K[C]$ \Comment{proposition~\ref{prop:centre}}
+      \EndIf
+    \EndFor \Comment{every other cell keeps its $c$}
+    \State free $K$; mark the ghosts of $c$ stale; \Return 0
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{What changed.} The old $c$ of a cell that was cut is no longer
+read, neither to round it nor to keep a 0 or 1: a wrong value in a cut cell
+cannot outlive the step. Rounding is gone: where
+proposition~\ref{prop:centre} holds the centre is right, and where it does
+not, rounding has no proof either.
+
+A cell only touched, never cut, keeps its $c$ without the face check. In the
+tests the face and the centre, or the $c$ kept, agreed in every cell that
+had a cut neighbour: 24\,014 in all, 21\,689 of them only touched.
+
+\textbf{In the step.}
+\begin{itemize}
+  \item \textbf{A refused move} (\fn{manifold\_advect} gives $-1$) changes
+    nothing: $K$ stays good, and the move is tried again with a smaller
+    $\Delta t$.
+  \item \textbf{The tree} is adapted or repartitioned before the mark or
+    after the update, never between.
+  \item \textbf{Several moves} between the two calls are allowed; their
+    $\lambda$ add up.
+  \item \textbf{On several processes} the mark is local: a process holds
+    every element that meets its leaves. So is the update, if the held
+    elements are refreshed first, as \fn{hm\_part\_advect} and the
+    partitioned \fn{hm\_remesh} leave them. No message is added.
+\end{itemize}
+
+\textbf{The cost.} The mark is the phase candid.\ plus a clip to one
+sub-box for most cut cells, $2^D$ at most; the update is cut and write. Not
+measured yet: table~\ref{tab:advect-cost} is from before. If the mark weighs, the mesh at an update is the mesh at the
+next mark when the tree is not adapted in between: the update could then
+make the next $K$ in its own pass over the cut cells.
+
+\textbf{Tested} (\fn{tests/test\_advect.c}, \fn{tests/test\_vof\_step.c},
+2D and 3D):
+\begin{center}
+\small
+\begin{tabularx}{0.98\textwidth}{@{}>{\raggedright}p{0.42\textwidth}>{\raggedright}p{0.3\textwidth}X@{}}
+  \toprule
+  case & against & $c$ off by \\
+  \midrule
+  \textsc{Centre}: simplices of $10^{-4}$ to 1 times $1.5h$, each alone,
+    the phase it or the rest, and a ball; marked, then the mesh taken out of
+    the box & the winding number of the mesh about the centre & 0, in 8870
+    cells \\
+  a ball of radius $0.3h$ about a centre grown past its cell, and a hole &
+    \fn{hm\_vof ()} & 0 \\
+  mark, move, remesh, update: 40 steps in 2D, 8 in 3D, a repartition
+    halfway & \fn{hm\_vof ()} on one process, & 0 \\
+  & one process on 2, 3, 4 & $3.3 \cdot 10^{-16}$ \\
+  \fn{HM\_NO\_VOF} & the same points bit for bit, no cell written & 0 \\
+  the tree changed between the two calls & $-1$, no cell written & 0 \\
+  \bottomrule
+\end{tabularx}
+\end{center}
 
 \subsection{The cost of a step}
 \label{sec:advect-cost}
