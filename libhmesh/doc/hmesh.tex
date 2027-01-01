@@ -3809,7 +3809,8 @@ same holds for splits, collapses and flips.
 \subsection{The interface from a function, in parallel (design)}
 \label{sec:part-implicit}
 
-Agreed 2027-01-01, not built yet. \fn{hm\_tree\_from\_function}
+Agreed 2027-01-01; built so far: the one lattice, in today's generator
+too, and the table of the cubes. \fn{hm\_tree\_from\_function}
 (section~\ref{sec:implicit}) evaluates $f$ over the whole domain on every
 process, and each holds the whole mesh until it is distributed. Here each
 process makes the part it will hold, and no other:
@@ -3835,12 +3836,71 @@ would crack at the level jumps:
   \text{ cubes a side}, \qquad \ell_{\max} = \textsc{Allreduce}_{\max}
   (\text{the depth of the leaves held}).
 \]
-Every process must take the same $\ell_{\max}$: with its own depth, as
-today, two processes may make two different meshes. Node $i \in [0, n]^D$
+Every process must take the same $\ell_{\max}$. With its own depth, as
+before 2027-01-01, each made its own mesh, and \fn{hm\_part\_distribute} went
+on without a word (the table below, \fn{tests/test\_part\_implicit.c}).
+Node $i \in [0, n]^D$
 is at $x_i = x_{\Omega} + i\, \eta$, computed from $i$ alone, so that $f
 (x_i)$ has the same bits on every process ($f$ must depend on nothing but
 $x$). A node is \emph{in} if $f (x_i) \le 0$. Every leaf is a union of
 cubes, and the centre of every cell, of any level, is a node.
+
+\begin{algorithm}[H]
+  \caption{\textsc{Lattice}: the one lattice of all the processes
+    (\fn{lattice\_side ()}, \fn{hmesh-tree.c}; collective)}
+  \label{alg:lattice}
+  \begin{algorithmic}[1]
+    \Require the same domain $(x_\Omega, size)$ and block side $m$ on every
+      process
+    \Ensure $n$, $\eta$ the same on every process
+    \State $\ell \gets$ the finest level of a node held here
+      \Comment{\fn{tree\_get\_depth ()}: owned or halo}
+    \State $\ell_{\max} \gets \textsc{Allreduce}_{\max} (\ell)$
+      \Comment{\fn{tree\_reduce ()}; nothing on one process}
+    \State $n \gets 2\, m\, 2^{\ell_{\max}}$; \quad $\eta \gets size / n$
+    \State \Return $n$, $\eta$ \Comment{node $i$ at $x_\Omega + i\, \eta$}
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{It is the finest level of the tree.} Every leaf is owned by one
+process, which holds it, so the maximum is not below the finest leaf's level;
+a halo node is a node of the tree, so it is not above. The limit given to
+\fn{tree ()} (\fn{tree\_get\_depth\_max ()}) needs no message but may be
+deeper than any leaf: $2^D$ times more nodes for each level unused.
+
+\textbf{Today's generator with it} (\fn{hm\_tree\_from\_function}, built):
+every process marches the whole lattice in the same order, so points and
+simplices have the same ids everywhere, which \fn{hm\_part\_new} takes as
+global ids. Only the cost is left to the steps below.
+\begin{algorithm}[H]
+  \caption{\fn{hm\_tree\_from\_function (M, f)}, as built: the whole mesh on
+    every process}
+  \label{alg:fromfunction}
+  \begin{algorithmic}[1]
+    \State $n, \eta \gets$ \Call{Lattice}{}
+    \For{each of the $n^D$ cubes, in the lattice's order}
+      \State its Kuhn simplices marched: points by lattice edge, each made
+        once \Comment{\fn{hm\_from\_function ()}}
+    \EndFor
+    \State $M$ bound to the tree \Comment{\fn{hm\_tree\_bind ()}}
+    \State \Return the simplices added, or $-1$
+  \end{algorithmic}
+\end{algorithm}
+\begin{center}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+  \toprule
+  4 processes, the tree fine in one corner & \multicolumn{2}{c}{2D} &
+    \multicolumn{2}{c}{3D} \\
+  & before & now & before & now \\
+  \midrule
+  simplices made by the last process & 648 & 5174 & 253\,024 & 1\,011\,748 \\
+  simplices owned, over all & 2152 & 5174 & 424\,956 & 1\,011\,748 \\
+  the whole tree's mesh & \multicolumn{2}{c}{5174} &
+    \multicolumn{2}{c}{1\,011\,748} \\
+  \bottomrule
+\end{tabular}
+\end{center}
 
 \textbf{The points.} A lattice edge $e = (i, d)$, from node $i$ along axis
 $d$, whose ends differ in sign has one point, at $x_i + t\, \eta\, e_d$: $t$
@@ -3859,7 +3919,7 @@ no message.
 
 A cube with in and out corners is cut by loops through the points of its
 edges. They are found from the signs of its $2^D$ corners alone, by a table
-of 256 cases in 3D (16 in 2D) made once:
+of 256 cases in 3D (16 in 2D) made once (algorithm~\ref{alg:cubetable}):
 \begin{enumerate}[label=(\roman*)]
   \item \textbf{On each face} a segment cuts off each run of neighbouring in
     corners. Where two in corners are opposite (the ambiguous face), each
@@ -3870,6 +3930,137 @@ of 256 cases in 3D (16 in 2D) made once:
     between two points of one face of the cube.
 \end{enumerate}
 In 2D the square is the face, and the segments of (i) are the mesh.
+
+\begin{figure}[H]
+  \centering
+\begin{tikzpicture}[scale=1.7]
+  \foreach \x/\t in {0/{one corner}, 1.9/{a run of two}, 3.8/{a run of three},
+      5.7/{two runs: ambiguous}}
+    \node[font=\scriptsize, anchor=north] at (\x + 0.5, -0.12) {\t};
+  \fill[c0!18] (0,0) -- (0.5,0) -- (0,0.5) -- cycle;
+  \fill[c0!18] (1.9,0) -- (2.9,0) -- (2.9,0.5) -- (1.9,0.5) -- cycle;
+  \fill[c0!18] (3.8,0) -- (4.8,0) -- (4.8,1) -- (4.3,1) -- (3.8,0.5) -- cycle;
+  \fill[c0!18] (5.7,0) -- (6.2,0) -- (5.7,0.5) -- cycle;
+  \fill[c0!18] (6.7,1) -- (6.2,1) -- (6.7,0.5) -- cycle;
+  \foreach \x in {0, 1.9, 3.8, 5.7}
+    \draw[black!60] (\x,0) rectangle (\x + 1,1);
+  \begin{scope}[c0, line width=1.1pt, -{Stealth[length=4pt]}]
+    \draw (0,0.5) -- (0.5,0);
+    \draw (1.9,0.5) -- (2.9,0.5);
+    \draw (3.8,0.5) -- (4.3,1);
+    \draw (5.7,0.5) -- (6.2,0);
+    \draw (6.7,0.5) -- (6.2,1);
+  \end{scope}
+  \foreach \x/\y in {0/0, 1.9/0, 2.9/0, 3.8/0, 4.8/0, 4.8/1, 5.7/0, 6.7/1}
+    \fill (\x,\y) circle (1.1pt);
+  \foreach \x/\y in {1/0, 1/1, 0/1, 1.9/1, 2.9/1, 3.8/1, 6.7/0, 5.7/1}
+    \draw[fill=white] (\x,\y) circle (1.1pt);
+\end{tikzpicture}
+  \caption{A face of a cube seen from outside it. Full dots are in corners. A
+    segment goes round each run of them, from the edge that enters the run,
+    counterclockwise, to the edge that leaves it.}
+  \label{fig:cubeface}
+\end{figure}
+
+\textbf{Numbers.} A corner is $a \in [0, 2^D)$, its bit $d$ the coordinate
+along axis $d$. A case is $S = \sum_a 2^a\, [a \text{ in}]$. An edge is $(a,
+d)$, $a$ its lower corner (bit $d$ is 0); the edges are numbered by $d$, then
+by $a$: 12 in 3D, 4 in 2D. In the cube whose lowest node is $i$, edge $(a,
+d)$ is the lattice edge $(i + a, d)$, which gives the point's key. Face $(k,
+t)$, $t \in \{0, 1\}$ its side of axis $k$, has four corners: with $u = k + 1$
+and $v = k + 2 \pmod 3$, those of $(u, v)$ at $(0,0), (1,0), (1,1), (0,1)$,
+which is counterclockwise from outside for $t = 1$; for $t = 0$ the order
+is reversed.
+
+\begin{algorithm}[H]
+  \caption{\textsc{CubeTable}: the triangles of each case, in 3D
+    (\fn{hm\_cube\_table ()}, \fn{hmesh-cubes.c})}
+  \label{alg:cubetable}
+  \begin{algorithmic}[1]
+    \For{$S = 0, \ldots, 255$}
+      \State $next \gets \emptyset$; $thin[S] \gets 0$
+      \For{each face, its corners $c_0, \ldots, c_3$ counterclockwise}
+        \For{each run $c_i, \ldots, c_j$ of in corners (indices mod 4),
+            $c_{i-1}$ and $c_{j+1}$ out}
+          \State $next[\,\text{edge } c_{i-1} c_i\,] \gets \text{edge } c_j
+            c_{j+1}$ \Comment{set once: proposition~\ref{prop:cubes}}
+        \EndFor
+        \If{the face has two runs} $thin[S] \gets 1$ \EndIf
+      \EndFor
+      \State $T[S] \gets ()$
+      \While{$next \ne \emptyset$}
+        \State $l \gets$ the loop from the lowest edge left in $next$, along
+          $next$; its edges taken out
+        \State append \Call{Cut}{$l$, $0$, $|l| - 1$} to $T[S]$
+      \EndWhile
+      \If{there were two loops or more} $thin[S] \gets 1$ \EndIf
+    \EndFor
+    \Statex
+    \Function{Cut}{$l$, $i$, $j$} \Comment{the part $l_i, \ldots, l_j$ of the
+        loop, closed by $l_j l_i$}
+      \If{$j = i + 1$} \State \Return $()$ \EndIf
+      \For{$k = i + 1, \ldots, j - 1$}
+        \If{$l_i l_k$ and $l_k l_j$ are each a side of the loop, or join edges
+            on no common face}
+          \State $A \gets$ \Call{Cut}{$l$, $i$, $k$}; $B \gets$
+            \Call{Cut}{$l$, $k$, $j$}
+          \If{neither failed} \State \Return $A$, $(l_i, l_k, l_j)$, $B$
+          \EndIf
+        \EndIf
+      \EndFor
+      \State \Return failed \Comment{never for a whole loop: checked}
+    \EndFunction
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{In 2D} the four corners $0, 1, 3, 2$ are the one face. Each run gives
+the segment from its leaving edge to its entering one: the reverse of 3D, as
+the normal of a segment along $t$ is $(t_y, -t_x)$, and the phase is then on
+its left.
+
+\textbf{The normals.} From outside a face, its segment has the in corners on
+its right. So the loop round a lone in corner turns counterclockwise seen from
+outside the phase, and its triangles' normals point out of it, towards $f >
+0$. The Kuhn march has to test the sign of each triangle; here none is.
+
+\textbf{Only signs enter.} The table, the order of its triangles and their
+diagonals depend on $S$ alone, not on where the points are: two processes
+that march a cube get the same triangles, in the same order.
+
+\begin{center}
+\small
+\begin{tabular}{@{}rlll@{}}
+  \toprule
+  $S$ & in corners & loops (edge numbers) & triangles \\
+  \midrule
+  1 & 0 & $0, 4, 8$ & $(0, 4, 8)$ \\
+  3 & 0, 1 & $4, 8, 9, 5$ & $(4, 8, 5)\ (8, 9, 5)$ \\
+  9 & 0, 3 & $0, 4, 8$; $1, 5, 11$ & $(0, 4, 8)\ (1, 5, 11)$ \\
+  246 & all but 0, 3 & $0, 8, 4, 1, 11, 5$ & $(0, 8, 5)\ (8, 4, 11)\ (4, 1,
+    11)\ (8, 11, 5)$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+Cases 9 and 246 have the same ambiguous face, $z = 0$, with the signs swapped:
+the in corners are kept apart in the first and the out corners joined in the
+second. That is the same rule on the same face, so the table is not symmetric
+in the signs, and does not need to be: neighbours agree.
+
+\textbf{Its size.} 820 triangles, at most 5 a case:
+\begin{center}
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+  \toprule
+  triangles & 0 & 1 & 2 & 3 & 4 & 5 \\
+  cases & 2 & 16 & 50 & 80 & 76 & 32 \\
+  \midrule
+  points of a loop & & & 3 & 4 & 5 & 6, 7 \\
+  loops & & & 144 & 66 & 72 & 52, 24 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+$thin$ is set in 128 cases: 120 with an ambiguous face, 8 with two loops and
+none. It is read by the count of thin features, below.
 
 \begin{proposition}[the marched mesh is a closed manifold]
   \label{prop:cubes}
@@ -3889,12 +4080,35 @@ In 2D the square is the face, and the segments of (i) are the mesh.
 \end{proof}
 
 Without (iii) two cubes that share an ambiguous face may both draw the same
-diagonal on it: an edge with four triangles. Such diagonals can always be
-avoided. Checked by a script over the 256 cases, and on periodic lattices of
-$8^3$ with random signs (30 of them, 28\,952 triangles): no edge without
-its two triangles, no pinched point. On a sphere of radius $0.3$ and $40^3$
-cubes: 2714 points and 5424 triangles, $\chi = 2$, where the Kuhn
-simplices give 8134 and 16\,264, three times more to remesh.
+diagonal on it: an edge with four triangles. A plain fan from the first point
+of each loop has such a diagonal in 18 of the 358 loops. \textsc{Cut} always
+finds one without.
+
+\textbf{Checked} by \fn{tests/test\_cubes.c}; the periodic lattices by a
+script of algorithm~\ref{alg:cubetable}, not in the repository (the test's
+lattices have out corners on their boundary):
+\begin{center}
+\small
+\begin{tabularx}{0.96\textwidth}{@{}>{\raggedright}p{0.42\textwidth}X@{}}
+  \toprule
+  case & result \\
+  \midrule
+  the 256 cases & every loop closed and cut, no diagonal on a face \\
+  random signs, out on the boundary, 20 lattices of $9^3$: 25\,220 triangles,
+    all 256 cases & closed, \fn{hm\_check ()}, one disc round every point \\
+  the same in 2D, 50 lattices of $24^2$: 19\,368 segments & closed \\
+  random signs, periodic, 30 lattices of $8^3$: 27\,264 triangles & every
+    edge two triangles, oppositely oriented; every point one disc \\
+  random signs, periodic, 200 lattices of $8^2$: 12\,786 segments & every
+    point one segment in, one out \\
+  a sphere of radius 0.3, $20^3$ and $40^3$ cubes & $\chi = 2$; the volume
+    0.9834 and 0.9958 of the exact one, positive: the normals point out \\
+  a circle, $40^2$ & the area 0.9985 of the exact one, positive \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+The sphere at $40^3$ has 2714 points and 5424 triangles, where the Kuhn
+simplices give 8134 and 16\,264: three times more to remesh.
 
 Two points of one cube are at most $\sqrt{3}\, \eta = 0.87\, h_{\min}$
 apart ($\sqrt2\, \eta$ in 2D): (A1) holds.
@@ -3949,7 +4163,7 @@ too.
   \caption{\textsc{March} ($f$, $\Lambda$): the cubes of process $r$}
   \label{alg:march}
   \begin{algorithmic}[1]
-    \State $\ell_{\max} \gets \textsc{Allreduce}_{\max}$; $\eta$, $n$;
+    \State $n, \eta \gets$ \Call{Lattice}{} (algorithm~\ref{alg:lattice});
       an empty map $E$ : key $\mapsto$ local point
     \For{each leaf $p$ held, own or halo}
       \For{each block of $p$ not skipped by $\Lambda$}
@@ -4082,7 +4296,8 @@ A drop, a film or a neck thinner than $\eta$ can fall between the nodes.
 Two counts, summed over the processes over their own leaves and returned with
 the first place of each:
 \begin{itemize}
-  \item \textbf{thin:} cubes with an ambiguous face or more than one loop:
+  \item \textbf{thin:} cubes with an ambiguous face or more than one loop
+    ($thin[S]$, algorithm~\ref{alg:cubetable}):
     two sheets within $\eta$ of each other;
   \item \textbf{missed:} cubes of one sign where $f$ has the other at the
     middle of an edge, a face or the cube. Only cubes with $\min |f| \le

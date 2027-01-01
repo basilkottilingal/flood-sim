@@ -8,6 +8,8 @@
 #                  -DEULERIAN_LAGRANGIAN, edges shorter than the cells
 #   test_clip.c    the mesh cut to a box (hm_clip ())
 #   test_vof.c     volume fractions from the manifold (hm_vof ()), 2D, 3D
+#   test_cubes.c   the pieces of an interface in a cube (hm_cube_table ()),
+#                  every case, then random lattices, 2D, 3D
 #   test_implicit.c  the interface f = 0 (hm_from_function ()), 2D, 3D
 #   test_advect.c  the manifold moved and c updated (manifold_advect ());
 #                  hm_vof_mark () and hm_vof_update ()
@@ -40,6 +42,8 @@
 #                  QUICK=1): against one process by positions, and its
 #                  whole output the same as the build without OpenMP on
 #                  as many processes
+#   test_part_implicit.c  the interface from a function on a distributed
+#                  tree: one lattice, the same mesh on every process; 1-4
 #   test_part.c    the partitioned mesh (hmesh-mpi.h): held sets, owners,
 #                  cofaces against brute force; then steps
 #                  (hm_part_advect ()) against one process's: positions
@@ -173,6 +177,8 @@ for d in $([ "$FROM" = part ] || echo ${DIMS:-1 2 3}); do
   run "mesh, EULERIAN_LAGRANGIAN, sanitizers" $d tests/test_hmesh.c "$src" $warn $san -DEULERIAN_LAGRANGIAN
   # volume fractions: a curve in 2D, a surface in 3D (m = D - 1)
   if [ "$d" != 1 ]; then
+    run "cubes, double, sanitizers" $d tests/test_cubes.c "$src $lib/hmesh-cubes.c" $warn $san
+    run "cubes, float, sanitizers" $d tests/test_cubes.c "$src $lib/hmesh-cubes.c" $warn $san -DBAMR_SINGLE
     run "vof, double, sanitizers" $d tests/test_vof.c "$tsrc" -Wall -Wextra -Wno-unused-parameter -I$amr $san
     run "vof, float, sanitizers" $d tests/test_vof.c "$tsrc" -Wall -Wextra -Wno-unused-parameter -I$amr $san -DBAMR_SINGLE
     run "implicit, double, sanitizers" $d tests/test_implicit.c "$tsrc" -Wall -Wextra -Wno-unused-parameter -I$amr $san
@@ -203,6 +209,10 @@ for d in 2 3; do
     runenv="MPI_FORK_NP=8 HM_REF=$dir/ref-${d}D"
     run "partition, 8 processes" $d tests/test_part.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
   fi
+  for np in 1 2 3 4; do
+    runenv="MPI_FORK_NP=$np"
+    run "interface on a distributed tree, $np processes" $d tests/test_part_implicit.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
+  done
   for np in 1 2 3 4; do
     runenv="MPI_FORK_NP=$np HM_REF=$dir/stepref-${d}D"   # 1 process writes it
     run "one c update a step, $np processes" $d tests/test_vof_step.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san

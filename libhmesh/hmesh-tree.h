@@ -86,6 +86,9 @@
   .. side), so that every edge is shorter than the cells; then bound to the
   .. tree (hm_tree_bind ()). f is evaluated (2 m 2^depth + 1)^D times. The
   .. number of simplices added, or -1.
+  .. Collective: depth is the finest level over all the processes, so that
+  .. on a distributed tree too each makes the same whole mesh, as
+  .. hm_part_new () (hmesh-mpi.h) needs.
   */
 
   #include "hmesh.h"

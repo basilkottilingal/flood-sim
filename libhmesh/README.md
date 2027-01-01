@@ -125,7 +125,7 @@ top simplices alone.
 | `manifold_advect (M, uf, c, dt, uf_prev, dt_prev)` | the points moved by a face velocity, `c` updated near the interface; no `c` with `HM_NO_VOF` |
 | `hm_vof_mark (M)`, `hm_vof_update (M, K, c)`, `hm_vof_mark_free (K)` | `c` updated once after any change of the mesh: marked before, updated after |
 | `hm_tree_locate (M, x)`, `hm_tree_cell_size (M, x)` | the leaf at a point, and its cell size |
-| `hm_from_function (M, f, lo, size, n)`, `hm_tree_from_function (M, f)` | the interface f = 0 of `f (x, y)` or `f (x, y, z)` |
+| `hm_from_function (M, f, lo, size, n)`, `hm_tree_from_function (M, f)` | the interface f = 0 of `f (x, y)` or `f (x, y, z)`; the second collective |
 | `hm_set_cell_size`, `hm_edge_fits`, `hm_long_edges` | with `-DEULERIAN_LAGRANGIAN`: edges shorter than the cells |
 | `hm_vof_box`, `hm_vof_face`, `hm_vof_inside` | one cell's fraction, one face's, and the side of the closest element |
 | `hm_morton_key (x, origin, size)`, `hm_morton_cell (ijk, level)` | a point's Morton key, a node's first key |
@@ -260,12 +260,47 @@ Tested (`tests/test_implicit.c`, 2D and 3D):
 Two bugs made on purpose are caught: no orientation fix, and points not
 shared between neighbouring simplices.
 
-**Under MPI.** No MPI in it. The one way tested (`test_part.c`, 1-4
-processes): the tree replicated, every process makes the same whole mesh
-(`hm_tree_from_function`), then the tree is partitioned and
-`hm_part_new`, `hm_part_distribute` keep each process's part (global ids
-from point ids: right only because the meshes are the same). Not yet:
-see "Next", "The interface from a function under MPI".
+**Under MPI.** `hm_tree_from_function ()` is collective: every process
+makes the same whole mesh, on a replicated tree or a distributed one, its
+lattice from the finest level over all of them. Then `hm_part_new ()` and
+`hm_part_distribute ()` keep each process's part (global ids from point ids:
+right only because the meshes are the same). Tested
+(`tests/test_part_implicit.c`, 2D and 3D, 1-4 processes): a tree fine in one
+corner, the last process holding level 2 at most, the finest 5 (2D) or 3
+(3D): the mesh of the whole tree on each, bit for bit, every simplex owned
+once. With the depth held in place of the finest, as before, the test fails:
+648 segments in place of 5174. It does not scale yet: see "Next", "The
+interface from a function under MPI".
+
+## The pieces in a cube (hmesh-cubes.h)
+
+`hm_cube_table (&T)` fills the table of marching cubes (squares in 2D): for
+each case of a cube's corners, in or out of the phase, the triangles that
+join the points on its edges. Made for the parallel generator (G1); nothing
+in the library uses it yet, and `hm_from_function ()` still marches Kuhn
+simplices.
+
+| | 2D | 3D |
+|---|---|---|
+| cases | 16 | 256 |
+| pieces, all cases; the most in one | 16; 2 | 820; 5 |
+| thin (an ambiguous face, or two loops) | 2 | 128 |
+
+Two rules make neighbouring cubes fit: on an ambiguous face the in corners
+are kept apart, and no diagonal lies on a face of the cube. The algorithm is
+in `doc/hmesh.tex`, "The pieces in a cube".
+
+Tested (`tests/test_cubes.c`, 2D and 3D, double and float):
+
+| case | result |
+|---|---|
+| every case, from its signs alone | the right points, each side of a face right, no diagonal on a face, normals out |
+| random signs, every case met | 19368 segments, 25220 triangles: closed, `hm_check ()`, one fan round every point |
+| circle, sphere (radius 0.3, 40 cubes a side) | Euler 0, 2; area 0.9985, volume 0.9958 of the exact, second order |
+
+The sphere has 2714 points, where the Kuhn simplices give 8134. Bugs made on
+purpose are caught: a plain fan, normals reversed, the in corners joined on
+half of the faces (3D) or on the square (2D), thin cases not marked.
 
 ## Edges shorter than the cells (-DEULERIAN_LAGRANGIAN)
 
@@ -1826,14 +1861,7 @@ else in memory.
 - **Clipping as points move.** Today the whole mesh is clipped again. Only
   the simplices near the box need to be.
 - **The interface from a function under MPI** (`hmesh-implicit.c`,
-  `hm_tree_from_function`). Three faults, not yet fixed:
-  - called on a tree already distributed, it may make different meshes
-    on different processes: its lattice `n = 2 m 2^depth` takes
-    `tree_get_depth ()`, the deepest level of the nodes this process
-    holds, which differs between processes; `hm_part_new` (global ids
-    from point ids) then names different points by one id, silently.
-    Fix: the depth reduced to its maximum over the processes
-    (`MPI_Allreduce`), or `tree_get_depth_max ()`;
+  `hm_tree_from_function`). Two faults, not yet fixed:
   - it does not scale: every process evaluates f on the whole domain at
     half the finest cell, `(n + 1)^D` nodes (in 3D at depth 10 with
     blocks of 16: `n = 32768`, some 3.5e13 evaluations), and holds the
@@ -1853,15 +1881,11 @@ else in memory.
     where they are not zero. For an f that is no distance, the threshold
     needs its Lipschitz constant, given or estimated from the nodes.
 
-  A parallel version: each process marches only the lattice cells in its
-  own leaves and a band of one cell; a point's global id from its lattice
-  edge's key (the node index times 8, and the edge's direction), not a
-  counter, so both sides of a cut name and place a shared point alike
-  with no message (the same root from the same ends); owners by the min
-  rule; blocks far from f = 0 skipped (|f| at a few coarse nodes above
-  the block's diagonal, for a distance-like f). The lattice stays uniform
-  (the finest spacing) where it is marched: one following the leaves'
-  levels would crack at level jumps.
+  The parallel version is designed (`doc/hmesh.tex`, "The interface from a
+  function, in parallel"; steps G0 to G6 in `PLANS.md`). G0 is done: one
+  lattice, from the finest level over all processes. Before, each took the
+  depth it held, and on a distributed tree made its own mesh
+  (`tests/test_part_implicit.c`).
 - **The interface from a function, remeshed to the grid's band** (with
   `-DEULERIAN_LAGRANGIAN`). The marched mesh keeps the upper end of the
   band (E) of doc/hmesh.tex already: an edge lies in one lattice simplex

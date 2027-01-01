@@ -137,7 +137,8 @@ COLOUR = {'hmesh.c': '#dbe9f6', 'hmesh-clip.c': '#fde2cf',
           'hmesh-implicit.c': '#e6dcf1', 'hmesh-morton.c': '#fff3bf',
           'hmesh-tree.c': '#d8f0d4', 'hmesh-vof.c': '#f9d6dc',
           'hmesh-mpi.c': '#d4f0f0', 'hmesh-remesh.c': '#efe6d2',
-          'hmesh-output.c': '#e4e4e4', 'hmesh-quality.c': '#f3e1f0'}
+          'hmesh-output.c': '#e4e4e4', 'hmesh-quality.c': '#f3e1f0',
+          'hmesh-cubes.c': '#e9f0c9'}
 
 def dot (out):
   """left to right, callers first; a node's fill is its file (clusters
