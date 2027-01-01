@@ -11,7 +11,7 @@
 |---|---|---|
 | GPU advection (`doc/gpu-plan.md`) | M0, baseline | M1 kernel on the host, M2 OpenMP target, M3 CUDA, M4 measurements, M5 documents. Stretch: M6 point cache in CUDA, M7 cut cells on the device |
 | MPI + OpenMP (`remesh.tex` §10.3) | H0, H1, H2, H6, threaded moves and binning | H3 batch layer, H4 rounds on threads, H5 threads in the partitioned rounds |
-| Parallel mesh generation (below) | the one-process generator (`hm_tree_from_function ()`); partitioned remeshing; G0, G1 (`hm_tree_march ()`) | G2 to G6 |
+| Parallel mesh generation (below) | the one-process generator (`hm_tree_from_function ()`); partitioned remeshing; G0 to G2 (`hm_part_from_function ()`) | G3 to G6 |
 
 - **GPU:** M0 caps the gain from a displacement kernel at 1.12x a step in
   2D and 1.18x in 3D. A larger gain needs M7.
@@ -19,7 +19,7 @@
 
 **Parallel mesh generation from an implicit function** (agreed
 2027-01-01; algorithms in `doc/hmesh.tex`, "The interface from a function,
-in parallel"; G0 and G1 built, no code yet for the rest). Today every process evaluates f over
+in parallel"; G0 to G2 built, no code yet for the rest). Today every process evaluates f over
 the whole domain at half the finest cell and holds the whole mesh until it
 is distributed: at depth 10 in 3D, some 3.5e13 evaluations. Instead, each
 process makes its own part:
@@ -35,6 +35,7 @@ process makes its own part:
 - **G2, the connection:** a point is known by its lattice edge, so two
   processes name and place a shared one alike. Owners by the min rule;
   the owner gives the global id, sent to the neighbours in one exchange.
+  Done 2027-01-02, `hm_part_from_function ()`.
 - **G3, projection onto f = 0:** Newton steps along grad f, limited to a
   part of a cell; no reference mesh.
 - **G4, remeshing:** `hm_remesh ()` with G3 as its projection, the volume
@@ -57,8 +58,23 @@ and time a process against the number of processes.
   postponed.
 - `c` in a cell the interface has left is not assured at a level jump, or
   if the remeshing takes the surface far (nothing bounds it).
-- `hm_tree_from_function ()` doesn't scale (G1, G2), and doesn't warn about
+- `hm_tree_from_function ()` doesn't scale; `hm_part_from_function ()` does
+  not hold the whole mesh, but makes no `c` yet (G5). Neither warns about
   features too small for the grid (G6).
+- libb-amr: the first ghost update of a face vector whose coarse and fine
+  values disagree at a level jump (one just filled from a formula) leaves
+  some ghosts stale, in 2D and 3D, on one process too, and not the same ones
+  on another number of processes. A coarse leaf's face 0 is set to the mean
+  of the fine faces in the second phase, after its neighbours copied it
+  (siblings on one process share the array and see the new value). The
+  second update is right, and vectors already consistent are not affected.
+  Remedy, tried on a copy: that step first, before any copy.
+  `ghosts_update_level ()` has the same order, not tested.
+- After a remeshing in 3D, the direction of a few edges depends on the
+  number of processes, however the mesh was made; points and triangles do
+  not. So the `.hmesh` file differs by those, and a field on edges with a
+  sign (a flux) would be read the wrong way there. The marched mesh has one
+  rule for it (from the lower key); the remeshing has none.
 
 **Later**
 

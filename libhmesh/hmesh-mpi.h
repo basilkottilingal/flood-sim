@@ -48,6 +48,9 @@
   ..                              (made before the tree was partitioned,
   ..                              then hm_part_distribute ()). NULL if M is
   ..                              not bound or not built for the tree
+  ..                              hm_part_from_function (hmesh-march.h)
+  ..                              makes each process's part alone, and its
+  ..                              partition
   ..   hm_part_free (P)
   ..   hm_part_distribute (P)     every process keeps its held set: owners
   ..                              set, n_f counted on the whole mesh first,

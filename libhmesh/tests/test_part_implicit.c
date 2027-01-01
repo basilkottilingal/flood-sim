@@ -17,6 +17,14 @@
 ..       and refused on every process if the bound is seen to be wrong. A
 ..       ball, a wave reaching the box, a plane through the nodes, a drop
 ..       most processes do not see
+..   G2  hm_part_from_function (), against the whole mesh made on every
+..       process, then distributed: the same held simplices, in the same
+..       orientation, owners, cofaces, by the points' bits; each point one
+..       global id everywhere, each id one point; the .hmesh file the same
+..       bytes as one process's (HM_REF, written by it); the ball moved,
+..       split and remeshed, both ways the same, and as on one process but
+..       for the edges' directions. Refused on every process: a
+..       bound too small, a tree not partitioned
 .. Build with cwrap -DEULERIAN_LAGRANGIAN -D_MPI (tests/mpi-fork), run on
 .. 1, 2, 3 ... processes (MPI_FORK_NP).
 */
@@ -29,10 +37,13 @@
 
 #include "tree.h"
 #include "tree-mpi.h"
+#include "block-ghosts.h"
 #include "hmesh-tree.h"
 #include "hmesh-mpi.h"
 #include "hmesh-march.h"
 #include "hmesh-cubes.h"
+#include "hmesh-output.h"
+#include "hmesh-remesh.h"
 
 static int fails = 0;
 
@@ -580,6 +591,316 @@ static void test_edges (void)
   tree_destroy ();
 }
 
+/* -------- the partition -------- */
+
+typedef struct {
+  double   x[D];
+  uint64_t g;
+  uint32_t v;
+} Place;
+
+static int by_place (const void * a, const void * b)
+{
+  const Place * p = a, * q = b;
+  for (int d = 0; d < D; d++)
+    if (p->x[d] != q->x[d])
+      return p->x[d] < q->x[d] ? -1 : 1;
+  return 0;
+}
+
+static int by_gid (const void * a, const void * b)
+{
+  const Place * p = a, * q = b;
+  return p->g < q->g ? -1 : p->g > q->g;
+}
+
+static Place * places (Hmesh * M, HmPart * P)
+{
+  uint32_t n = 0;
+  Place * p = calloc (hm_count (M, 0) + 1, sizeof (Place));
+  hm_foreach (M, 0, v) {
+    for (int d = 0; d < D; d++)
+      p[n].x[d] = hm_x (M, d)[v];
+    p[n].g = hm_part_gid (P, v);
+    p[n++].v = v;
+  }
+  return p;
+}
+
+/* what this process holds of A and of B, by the points' bits: what
+   differs. With order, the simplices' points in the same order too, up to a
+   rotation of a triangle */
+static long same_part (Hmesh * A, HmPart * PA, Hmesh * B, HmPart * PB,
+                       int order)
+{
+  long bad = 0;
+  for (int k = 0; k < D; k++)
+    bad += hm_count (A, k) != hm_count (B, k) ||
+      hm_part_owned (PA, k) != hm_part_owned (PB, k);
+  if (bad)
+    return bad;
+  uint32_t n = hm_count (A, 0);
+  Place * a = places (A, PA), * b = places (B, PB);
+  uint32_t * to = malloc ((hm_end (A, 0) + 1) * sizeof (uint32_t));
+  qsort (a, n, sizeof (Place), by_place);
+  qsort (b, n, sizeof (Place), by_place);
+  for (uint32_t i = 0; i < n; i++) {
+    bad += by_place (&a[i], &b[i]) != 0;
+    to[a[i].v] = b[i].v;
+  }
+  for (int k = 0; k < D; k++)
+    hm_foreach (A, k, s) {
+      uint32_t v[D];
+      for (int j = 0; j <= k; j++)
+        v[j] = to[hm_vertex (A, k, s, j)];
+      uint32_t t = k ? hm_find (B, k, v) : v[0];
+      if (t == HM_NONE) {
+        bad++;
+        continue;
+      }
+      if (order && k) {
+        int i = 0;
+        while (i <= k && hm_vertex (B, k, t, i) != v[0])
+          i++;
+        if (k == 1)
+          bad += i != 0;
+        else
+          bad += hm_vertex (B, k, t, (i + 1) % 3) != v[1];
+      }
+      bad += hm_part_owner (PA, k, s) != hm_part_owner (PB, k, t);
+      if (k < D - 1)
+        bad += hm_part_cofaces (PA, k, s) != hm_part_cofaces (PB, k, t);
+    }
+  free (a), free (b), free (to);
+  return bad;
+}
+
+/* each point one global id on every process, each id one point: what is
+   wrong here. The owned points of all, by id. fresh: just made, so named
+   by their owners (a point may change hands later, its id stays) */
+static long gids_wrong (Hmesh * M, HmPart * P, int fresh)
+{
+  int npe = tree_npe (), rank = tree_rank ();
+  long bad = 0;
+  int no = (int) hm_part_owned (P, 0) * (int) sizeof (Place), n = 0;
+  int * cnt = malloc ((size_t) npe * sizeof (int));
+  int * at = malloc ((size_t) npe * sizeof (int));
+  MPI_Allgather (&no, 1, MPI_INT, cnt, 1, MPI_INT, MPI_COMM_WORLD);
+  for (int r = 0; r < npe; r++)
+    at[r] = n, n += cnt[r];
+  Place * p = places (M, P), * all = calloc ((size_t) n + 1, 1);
+  MPI_Allgatherv (p, no, MPI_BYTE, all, cnt, at, MPI_BYTE, MPI_COMM_WORLD);
+  size_t na = (size_t) n / sizeof (Place);
+  qsort (all, na, sizeof (Place), by_place);
+  for (size_t i = 1; i < na; i++)
+    bad += by_place (&all[i - 1], &all[i]) == 0;
+  qsort (all, na, sizeof (Place), by_gid);
+  for (size_t i = 1; i < na; i++)
+    bad += all[i - 1].g == all[i].g;
+  for (uint32_t i = 0; i < hm_count (M, 0); i++) {
+    Place * f = na ? bsearch (&p[i], all, na, sizeof (Place), by_gid) : NULL;
+    bad += !f || by_place (f, &p[i]) != 0;
+    bad += hm_part_local (P, p[i].g) != p[i].v;
+    bad += fresh &&
+      (int) (p[i].g >> HM_GID_SHIFT) != hm_part_owner (P, 0, p[i].v);
+    bad += (hm_part_owner (P, 0, p[i].v) == rank) !=
+      (p[i].v < hm_part_owned (P, 0));
+  }
+  free (cnt), free (at), free (p), free (all);
+  return bad;
+}
+
+/* M to a file, against the one a process alone wrote */
+static void same_file (Hmesh * M, const char * name)
+{
+  const char * ref = getenv ("HM_REF");
+  if (!ref)
+    return;
+  int rank = tree_rank (), npe = tree_npe ();
+  char one[512], mine[512];
+  snprintf (one, sizeof one, "%s-%s.hmesh", ref, name);
+  snprintf (mine, sizeof mine, "%s-%s-%d.hmesh", ref, name, npe);
+  const char * out = npe == 1 ? one : mine;
+  CHECK (hm_output (M, out, NULL, 0) == 0, "%s: not written", out);
+  if (rank || npe == 1)
+    return;
+  FILE * a = fopen (one, "rb"), * b = fopen (mine, "rb");
+  long n = 0, bad = 0;
+  int x = 0, y = 0;
+  while (a && b && (x != EOF || y != EOF)) {
+    x = fgetc (a), y = fgetc (b);
+    bad += x != y, n++;
+  }
+  CHECK (a && b && n > 100 && !bad, "%s: %ld of %ld bytes differ", name, bad,
+         n);
+  if (a)
+    fclose (a);
+  if (b)
+    fclose (b);
+}
+
+static uint64_t mix (uint64_t h)
+{
+  h ^= h >> 33, h *= 0xff51afd7ed558ccdull;
+  h ^= h >> 33, h *= 0xc4ceb9fe1a85ec53ull;
+  return h ^ h >> 33;
+}
+
+/* the whole mesh's hash, each simplex once, by its owner, from its points'
+   bits: a top simplex with its orientation, an edge of a surface without
+   (its direction after a remeshing depends on the number of processes,
+   PLANS.md). Against the one a process alone left */
+static void same_hash (Hmesh * M, HmPart * P, const char * name)
+{
+  const char * ref = getenv ("HM_REF");
+  uint64_t sum[D + 1] = { 0 }, all[D + 1], was[D + 1];
+  for (int k = 0; k < D; k++)
+    hm_foreach (M, k, s) {
+      if (hm_part_owner (P, k, s) != tree_rank ())
+        continue;
+      uint64_t h[D], t = 0;
+      for (int j = 0; j <= k; j++) {
+        h[j] = 1;
+        for (int d = 0; d < D; d++) {
+          double x = hm_x (M, d)[hm_vertex (M, k, s, j)];
+          uint64_t b;
+          memcpy (&b, &x, sizeof b);
+          h[j] = mix (h[j] ^ b) + (uint64_t) d;
+        }
+      }
+      for (int j = 0; j <= k; j++)     /* k = D - 1: turned, the same */
+        t += k && k == D - 1 ? mix (h[j] - 3 * h[(j + 1) % (k + 1)] +
+                                    (uint64_t) (D == 2 ? j : 0)) : h[j];
+      sum[k] += mix (t);
+      sum[D]++;
+    }
+  MPI_Allreduce (sum, all, D + 1, MPI_UNSIGNED_LONG, MPI_SUM, MPI_COMM_WORLD);
+  if (!ref || tree_rank ())
+    return;
+  char path[512];
+  snprintf (path, sizeof path, "%s-%s.hash", ref, name);
+  FILE * f = fopen (path, tree_npe () == 1 ? "wb" : "rb");
+  CHECK (f, "%s: not opened", path);
+  if (f && tree_npe () == 1)
+    CHECK (fwrite (all, sizeof all, 1, f) == 1, "%s: not written", path);
+  else if (f)
+    CHECK (fread (was, sizeof was, 1, f) == 1 &&
+           !memcmp (was, all, sizeof all), "%s: not one process's mesh", name);
+  if (f)
+    fclose (f);
+}
+
+static void fill (face_vector uf)
+{
+#if D == 2
+  foreach_face_x ()
+    uf.x[] = (Real) (0.5 - (y - 0.5));
+  foreach_face_y ()
+    uf.y[] = (Real) (0.3 + (x - 0.5));
+#else
+  foreach_face_x ()
+    uf.x[] = (Real) (0.5 - (y - 0.5));
+  foreach_face_y ()
+    uf.y[] = (Real) (0.3 + (x - 0.5));
+  foreach_face_z ()
+    uf.z[] = (Real) (0.4 + 0.3*sin (5.*x));
+#endif
+  /* the coarse faces at a level jump made the fine ones' mean, as a
+     solver's are: libb-amr's first update of a face vector where they
+     disagree leaves some ghosts stale, which ones depends on the number of
+     processes (PLANS.md); the next does not */
+#if D == 2
+  int comp[D] = { uf.x, uf.y };
+#else
+  int comp[D] = { uf.x, uf.y, uf.z };
+#endif
+  ghosts_update_list (D, comp, 0);
+}
+
+/* M moved by a step, its edges split (new points, so new ids), then
+   remeshed: the operations made */
+static long step_and_remesh (Hmesh * M, HmPart * P, double h)
+{
+  face_vector uf;
+  fill (uf);
+  HmRemeshCounts c;
+  int s = hm_part_advect (P, uf, HM_NO_VOF, 0.3 * h / 1.2, uf, 0.);
+  CHECK (s >= 0, "the step: %d", s);
+  long n = hm_split_long (M, 0.45 * h);
+  CHECK (n > 0, "the splits: %ld", n);
+  CHECK (gids_wrong (M, P, 0) == 0, "the new points' global ids");
+  CHECK (hm_remesh (M, 0.7 * h, 1, 0, &c) >= 0, "the remeshing");
+  return n + c.split + c.collapse + c.flip + c.smooth + c.project;
+}
+
+static void test_part (const char * name, HmFunction f, double lipschitz,
+                       int step)
+{
+  tree_replicated (DEPTH_LOW + 2, 4);
+  int rank = tree_rank (), npe = tree_npe ();
+  refine_corner (DEPTH_LOW);
+  double h = 2. * tree_get_size () / hm_tree_lattice_side ();
+
+  /* as today: the whole mesh, then distributed */
+  Hmesh * A = hmesh_new (D - 1);
+  CHECK (hm_tree_march (A, f, 0, NULL) > 0, "%s: the whole", name);
+  CHECK (partition_coarse () == 0, "the tree partitioned");
+  HmPart * PA = hm_part_new (A);
+  CHECK (PA && hm_part_distribute (PA) == 0, "%s: distributed", name);
+
+  Hmesh * B = hmesh_new (D - 1);
+  HmPart * PB = hm_part_from_function (B, f, lipschitz);
+  CHECK (PB != NULL, "%s: no partition", name);
+  if (PB) {
+    CHECK (hm_check (B) == 0, "%s: the invariants", name);
+    long bad = same_part (A, PA, B, PB, 1);
+    CHECK (bad == 0, "%s, rank %d: %ld differences", name, rank, bad);
+    bad = gids_wrong (B, PB, 1);
+    CHECK (bad == 0, "%s, rank %d: %ld global ids wrong", name, rank, bad);
+    same_file (B, name);
+    long n = hm_part_owned (PB, D - 1), least = n, all = n, ops = 0;
+    MPI_Allreduce (&n, &least, 1, MPI_LONG, MPI_MIN, MPI_COMM_WORLD);
+    MPI_Allreduce (&n, &all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+    CHECK (f != drop || npe < 2 || least == 0, "the drop: no empty part");
+
+    if (step) {
+      long done = step_and_remesh (A, PA, h);
+      ops = step_and_remesh (B, PB, h);
+      CHECK (ops > 0 && ops == done, "%s: %ld operations, not %ld", name,
+             ops, done);
+      CHECK (hm_check (B) == 0, "%s, remeshed: the invariants", name);
+      bad = same_part (A, PA, B, PB, 0);
+      CHECK (bad == 0, "%s, rank %d, remeshed: %ld differences", name, rank,
+             bad);
+      same_hash (B, PB, name);
+    }
+    if (rank == 0)
+      printf ("partition, %s: %ld pieces, %ld owned at least; %ld operations "
+              "after a step\n", name, all, least, ops);
+  }
+  hm_part_free (PA), hm_part_free (PB);
+  hmesh_free (A), hmesh_free (B);
+  tree_partition_free ();
+  tree_destroy ();
+}
+
+static void test_part_refused (void)
+{
+  tree_replicated (DEPTH_LOW + 2, 4);
+  refine_corner (DEPTH_LOW);
+  if (tree_npe () > 1) {
+    Hmesh * M = hmesh_new (D - 1);
+    CHECK (!hm_part_from_function (M, ball, 1), "a tree not partitioned");
+    hmesh_free (M);
+  }
+  CHECK (partition_coarse () == 0, "the tree partitioned");
+  Hmesh * M = hmesh_new (D - 1);
+  CHECK (!hm_part_from_function (M, ball, 0.3), "a bound too small");
+  hmesh_free (M);
+  tree_partition_free ();
+  tree_destroy ();
+}
+
 int main (void)
 {
   test_lattice ();
@@ -589,6 +910,10 @@ int main (void)
   test_march ("plane", DEPTH_LOW, plane, 1, 1);
   test_march ("drop", DEPTH_LOW, drop, 1, D == 2 ? 0 : 2);
   test_edges ();
+  test_part ("ball", ball, 1, 1);
+  test_part ("wave", wave, 1.1, 0);
+  test_part ("drop", drop, 0, 0);
+  test_part_refused ();
   int rank, npe, all = 0;
   MPI_Comm_rank (MPI_COMM_WORLD, &rank);
   MPI_Comm_size (MPI_COMM_WORLD, &npe);

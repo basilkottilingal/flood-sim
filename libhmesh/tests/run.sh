@@ -44,7 +44,8 @@
 #                  as many processes
 #   test_part_implicit.c  the interface from a function on a distributed
 #                  tree: one lattice, the same mesh on every process; then
-#                  hm_tree_march (), each process its part; 1-4
+#                  hm_tree_march (), each process its part, and
+#                  hm_part_from_function (), its partition; 1-4
 #   test_part.c    the partitioned mesh (hmesh-mpi.h): held sets, owners,
 #                  cofaces against brute force; then steps
 #                  (hm_part_advect ()) against one process's: positions
@@ -211,7 +212,7 @@ for d in 2 3; do
     run "partition, 8 processes" $d tests/test_part.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
   fi
   for np in 1 2 3 4; do
-    runenv="MPI_FORK_NP=$np"
+    runenv="MPI_FORK_NP=$np HM_REF=$dir/partref-${d}D"   # 1 process writes it
     run "interface on a distributed tree, $np processes" $d tests/test_part_implicit.c "$psrc" -Wall -Wextra -Wno-unused-parameter -I$amr -I$amr/tests/mpi-fork -D_MPI -DEULERIAN_LAGRANGIAN $san
   done
   for np in 1 2 3 4; do

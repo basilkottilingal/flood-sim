@@ -3810,7 +3810,7 @@ same holds for splits, collapses and flips.
 \label{sec:part-implicit}
 
 Agreed 2027-01-01; built so far: the one lattice, in today's generator
-too, the table of the cubes and the march. \fn{hm\_tree\_from\_function}
+too, the table of the cubes, the march and the connection. \fn{hm\_tree\_from\_function}
 (section~\ref{sec:implicit}) evaluates $f$ over the whole domain on every
 process, and each holds the whole mesh until it is distributed. Here each
 process makes the part it will hold, and no other:
@@ -4204,29 +4204,42 @@ $-1$. This costs no evaluation, and proves nothing if it passes.
 
 A global id is made by the process that makes the point (rank and counter,
 section~\ref{sec:part-id}), but here several make it. Its owner decides. The
-lattice key itself is not used as the id: it would collide with the
-counters of the points made later.
+lattice key is a global id for the time of the connection only: it is the
+same on every process, but would collide with the counters of the points made
+later. It is kept in the id's own field, so that it follows its point through
+the compaction, and \fn{hm\_part\_local} finds a point by it.
 
 \begin{algorithm}[H]
-  \caption{\textsc{Connect} ($E$): owners, held sets, global ids}
+  \caption{\textsc{Connect} ($E$): owners, held sets, global ids
+    (\fn{hm\_part\_from\_function ()}, \fn{hmesh-march.c}; collective)}
   \label{alg:connect}
   \begin{algorithmic}[1]
+    \State the partition made; $g(v) \gets \mathrm{key}(v)$ for every point
     \State owners by the min rule; $n_f$ from the cofaces; what is not in
-      $\mathcal{M}_r$ removed \Comment{\fn{hm\_part\_distribute}}
-    \For{each owned point $v$, by ascending key}
-      \State $g(v) \gets (r \ll 44) \mid c$; $c \gets c + 1$
-      \State put $(\mathrm{key}(v), g(v))$ for each peer with a leaf within
+      $\mathcal{M}_r$ removed; compacted, owned first
+      \Comment{\fn{hm\_part\_distribute}}
+    \For{each owned point $v = 0, 1, \ldots, n_r - 1$, in the order of the
+        ids}
+      \State $k \gets g(v)$; $g(v) \gets (r \ll 44) \mid v$
+      \State put $(k, g(v))$ for each peer with a leaf within
         $h(v) + \eta$ of $x_v$
     \EndFor
-    \State exchange with the peers
+    \State the counter $c \gets n_r$; exchange with the peers
     \For{each $(k, g)$ received}
-      \If{the point of key $k$ is held here} \State its id is $g$ \EndIf
+      \If{a ghost $v$ of key $k$ is held here} \State $g(v) \gets g$; $v$ is
+        named \EndIf
     \EndFor
-    \State $bad \gets$ the held points left without an id
-    \State \Return $-1$ on every process if $\textsc{Allreduce}_{+} (bad)
-      > 0$
+    \State the map of ids made again
+    \State $bad \gets$ the ghosts not named, or named twice
+    \State \Return nothing on every process if $\textsc{Allreduce}_{+}
+      (bad) > 0$
   \end{algorithmic}
 \end{algorithm}
+
+The owned points are numbered along the curve, as they lie in memory after the
+compaction: no sort. No decision of the remeshing reads an id, so the mesh does
+not depend on them. The ghosts are looked up by key in the map that
+\fn{hm\_part\_distribute} leaves, all of them before it is made again.
 
 \textbf{No point is left out.} If $r'$ holds $v$, then $v \in s \in
 \mathcal{A}_{r'}$, and as in proposition~\ref{prop:cubeband} a leaf of $r'$
@@ -4396,8 +4409,9 @@ grows, like a ghost layer's.
   \toprule
   call & what \\
   \midrule
-  \fn{hm\_part\_from\_function (M, f, lipschitz, \&counts)} & \textsc{March}
-    and \textsc{Connect}: the partition, made with its mesh \\
+  \fn{hm\_part\_from\_function (M, f, lipschitz)} & \textsc{March}
+    and \textsc{Connect}: the partition, made with its mesh; the counts to be
+    added with them \\
   \fn{hm\_project\_function (M, f)} & every point to \textsc{Onto} \\
   \fn{hm\_remesh\_function (M, L, iterations, f, \&counts)} &
     \fn{hm\_remesh}'s loop, projecting onto $f = 0$ \\

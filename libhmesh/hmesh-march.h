@@ -27,7 +27,8 @@
   ..   - a triangle's points are in the table's order, and an edge goes
   ..     from its lower key to its higher
   ..
-  .. The global ids are still to be given (G2).
+  .. The points have no global ids yet: hm_part_from_function () (below)
+  .. gives them.
   ..
   .. lipschitz: a bound on how fast f changes, |f (x) - f (y)| <= lipschitz
   .. |x - y| (1 for a distance, or the least of several). With it, blocks
@@ -47,6 +48,27 @@
   .. 2^30 in 2D), the bound contradicted; M is then to be freed.
   */
 
+  /*
+  .. hm_part_from_function (M, f, lipschitz): the same, and the partition
+  .. of it (hmesh-mpi.h), with -DEULERIAN_LAGRANGIAN. Collective, on the
+  .. tree as it is partitioned, in place of a whole mesh on every process
+  .. then hm_part_new () and hm_part_distribute ():
+  ..   - each process marches its part
+  ..   - hm_part_distribute () sets the owners and the cofaces and keeps
+  ..     the held set; the keys are the global ids meanwhile
+  ..   - each owner numbers its points, in the order of their ids, and sends
+  ..     the numbers by key, in one exchange, to the peers that may hold
+  ..     them
+  .. Every point then has one global id everywhere, and the mesh moves, is
+  .. remeshed and written as any partitioned one. The volume fractions are
+  .. not made (G5): hm_part_advect () with HM_NO_VOF.
+  ..
+  .. NULL on every process if one of them failed: what hm_tree_march ()
+  .. refuses, a tree on several processes not partitioned, a point left
+  .. without a global id (a bug); M is then to be freed. A process no
+  .. interface comes near holds an empty mesh: no failure.
+  */
+
   #include "hmesh.h"
   #include "hmesh-tree.h"
 
@@ -55,6 +77,12 @@
   #if HM_DIMENSION > 1
   long hm_tree_march (Hmesh * M, HmFunction f, double lipschitz,
                       uint64_t ** key);
+
+  #ifdef EULERIAN_LAGRANGIAN
+  #include "hmesh-mpi.h"
+  HmPart * hm_part_from_function (Hmesh * M, HmFunction f,
+                                  double lipschitz);
+  #endif
   #endif
 
 #endif

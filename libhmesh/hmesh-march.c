@@ -315,4 +315,98 @@ long hm_tree_march (Hmesh * M, HmFunction f, double lipschitz,
   return C.fail ? -1 : C.made;
 }
 
+#ifdef EULERIAN_LAGRANGIAN
+
+#include "hmesh-mpi-impl.h"
+
+/* the points' keys, their global ids so far, made global ids: each owner's
+   number, sent to the peers that may hold the point. How many ghosts were
+   given none, or two */
+static long name_points (HmPart * P, double eta)
+{
+  Hmesh * M = P->M;
+  uint64_t * g = hm_field (M, P->gid, 0);
+  uint32_t end = hm_end (M, 0), no = P->nowned[0];
+  const int * peer;
+  int np = hm_part_peers (&peer);
+  HmBuf * send = grab ((size_t) np + 1, sizeof (HmBuf));
+  HmBuf * recv = grab ((size_t) np + 1, sizeof (HmBuf));
+  for (uint32_t v = 0; v < no; v++) {
+    uint64_t kg[2] = { g[v], (uint64_t) P->rank << HM_GID_SHIFT | v };
+    double x[3], lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };
+    point_of (M, v, x);
+    /* a holder has a leaf within h + eta; a little more, for round-off */
+    double r = (hm_tree_cell_size (M, x) + eta) * (1 + 1e-9);
+    for (int d = 0; d < D; d++)
+      lo[d] = x[d] - r, hi[d] = x[d] + r;
+    uint64_t to = np ? hm_part_box_reach (P, np, peer, lo, hi) : 0;
+    for (int i = 0; i < np; i++)
+      if (to >> i & 1)
+        hm_part_put (&send[i], kg, sizeof (kg));
+    g[v] = kg[1];
+  }
+  P->counter = no;
+  hm_part_exchange (np, peer, send, recv, 700);
+
+  /* every ghost found by its key before any is renamed */
+  uint64_t * name = grab (end, sizeof (uint64_t));
+  uint32_t * times = grab (end, sizeof (uint32_t));
+  for (int i = 0; i < np; i++) {
+    while (recv[i].at < recv[i].n) {
+      uint64_t kg[2];
+      hm_part_get (&recv[i], kg, sizeof (kg));
+      uint32_t v = hm_part_local (P, kg[0]);
+      if (v != HM_NONE && v >= no)
+        name[v] = kg[1], times[v]++;
+    }
+    free (send[i].p), free (recv[i].p);
+  }
+  long bad = 0;
+  for (uint32_t v = no; v < end; v++) {
+    bad += times[v] != 1;
+    g[v] = name[v];
+  }
+  hm_part_hash_build (P);
+  free (send), free (recv), free (name), free (times);
+  return bad;
+}
+
+HmPart * hm_part_from_function (Hmesh * M, HmFunction f, double lipschitz)
+{
+  int cut = tree_npe () == 1 || tree_get_partition () != NULL;
+  tree_reduce (&cut, TREE_INT, TREE_MIN);
+  if (!cut) {
+    if (tree_rank () == 0)
+      fprintf (stderr, "hmesh: the tree is not partitioned\n");
+    return NULL;
+  }
+  uint64_t * key;
+  if (hm_tree_march (M, f, lipschitz, &key) < 0)
+    return NULL;
+  double eta = tree_get_size () / hm_tree_lattice_side ();
+  HmPart * P = hm_part_new (M);
+  long bad = P == NULL;
+  if (hm_part_reduce_sum (bad)) {
+    free (key);
+    hm_part_free (P);
+    return NULL;
+  }
+  /* the keys as global ids: the same on every process, and they follow
+     their points through the compaction */
+  if (hm_end (M, 0))
+    memcpy (hm_field (M, P->gid, 0), key, hm_end (M, 0) * sizeof (uint64_t));
+  free (key);
+  bad += hm_part_distribute (P) != 0;
+  bad += name_points (P, eta);
+  if (bad)
+    fprintf (stderr, "hmesh: rank %d: the partition failed, or a point has "
+             "no global id, %ld in all\n", P->rank, bad);
+  if (hm_part_reduce_sum (bad)) {
+    hm_part_free (P);
+    return NULL;
+  }
+  return P;
+}
+
+#endif
 #endif

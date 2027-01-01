@@ -305,9 +305,16 @@ half of the faces (3D) or on the square (2D), thin cases not marked.
 
 `hm_tree_march (M, f, lipschitz, &key)` marches the cubes of this process's
 leaves and a band around them, on the one lattice of all the processes, and
-makes the interface there in `M` (empty before). Collective. The first half
-of the parallel generator: the global ids, and so the partition, are still
-to come (G2 in `PLANS.md`), and nothing in the library calls it yet.
+makes the interface there in `M` (empty before). Collective.
+`hm_part_from_function (M, f, lipschitz)` calls it and makes the partition
+(`hmesh-mpi.h`) of what it made, with `-DEULERIAN_LAGRANGIAN`:
+
+```c
+Hmesh * M = hmesh_new (D - 1);
+HmPart * P = hm_part_from_function (M, f, 1.);   /* f a distance */
+if (!P) ...                                      /* NULL on every process */
+hm_part_advect (P, uf, HM_NO_VOF, dt, uf, 0.);
+```
 
 - **Shared points.** A point is named by its lattice edge, `key[v]`, and its
   position comes from f on that edge alone: processes that both make it have
@@ -319,6 +326,10 @@ to come (G2 in `PLANS.md`), and nothing in the library calls it yet.
   too far from f = 0 are skipped after one evaluation. With 0 every cube is
   marched. A bound seen to be too small is refused, on every process; that it
   is not seen to be proves nothing.
+- **Global ids.** The keys serve as ids while `hm_part_distribute ()` finds
+  the owners and the held sets; then each owner numbers its points and sends
+  the numbers by key, in one exchange.
+- **No volume fractions yet** (G5): `HM_NO_VOF` until then.
 - **Limits.** n below 2^20 cubes a side in 3D (depth 14 with blocks of 16).
   Features thinner than `eta` may be missed, and two facing sheets less
   than `sqrt (D) eta` apart (3D: 0.87 of the finest cell) may be joined: the
@@ -337,7 +348,12 @@ levels 1 to 5 in 2D, 1 to 3 in 3D):
 | what `hm_part_distribute ()` keeps of the whole mesh | all there, with all its cofaces |
 | with the bound | the same mesh |
 | planes through the nodes | no two points alike |
-| a bound too small, a mesh not empty | refused on every process |
+| a bound too small, a mesh not empty, a tree not partitioned | refused on every process |
+| `hm_part_from_function ()` against the whole mesh on every process, distributed | the same held simplices, orientations, owners, cofaces |
+| global ids | each point one everywhere, each id one point |
+| the `.hmesh` file, as made | the same bytes on 1-4 processes |
+| the ball after a step, splits and a remeshing | the same as the other way, and as one process's but for the directions of some edges (3D) |
+| a drop most processes never see | empty parts, no error |
 
 | evaluations of f, one process | no bound | with it |
 |---|---|---|
@@ -346,7 +362,8 @@ levels 1 to 5 in 2D, 1 to 3 in 3D):
 
 Bugs made on purpose are caught: a band without `eta`, no band, own leaves
 about a halo leaf missed, points not kept off the nodes, edge directions by
-the order of marching, a skip twice too eager, the bound not checked.
+the order of marching, a skip twice too eager, the bound not checked; ids
+not sent far enough, a peer left out, the counter or the id map not set.
 
 ## Edges shorter than the cells (-DEULERIAN_LAGRANGIAN)
 
@@ -1931,8 +1948,8 @@ else in memory.
   function, in parallel"; steps G0 to G6 in `PLANS.md`). G0 is done: one
   lattice, from the finest level over all processes. Before, each took the
   depth it held, and on a distributed tree made its own mesh
-  (`tests/test_part_implicit.c`). G1 too: `hm_tree_march ()`, each process
-  its own part.
+  (`tests/test_part_implicit.c`). G1 and G2 too: `hm_part_from_function ()`,
+  each process its own part.
 - **The interface from a function, remeshed to the grid's band** (with
   `-DEULERIAN_LAGRANGIAN`). The marched mesh keeps the upper end of the
   band (E) of doc/hmesh.tex already: an edge lies in one lattice simplex

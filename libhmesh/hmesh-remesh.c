@@ -2325,7 +2325,7 @@ static int point_key_cmp (const PointKey * u, const PointKey * w)
    gives on the star it was taken from), then made through hm_vertex_move (); its new position
    to the peers whose leaves touch its old leaf (as S2: its new owner, and
    the owners of its neighbours, who move next to it); then owners (S3)
-   and, if refresh, a refresh. With colour (part_colour ()), round c
+   and, if refresh, a refresh. With ncolour > 0 (part_colour ()), round c
    moves the points of colour c, ncolour rounds: no candidates sent, no
    keys, no sums; a point whose position came takes the round's colour
    (its new owner needs it). The moves over every process, or -1 (a
@@ -2360,7 +2360,8 @@ static long part_moves (HmPart * P, double (* to)[3], unsigned char * go,
   uint32_t * lq = grow (NULL, end0, sizeof (uint32_t));  /* by place in win:
                                                            its old leaf */
   memset (stirred, 0, end0);
-  int replay = colour != NULL;
+  int replay = ncolour > 0;           /* not colour != NULL: it is NULL on a
+                                         process that never held a point */
   uint16_t * round_of = replay ? NULL : grow (NULL, end0,
                                               sizeof (uint16_t));
   if (!replay)
@@ -2804,7 +2805,7 @@ static long part_smooth_moves (HmPart * P, double lambda,
   Stars S = stars_new (end);
   smooth_targets (M, lambda, keep, o0, tree_rank (), to, go, &S);
   long moved = part_moves (P, to, go, smooth_adjust, &S, colour, ncolour,
-                           !colour);
+                           !ncolour);
   free (to), free (go);
   stars_free (&S);
   return moved;
@@ -2824,7 +2825,7 @@ static long part_project_moves (HmPart * P, const HmRef * R,
                                 uint8_t * colour, int ncolour)
 {
   Hmesh * M = P->M;
-  if (!colour)
+  if (!ncolour)
     hm_part_set_owners (P);
   uint32_t end = hm_end (M, 0);
   double (* to)[3] = grow (NULL, end, sizeof (*to));
