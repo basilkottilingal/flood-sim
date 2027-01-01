@@ -122,7 +122,7 @@ gave (2D and 3D; MPI on 3 and 4 processes, then 6 and 13):
 | unpack writes over a sibling owned or received | liblinear-algebra test_mpi 2 to 10 |
 | the repartition moves interiors only | mpi 3 to 4 |
 | (found by the full suite) every block of a level at once on threads | faces 2, vertices 2-4, OpenMP builds |
-| unpack takes any coarse node's ghosts as valid | none: a guard (the plans send no parent as a coarse source in a leaves' update) |
+| unpack takes any coarse node's ghosts as valid | in `ghosts_update_level ()`, `test_reflux.c` on 2 to 4, liblinear-algebra's `test_mpi` in 3D on 6 (a real fault until 2027-01); in a leaves' update none: a guard (the plans send no parent as a coarse source there) |
 
 **Per-scalar operations**, anywhere, at any time: a prolongation and a
 restriction (`ScalarOps`, `scalar_set_ops ()`), and a boundary condition per

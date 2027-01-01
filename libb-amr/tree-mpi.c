@@ -2082,6 +2082,10 @@ static int node_cmp (const void * a, const void * b)
 ..       a sibling's part of the frame    written, unless the host is this
 ..                                        process's and filled here (the
 ..                                        same values, made after)
+.. In ghosts_update_level ()'s exchange (parents 2) a parent below the
+.. level has no ghosts made: its interior only is taken, which is a
+.. sibling's ghosts here. Its part of the frame, and its row at m, are a
+.. sibling leaf's ghosts too, made by that one's process.
 */
 static void unpack (const TreeMpiExchange * ex, int parents, int kind,
                     int level, int n, const int * s, Real ** buf)
@@ -2109,6 +2113,8 @@ static void unpack (const TreeMpiExchange * ex, int parents, int kind,
       int leaf = node->flags & BAMR_NODE_LEAF;
       int valid = kind == TREE_MPI_GHOSTS && p.level < level
                   && (parents || leaf);
+      int inside = parents == 2 && kind == TREE_MPI_GHOSTS
+                   && p.level < level && !leaf;
       int above = block_sibling_above (p);
       int P [3] = { p.i, 0, 0 };
       #if dimension > 1
@@ -2120,6 +2126,8 @@ static void unpack (const TreeMpiExchange * ex, int parents, int kind,
       Real * reg = buf [k] + (long) q * n * nb;
       for (int dir = 0; dir < NDIR; dir++)
       {
+        if (inside && dir != NDIR / 2)
+          continue;
         int lo [3] = { 0, 0, 0 }, hi [3] = { 1, 1, 1 }, t = dir, flip = 0;
         int pure = 1, own = 1;
         int olo [3] = { 0, 0, 0 }, ohi [3] = { 1, 1, 1 };
@@ -2211,7 +2219,7 @@ void tree_mpi_exchange (int parents, int kind, int level, int n, const int * s)
     }
   }
   MPI_Waitall (nm, req, MPI_STATUSES_IGNORE);
-  unpack (ex, parents != 0, kind, level, n, s, buf);
+  unpack (ex, parents, kind, level, n, s, buf);
   for (int k = 0; k < nm; k++)
     free (buf [k]);
   free (buf), free (req);

@@ -16,6 +16,10 @@
  * process's, and are checked converging as well: the same cycles, the
  * residual at most 1.25 times one process's (measured 0.56 to 1.16).
  *
+ * Random trees too: a family of a coarse leaf and a parent, both received,
+ * where the parent's ghosts, not made, once replaced the leaf's (3D, 4 and 6
+ * processes; fixed 2027-01).
+ *
  * Cases: Helmholtz, alpha = 1 + x on the faces, lambda = -1, zero walls
  * (bc_odd); each smoother; minlevel 0 and 1; a uniform tree. Build with
  * -D_MPI, run on 1, 2, 3 ... processes (tests/run.sh, mpi-fork). */
@@ -86,6 +90,26 @@ static void refine_near (int to, double r, double cc)
   }
 }
 
+/* leaves coarser than 'to' refined at random, one in some, the same on
+   every process for a seed */
+static unsigned seed;             /* 0: refine_near () in one () */
+
+static void refine_random (int to)
+{
+  for (int pass = 0; pass < to; pass++) {
+    cache (Index) todo;
+    foreach_leaf ()
+      if (level < to) {
+        seed = seed * 1103515245u + 12345u;
+        if ((seed >> 16) % (dimension == 3 ? 9 : 4) == 0)
+          cache_push (todo, (Index) {IJKL});
+      }
+    foreach (p in todo)           /* one refined for 2:1 already, not again */
+      if (index_node (p)->flags & BAMR_NODE_LEAF)
+        tree_refine (p);
+  }
+}
+
 /* the reference: each leaf's interior cells of a, in the tree's order */
 static long nref, mm;
 static uint64_t * keys;
@@ -150,13 +174,17 @@ static long compare (void)
 }
 
 /* one case: the tree made whole (uniform at base, then refined to deep
-   within r of (c, c, c)), solved, partitioned, solved again */
+   within r of (c, c, c), or at random if seed is set), solved,
+   partitioned, solved again */
 static void one (const char * name, int base, int deep, double r, double c,
                  MGParams p, int same)
 {
   tree_replicated (deep + 1, 4);
   refine_near (base, -1, 0);
-  refine_near (deep, r, c);
+  if (seed)
+    refine_random (deep);
+  else
+    refine_near (deep, r, c);
   foreach () {
     e[] = (Real) exact (x, y, z);
     lambda[] = -1;
@@ -226,6 +254,12 @@ int main (void)
   /* a deep corner on a finer uniform base: the processes far from it hold
      none of its levels, and must run them all the same */
   one ("a deep corner", dimension == 3 ? 2 : 3, deep + 1, 0.12, 0.06, rb, 1);
+  for (unsigned k = 5; k <= 7; k++) {
+    char name [32];
+    snprintf (name, sizeof name, "random %u", k);
+    seed = k * 7919u;
+    one (name, 1, deep, 0, 0, rb, 1);
+  }
   free (keys), free (ref);
   if (tree_rank () == 0)
     printf ("dimension %d, %d processes: %d checks, %d failed\n", dimension,

@@ -209,7 +209,10 @@ The smoothers' benchmark, by hand (any dimension):
 
 `tests/test_mpi.c` (`-D_MPI`, libb-amr's `tree-mpi.c` and
 `tests/mpi-fork/mpi.c`, `MPI_FORK_NP` processes): the distributed solve
-against one process's, bit for bit (above).
+against one process's, bit for bit (above, three trees
+refined at random among them. One of those, in 3D on 6 processes, found
+`ghosts_update_level ()` taking a received parent's ghosts, which that
+update does not make, over a coarse leaf's (libb-amr, fixed 2027-01).
 
 ## Not done yet
 

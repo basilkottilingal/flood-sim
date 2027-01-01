@@ -251,7 +251,11 @@
   ..   tree_mpi_exchange (parents, kind, level, n, s)
   ..                                one exchange of the plan, the blocks of
   ..                                scalars s [0..n): what ghosts_update_list
-  ..                                () calls
+  ..                                () calls. parents: 0 the leaves' plan, 1
+  ..                                every node's; 2 the same, for an update
+  ..                                that makes no ghosts of the parents
+  ..                                below the level (ghosts_update_level ()):
+  ..                                of those received, the interior only
   ..
   .. ghosts_update_level (), tree_restrict () and tree_prolong_level ()
   .. (multigrid) exchange by the plan of every node too (2026-12-19).

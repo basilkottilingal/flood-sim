@@ -1074,15 +1074,18 @@ static void level_range (int * depth, int * depth_min)
 }
 
 /* an exchange of the parents' plan (every node), if one is applied;
-.. without MPI nothing (the kinds, tree-mpi.h's, not even named) */
+.. without MPI nothing (the kinds, tree-mpi.h's, not even named).
+.. parents: 1, or 2 where the parents' ghosts are not made (tree-mpi.h) */
 #ifdef _MPI
-static void level_exchange (int kind, int l, int n, const int * x)
+static void level_exchange (int parents, int kind, int l, int n,
+                            const int * x)
 {
   if (tree_mpi_plan ())
-    tree_mpi_exchange (1, kind, l, n, x);
+    tree_mpi_exchange (parents, kind, l, n, x);
 }
 #else
-  #define level_exchange(kind, l, n, x) ((void) (l), (void) (n), (void) (x))
+  #define level_exchange(parents, kind, l, n, x)                        \
+    ((void) (l), (void) (n), (void) (x))
 #endif
 
 /*
@@ -1103,7 +1106,7 @@ void tree_restrict (int s)
   /* the parents, finest level first: each after its children */
   for (int l = depth - 1; l >= 0; l--)
   {
-    level_exchange (TREE_MPI_RESTRICT, l, nx, x);
+    level_exchange (1, TREE_MPI_RESTRICT, l, nx, x);
     for (int q = tc->parent_first [l]; q < tc->parent_first [l + 1]; q++)
       if (tc->parents_by_level [q].node->pid == me)
         @restriction (o.restriction, o.restriction_uses)
@@ -1176,14 +1179,14 @@ void ghosts_update_level (int s, int l)
   if (scalar_get_ops (s).restriction != restriction_none)
     for (int k = L - 1; k >= dmin; k--)
     {
-      level_exchange (TREE_MPI_RESTRICT, k, nx, x);
+      level_exchange (1, TREE_MPI_RESTRICT, k, nx, x);
       for (int q = tc->parent_first [k]; q < tc->parent_first [k + 1]; q++)
         if (tc->parents_by_level [q].node->pid == me)
           block_restrict (tc->parents_by_level [q].p, s);
     }
   for (int k = dmin < L ? dmin : L; k <= L; k++)
   {
-    level_exchange (TREE_MPI_GHOSTS, k, nx, x);
+    level_exchange (2, TREE_MPI_GHOSTS, k, nx, x);
     /* the leaves of level k < L, the nodes of level L */
     const TreeItem * it = k < L ? tc->leaves_by_level : tc->by_level;
     int q0 = k < L ? tc->leaf_first [k] : tc->level_first [L];
@@ -1213,7 +1216,7 @@ void tree_prolong_level (int s, int l)
     return;
   const TreeCaches * tc = tree_caches ();
   int me = tree_rank (), x [GHOST_DEPS_MAX + 1];
-  level_exchange (TREE_MPI_GHOSTS, L, exchange_list (s, x), x);
+  level_exchange (1, TREE_MPI_GHOSTS, L, exchange_list (s, x), x);
   for (int q = tc->parent_first [L - 1]; q < tc->parent_first [L]; q++)
   {
     Index p = tc->parents_by_level [q].p;

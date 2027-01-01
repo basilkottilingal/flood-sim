@@ -10,12 +10,7 @@
  * For ghosts_update () (the leaves), ghosts_update_levels () (every node)
  * and ghosts_update_level () (the grid at depth l: no jump between two
  * nodes of level l, whatever is below them), on two trees. Every cell not
- * given is poisoned first, each time with another value.
- * Not compared, for ghosts_update_level (): a node's ghosts in the part of
- * the ghost frame it shares with a sibling (past it, and out of the
- * family). On a distributed tree they may be stale, a cell scalar's too:
- * a parent received writes its own there, not made by that update
- * (unpack (), tree-mpi.c; PLANS.md). */
+ * given is poisoned first, each time with another value. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -210,29 +205,15 @@ static int of_sibling (const int * P, int level, const int * t)
   return in && out;
 }
 
-/* is t in the frame past a sibling of the node at P: beyond the node
- * towards the sibling along an axis, out of the family along another */
-static int of_shared_frame (const int * P, int level, const int * t)
-{
-  int m = tree_get_block_m (), in = 0, out = 0;
-  for (int d = 0; d < dimension && level > 0; d++) {
-    int f = t [d] + (P [d] & 1) * m;
-    if (t [d] < 0 || t [d] >= m)
-      in |= f >= 0 && f < 2 * m, out |= f < 0 || f >= 2 * m;
-  }
-  return in && out;
-}
-
 /* a hash of each node's region of scalar s that the update makes */
-static uint64_t hash_block (Index p, const BAMRNode * n, int s, int kind)
+static uint64_t hash_block (Index p, const BAMRNode * n, int s)
 {
   const Real * b = block_data (n->s, s);
   BlockShape sh = tree_block_shape ();
   uint64_t h = 1469598103934665603ull;
   int P [3], level = coords (p, P);
   REGION (t) {
-    if (of_sibling (P, level, t)
-        || (kind == LEVEL && of_shared_frame (P, level, t)))
+    if (of_sibling (P, level, t))
       continue;
     const unsigned char * c = (const unsigned char *) &b [block_at (sh, t)];
     for (size_t k = 0; k < sizeof (Real); k++)
@@ -266,7 +247,7 @@ static int hashes (const int * uf, int kind, int L, Hash ** to)
       continue;
     h [n].level = coords (it.p, h [n].P);
     for (int a = 0; a < dimension; a++)
-      h [n].h [a] = hash_block (it.p, it.node, uf [a], kind);
+      h [n].h [a] = hash_block (it.p, it.node, uf [a]);
     n++;
   }
   qsort (h, (size_t) n, sizeof (Hash), by_place);
