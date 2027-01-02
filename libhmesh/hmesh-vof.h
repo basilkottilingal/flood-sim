@@ -94,7 +94,8 @@
   ..     the state of a face they share with a cell that is cut: the exact
   ..     fraction of that face (hm_vof_face (), on the part of it the unknown
   ..     cell has, at a level jump), which no element crosses, so 0 or 1; or,
-  ..     if that face is unknown too, hm_vof_inside () at its centre. Then
+  ..     if no element reaches that face, the sums over the pieces in the
+  ..     cut cell, exact too (hm_vof_inside () last, if they are 0). Then
   ..     from cell to cell, through faces no element touches, across leaves
   ..     and levels (a breadth-first walk). This replaces the paper's
   ..     Algorithm 4 on the grid: it needs no search for the closest element.
@@ -148,8 +149,9 @@
   ..
   ..   - the cells the interface cuts after the move: exact (hm_vof_box ())
   ..   - the cells it cut before and not now: the state of a face shared
-  ..     with a cut cell, which no element crosses (0 or 1); with no cut
-  ..     neighbour, the phase the cell's centre had (the interface cannot
+  ..     with a cut cell, which no element crosses (0 or 1), from the
+  ..     elements that meet it or come within a quarter of a cell; where
+  ..     none tells, the phase the cell's centre had (the interface cannot
   ..     have passed the centre and left the cell)
   ..   - every other cell: not read, not written
   ..

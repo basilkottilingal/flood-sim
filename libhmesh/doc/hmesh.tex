@@ -896,11 +896,15 @@ are wide. A thinner corner is snapped away and the cell is unknown.
   \item An unknown cell takes the state of a face it shares with a cut cell:
     no element crosses that face, so its exact measure (\fn{hm\_vof\_face})
     is 0 or 1. At a level jump only the unknown cell's part of the face is
-    measured.
+    measured. If no element reaches the face, the sums $N$, $V$ along its
+    axis over the pieces in the cut cell tell
+    (proposition~\ref{prop:vof-far}); the closest element (\fn{hm\_vof\_inside}) only
+    if both are 0. Used sooner, as until 2027-01-02, it was wrong at sharp
+    tips, where several elements are equally close: of 400 random slivers of a cell or
+    two, 256 filled cells they should not in 3D, 2 in 2D; now none.
   \item The state then spreads from cell to cell, across leaves and levels,
     by a breadth-first walk. Cells that no cut cell reaches are set to 0 and
-    counted in the return value; \fn{hm\_vof\_inside} (the side of the
-    closest element) is kept as a fallback.
+    counted in the return value.
 \end{enumerate}
 
 % ======================================================================
@@ -1208,7 +1212,7 @@ at the update.
       \State $c[C] \gets$ its fraction
     \EndFor
     \For{each cell $C$ of $K$ with $K[C] \ne -$, not cut in $now$}
-      \If{a face of $C$ is shared with a cut cell of $now$}
+      \If{a face of $C$ is shared with a cut cell of $now$, and its state told}
         \State $c[C] \gets$ the state of that face, 0 or 1
           \Comment{\fn{state\_across ()}}
       \Else
@@ -1218,6 +1222,12 @@ at the update.
     \State free $K$; mark the ghosts of $c$ stale; \Return 0
   \end{algorithmic}
 \end{algorithm}
+
+\textbf{The state of a face.} Its measure, if an element reaches it. Else
+the sums over the boxes of a quarter of the smaller cell beyond it, not over
+the whole cut cell: that may be in a leaf of another process, whose elements
+are held only near this one's. If they do not tell, the centre does; the
+closest element is not asked.
 
 \textbf{What changed.} The old $c$ of a cell that was cut is no longer
 read, neither to round it nor to keep a 0 or 1: a wrong value in a cut cell

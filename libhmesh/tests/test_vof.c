@@ -16,6 +16,10 @@
 ..   formula, cell by cell), an octahedron (its tetrahedra cut to each cell
 ..   by hm_clip ()); totals against the exact areas and volumes, a sphere
 ..   of triangles (its volume by the divergence theorem)
+..   sharp slivers, a cell or two long, at random places: from scratch and
+..   after a move (hm_vof_mark (), hm_vof_update ()), the total and the cells
+..   away from them; a tip near a face no element reaches has many elements
+..   at one distance, on either side
 */
 
 #include <stdio.h>
@@ -640,10 +644,111 @@ static void test_tree3 (void)
 }
 #endif
 
+/* -------- slivers: the state beyond a sharp tip -------- */
+
+static uint32_t seed = 12345;
+
+static double rnd (void)               /* in [0, 1) */
+{
+  seed = seed * 1664525u + 1013904223u;
+  return (seed >> 8) / 16777216.;
+}
+
+/* the measure of the simplex of points x, D! times */
+static double measure (double x[4][3])
+{
+  double e[3][3] = { { 0 } };
+  for (int i = 0; i < D; i++)
+    for (int d = 0; d < D; d++)
+      e[i][d] = x[i + 1][d] - x[0][d];
+#if D == 2
+  return e[0][0]*e[1][1] - e[0][1]*e[1][0];
+#else
+  return e[0][0]*(e[1][1]*e[2][2] - e[1][2]*e[2][1]) -
+    e[0][1]*(e[1][0]*e[2][2] - e[1][2]*e[2][0]) +
+    e[0][2]*(e[1][0]*e[2][1] - e[1][1]*e[2][0]);
+#endif
+}
+
+/* c wrong: its total off want, or a cell farther than far from x0 full */
+static int wrong (scalar c, double want, const double * x0, double far)
+{
+  double sum = 0.;
+  long full = 0;
+  foreach (reduction (+:sum) reduction (+:full)) {
+    double r2 = (x - x0[0])*(x - x0[0]) + (y - x0[1])*(y - x0[1]);
+#if D == 3
+    r2 += (z - x0[2])*(z - x0[2]);
+#endif
+    sum += c[] * pow (Delta, D);
+    full += r2 > far*far && c[] != 0;
+  }
+  return full > 0 || fabs (sum - want) > 1e-7 * pow (far, D) + 1e-13;
+}
+
+static void test_tips (void)
+{
+  tree (4, 4);
+  scalar c = scalar_new ();
+  double h = tree_get_size () / (tree_get_block_m () * 2);
+  int n = 400, bad = 0, moved = 0;
+  for (int t = 0; t < n; t++) {
+    double x[4][3] = { { 0 } }, x0[3] = { 0, 0, 0 }, u[3] = { 0, 0, 0 };
+    for (int d = 0; d < D; d++)
+      x0[d] = 0.2 + 0.6*rnd ();
+    for (int i = 0; i <= D; i++)
+      for (int d = 0; d < D; d++)
+        x[i][d] = x0[d] + 1.5*h*(rnd () - 0.5);
+    for (int d = 0; d < D; d++)        /* thin: one point near another */
+      x[D][d] = x[D - 1][d] + 0.2*(x[D][d] - x[D - 1][d]);
+    double v = measure (x);
+    if (fabs (v) < 1e-4 * pow (h, D))
+      continue;
+    Hmesh * M = hmesh_new (D - 1);
+    for (int i = 0; i <= D; i++)
+      hm_vertex_add (M, x[i]);
+    for (int i = 0; i <= D; i++) {     /* the face opposite i, outwards */
+      uint32_t f[3] = { 0, 0, 0 };
+      int k = 0;
+      for (int j = 0; j <= D; j++)
+        if (j != i)
+          f[k++] = (uint32_t) j;
+      int out = (i % 2 == 0) == (v > 0);
+      if (!out) {
+        uint32_t w = f[0];
+        f[0] = f[1], f[1] = w;
+      }
+      hm_add (M, D - 1, f);
+    }
+    double want = fabs (v) / (D == 2 ? 2 : 6), far = 4*h;
+    bad += hm_vof (M, c) != 0 || wrong (c, want, x0, far);
+
+    /* as it should be, then the sliver moved by less than half a cell */
+    for (int d = 0; d < D; d++)
+      u[d] = 0.9*h*(rnd () - 0.5) / sqrt (D);
+    if (!wrong (c, want, x0, far)) {
+      HmVofMark * K = hm_vof_mark (M);
+      for (int i = 0; i <= D; i++) {
+        for (int d = 0; d < D; d++)
+          x[i][d] += u[d];
+        hm_vertex_move (M, (uint32_t) i, x[i]);
+      }
+      moved += hm_vof_update (M, K, c) != 0 || wrong (c, want, x0, far);
+    }
+    hmesh_free (M);
+  }
+  CHECK (!bad && !moved, "slivers: of %d, %d wrong from scratch, %d after a "
+         "move", n, bad, moved);
+  printf ("%d slivers: %d wrong, %d after a move\n", n, bad, moved);
+  scalar_free (c);
+  tree_destroy ();
+}
+
 int main (void)
 {
   test_box ();
   test_thin ();
+  test_tips ();
 #if D == 2
   test_tree2 ();
 #else

@@ -768,15 +768,103 @@ static int neighbour (const Grid * G, uint32_t q, uint32_t c, int a, int s,
 }
 
 /*
+.. The state (0 or 1) of the face (a, s) of a box that no piece crosses,
+.. from the pieces inside the box: far_state ()'s sums along a. -1 if they
+.. do not tell: no piece inside, one lying on the face, or sums of 0. Turns
+.. the pieces.
+*/
+static int near_state (Pieces * S, int a, int s)
+{
+  if (!s)
+    mirror (S, a);
+  double n = 0, v = 0, w = 0;
+  for (int i = 0; i < S->n; i++) {
+    const Piece * P = &S->p[i];
+    if (P->on_face) {
+      int all = ~0;
+      for (int k = 0; k < P->n; k++)
+        all &= P->f[k];
+      if (all & bit (a, 1))
+        return -1;
+      continue;
+    }
+    n += P->A[a], v += P->A[a] * P->c[a], w += fabs (P->A[a]);
+  }
+  if (fabs (n) <= FAR_TOL * w && fabs (v) <= FAR_TOL * w)
+    return -1;
+  return far_state (n, v, w);
+}
+
+typedef struct {
+  uint32_t * elem, cap, * in, incap;   /* beyond a face; in one box */
+  Pieces     S;
+} Near;
+
+/*
+.. The phase of the mesh beyond the face (a, s) of cell c of leaf q, which no
+.. element crosses; qn the leaf beyond. By boxes of a quarter of the smaller
+.. cell on the face: a partitioned mesh holds all that meets them
+.. (doc/hmesh.tex, "c from f"), not all that cuts a cell of another process.
+.. The first box that gives another phase than st decides; -1 if none tells.
+*/
+static int beyond (const Grid * G, uint32_t q, uint32_t c, int a, int s,
+                   uint32_t qn, int st, Near * B)
+{
+  double lo[3] = { 0, 0, 0 }, h;
+  cell_box (G, q, c, lo, &h);
+  /* as large a box beyond the face is in one leaf: its elements once */
+  double x[3] = { lo[0], lo[1], lo[2] };
+  x[a] += s ? h : -h;
+  uint32_t ne = gather (G, qn, x, h, &B->elem, &B->cap);
+  if (!ne)
+    return -1;
+  if (B->incap < ne) {
+    B->incap = B->cap;
+    B->in = grow (B->in, B->incap, sizeof (uint32_t));
+  }
+  double b = 0.25 * fmin (h, G->H[qn] / G->m);
+  int n = (int) lround (h / b), all = 1, told = -1;
+  for (int d = 1; d < D; d++)
+    all *= n;
+  for (int i = 0; i < all; i++) {
+    for (int d = 0, t = i; d < D; d++)
+      if (d != a)
+        x[d] = lo[d] + t % n * b, t /= n;
+    x[a] = s ? lo[a] + h : lo[a] - b;
+    uint32_t k = 0;
+    for (uint32_t t = 0; t < ne; t++) {
+      uint32_t e = B->elem[t];
+      int meets = 1;
+      for (int d = 0; d < D; d++)
+        meets &= G->emax[e][d] >= x[d] && G->emin[e][d] <= x[d] + b;
+      if (meets)
+        B->in[k++] = e;
+    }
+    if (!k)
+      continue;
+    pieces_of (G->M, x, b, B->in, k, &B->S);
+    int there = near_state (&B->S, a, 1 - s);
+    if (there >= 0 && there != st)
+      return there;
+    if (there >= 0)
+      told = there;
+  }
+  return told;
+}
+
+/*
 .. The state of the unknown cell (qu, cu) from the cut cell (qk, ck) across
 .. its face (a, s) (s the side of the unknown cell's face): the fraction of
 .. that face, on the cut cell's side, which no element crosses; at a level
 .. jump the part of it the unknown cell has (a box of its size in the cut
-.. cell). -1 if neither that nor the closest element tells.
+.. cell). If no element reaches the face, the sums over the pieces in the cut
+.. cell tell (near_state ()): all of them if the whole mesh is here (whole),
+.. else by beyond (). Last, whole, the closest element (at a sharp tip it may
+.. be wrong). -1 if none tells.
 */
 static int state_across (const Grid * G, uint32_t qk, uint32_t ck,
                          uint32_t qu, uint32_t cu, int a, int s,
-                         uint32_t ** buf, uint32_t * cap, Pieces * S)
+                         int whole, Near * B)
 {
   double lok[3], hk, lou[3], hu, lo[3], h;
   cell_box (G, qk, ck, lok, &hk);
@@ -793,16 +881,21 @@ static int state_across (const Grid * G, uint32_t qk, uint32_t ck,
     lo[a] += s ? h : -h;
     side = 1 - s;
   }
-  uint32_t n = gather (G, qk, lo, h, buf, cap);
+  uint32_t n = gather (G, qk, lo, h, &B->elem, &B->cap);
   int known;
-  double f = vof_face (G->M, lo, h, *buf, n, a, side, &known, S);
+  double f = vof_face (G->M, lo, h, B->elem, n, a, side, &known, &B->S);
   if (known)
     return f > 0.5;
+  if (!whole)
+    return beyond (G, qu, cu, a, s, qk, -1, B);
+  int st = near_state (&B->S, a, side);   /* the box's pieces, from above */
+  if (st >= 0)
+    return st;
   double x[3];
   for (int d = 0; d < D; d++)
     x[d] = lo[d] + 0.5 * h;
   x[a] = lo[a] + side * h;
-  return hm_vof_inside (G->M, x, *buf, n);
+  return hm_vof_inside (G->M, x, B->elem, n);
 }
 
 /* the fractions, read back in a foreach (): the leaf and cell of each
@@ -1118,8 +1211,7 @@ long hm_vof (Hmesh * M, scalar c)
   .. crosses, then from cell to cell. Both ways round, so that a level jump
   .. is crossed whichever side finds the other.
   */
-  uint32_t * buf = NULL, bcap = 0;
-  Pieces PS = { NULL, 0, 0 };         /* state_across ()'s buffer */
+  Near B = { NULL, 0, NULL, 0, { NULL, 0, 0 } };
   uint64_t * queue = grow (NULL, ncells, sizeof (uint64_t));
   size_t head = 0, tail = 0;
   for (size_t i = 0; i < ncells; i++) {
@@ -1132,10 +1224,9 @@ long hm_vof (Hmesh * M, scalar c)
         size_t j = (size_t) qn * G.ncell + cn;
         int st = -1;
         if (G.state[i] == 1 && G.state[j] == 0)        /* this cut */
-          st = state_across (&G, q, cc, qn, cn, a, 1 - s, &buf, &bcap,
-                             &PS);
+          st = state_across (&G, q, cc, qn, cn, a, 1 - s, 1, &B);
         if (G.state[i] == 0 && G.state[j] == 1) {      /* that cut */
-          st = state_across (&G, qn, cn, q, cc, a, s, &buf, &bcap, &PS);
+          st = state_across (&G, qn, cn, q, cc, a, s, 1, &B);
           if (st >= 0) {
             G.frac[i] = st, G.state[i] = 2;
             queue[tail++] = i;
@@ -1167,7 +1258,7 @@ long hm_vof (Hmesh * M, scalar c)
   for (size_t i = 0; i < ncells; i++)
     left += G.state[i] == 0;
   free (queue);
-  free (buf), free (PS.p);
+  free (B.elem), free (B.in), free (B.S.p);
 
   writing = &G;
   write_scalar (c);
@@ -1470,8 +1561,7 @@ int hm_vof_update (Hmesh * M, HmVofMark * K, scalar c)
   const CellMap * was = &K->cells;
   HM_PRAGMA (omp parallel)
   {
-    uint32_t * buf = NULL, bcap = 0;
-    Pieces PS = { NULL, 0, 0 };
+    Near B = { NULL, 0, NULL, 0, { NULL, 0, 0 } };
     HM_PRAGMA (omp for schedule (dynamic, 256))
     for (size_t j = 0; j < was->n; j++) {
       if (was->st[j] != 1)
@@ -1489,11 +1579,11 @@ int hm_vof_update (Hmesh * M, HmVofMark * K, scalar c)
             continue;
           i = cellmap_find (&now, (uint64_t) qn * G->ncell + cn);
           if (i != SIZE_MAX && now.st[i] == 1)
-            st = state_across (G, qn, cn, q, cc, a, s, &buf, &bcap, &PS);
+            st = state_across (G, qn, cn, q, cc, a, s, 0, &B);
         }
       *cell_value (c, q, cc, m, sh) = (Real) (st >= 0 ? st : was->f[j]);
     }
-    free (buf), free (PS.p);
+    free (B.elem), free (B.in), free (B.S.p);
   }
   cellmap_free (&now);
   ghosts_mark_dirty (c);

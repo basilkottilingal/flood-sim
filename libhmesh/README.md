@@ -536,14 +536,18 @@ on one edge (from the crossings on it).
 4. An unknown cell takes the state of a face it shares with a cut cell. That
    face is crossed by no element, so its exact measure (`hm_vof_face ()`) is
    0 or 1. At a level jump, only the unknown cell's part of the face is
-   measured.
+   measured. If no element reaches the face, the sums of the normals over
+   the cut cell tell its state, as for `F_v` above.
 5. The state then spreads from cell to cell, across leaves and levels, by a
    breadth-first walk.
 
 Steps 4 and 5 replace the paper's Algorithm 4 (the side of the closest
 element) on the grid, and need no search for the closest element. That
 algorithm is kept as `hm_vof_inside ()`, using the closest point rather than
-the centroid, as the fallback. Cells that no cut cell reaches are set to 0
+the centroid, for the face only if those sums are 0. Until 2027-01-02 it was
+used as soon as no element reached the face: at a sharp tip several elements
+are equally close, and the one chosen could give the wrong side, which then
+spread over the grid. Cells that no cut cell reaches are set to 0
 and counted in the return value.
 
 Tested (`tests/test_vof.c`, 2D and 3D, double and float):
@@ -557,6 +561,8 @@ Tested (`tests/test_vof.c`, 2D and 3D, double and float):
 | 3D: a tilted plane with triangles larger than the cells, cut to the domain | the plane formula in each cell | 7e-15 a cell |
 | 3D: an octahedron | its tetrahedra cut to each cell by `hm_clip ()` | 5e-15 a cell |
 | 3D: a sphere of 2208 triangles | its volume by the divergence theorem | 2e-16 total |
+| 400 slivers (a triangle, a tetrahedron) a cell or two long, from scratch | their area or volume; no full cell away from them | none wrong; before: 2 in 2D, 256 in 3D |
+| the same after a move (`hm_vof_mark ()`, `hm_vof_update ()`) | the same | none wrong; before: 1 in 3D |
 | no manifold | every cell left at 0 and counted | |
 
 Bugs made on purpose, all caught: no `F_v` wrap, the corner rule of an edge
@@ -611,7 +617,7 @@ crosses a cell in one step, and `c` changes only near it:
 | cells | new c |
 |---|---|
 | cut after the move | exact (F2V) |
-| cut before and not now | the state of a face shared with a cut cell (0 or 1: no element crosses it); with no cut neighbour, the phase its centre had before |
+| cut before and not now | the state of a face shared with a cut cell (0 or 1: no element crosses it), by the elements that meet it or come within a quarter of a cell; where none tells, the phase its centre had before |
 | every other cell | neither read nor written |
 
 The face check makes the update right however the interface left a cell,
