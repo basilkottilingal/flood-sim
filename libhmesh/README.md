@@ -122,6 +122,7 @@ top simplices alone.
 | `hm_clip (M, origin, size)`, `hm_tree_clip (M)` | the mesh cut to the box, which then holds |
 | `hm_domain_faces (M, k, s)`, `hm_half_on_domain (M, k, h)` | the faces of the box a simplex, or a boundary half's facet, lies on |
 | `hm_vof (M, c)` | the volume fraction of every leaf cell in the scalar `c` (`m = D - 1`) |
+| `hm_vof_function (M, f, c)` | the same for a mesh made from `f`, partitioned or not, no message; the cells where the two disagree |
 | `manifold_advect (M, uf, c, dt, uf_prev, dt_prev)` | the points moved by a face velocity, `c` updated near the interface; no `c` with `HM_NO_VOF` |
 | `hm_vof_mark (M)`, `hm_vof_update (M, K, c)`, `hm_vof_mark_free (K)` | `c` updated once after any change of the mesh: marked before, updated after |
 | `hm_tree_locate (M, x)`, `hm_tree_cell_size (M, x)` | the leaf at a point, and its cell size |
@@ -349,7 +350,12 @@ hm_part_advect (P, uf, HM_NO_VOF, dt, uf, 0.);
   A closed surface off the walls is remeshed bit for bit as before.
   `hm_remesh ()` projects no wall point, so a curved contact line loses the
   edge's sagitta at each merge; `hm_remesh_function ()` puts them back.
-- **No volume fractions yet** (G5): `HM_NO_VOF` until then.
+- **Volume fractions** (G5): `hm_vof_function (M, f, c)` (`hmesh-vof.h`),
+  before the first step: the exact fraction in the cut cells, the sign of f
+  at the centre in the others. Each process fills its own cells and sends
+  nothing. Returns the cells of this process where the mesh just beyond a
+  face contradicts f; 0 is no proof that the mesh is right. Then
+  `hm_vof_mark ()` and `hm_vof_update ()` keep c.
 - **Limits.** n below 2^20 cubes a side in 3D (depth 14 with blocks of 16).
   Features thinner than `eta` may be missed, and two facing sheets less
   than `sqrt (D) eta` apart (3D: 0.87 of the finest cell) may be joined: the
@@ -420,6 +426,22 @@ iterations, 3D, one process's mesh:
 | on 1-4 processes | the same points and triangles, bit for bit |
 | no iteration, L = 0.5 eta: the last splits alone | their midpoints on f = 0, on the walls too |
 | `hm_remesh ()` before and after it shares the loop | the same bits, with the volume kept or not, partitioned or not |
+
+`hm_vof_function ()` (`tests/test_part_implicit.c`, 1-4 processes):
+
+| case | result |
+|---|---|
+| a ball, a wave to the walls, a drop, marched, against `hm_vof ()` of the whole mesh | equal to 1e-13 |
+| remeshed; then a step, `c` updated | f's sign in every cell not cut; equal to `hm_vof ()` to 1e-13 |
+| all in the phase; all out of it | 1; 0 (`hm_vof ()` leaves both at 0) |
+| on 1-4 processes | the same cells of 0 and 1, the same count, the volume to 1e-13 |
+| the ball's function with its sign turned | the cells counted one by one by every element: 34 (2D), 608 (3D) |
+
+Seven bugs made on purpose are caught (the sign turned, a cell only touched
+taken for cut, a leaf left out, the axis not turned, no neighbour in another
+leaf (3D), no count, boxes of a whole cell: the count then depends on the
+partition); f at a corner of the cell instead of its centre changes nothing,
+as a cell not cut has one phase.
 
 Collapses at the walls (`tests/test_remesh.c`, one process, 2D and 3D;
 `tests/test_onto.c`, 1-4 processes), a wave that reaches the walls, 3D,
@@ -944,7 +966,8 @@ count of owned simplices with a point in no leaf here, `hm_part_distribute
 **Waiting for decisions:**
 
 - **c from scratch** on several processes (the distributed flood fill) is
-  not done.
+  not done for a mesh of any origin; for one made from a function,
+  `hm_vof_function ()`.
 
 ## Remeshing (hmesh-remesh.h)
 
@@ -2042,9 +2065,9 @@ else in memory.
   function, in parallel"; steps G0 to G6 in `PLANS.md`). G0 is done: one
   lattice, from the finest level over all processes. Before, each took the
   depth it held, and on a distributed tree made its own mesh
-  (`tests/test_part_implicit.c`). G1 to G4 too: `hm_part_from_function ()`, `hm_project_function ()`,
-  `hm_remesh_function ()`,
-  each process its own part.
+  (`tests/test_part_implicit.c`). G1 to G5 too:
+  `hm_part_from_function ()`, `hm_project_function ()`,
+  `hm_remesh_function ()`, `hm_vof_function ()`, each process its own part.
 - **The interface from a function, remeshed to the grid's band** (with
   `-DEULERIAN_LAGRANGIAN`). The marched mesh keeps the upper end of the
   band (E) of doc/hmesh.tex already: an edge lies in one lattice simplex

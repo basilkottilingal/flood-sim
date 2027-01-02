@@ -60,8 +60,8 @@
   ..     the numbers by key, in one exchange, to the peers that may hold
   ..     them
   .. Every point then has one global id everywhere, and the mesh moves, is
-  .. remeshed and written as any partitioned one. The volume fractions are
-  .. not made (G5): hm_part_advect () with HM_NO_VOF.
+  .. remeshed and written as any partitioned one. Its volume fractions:
+  .. hm_vof_function () (hmesh-vof.h).
   ..
   .. NULL on every process if one of them failed: what hm_tree_march ()
   .. refuses, a tree on several processes not partitioned, a point left

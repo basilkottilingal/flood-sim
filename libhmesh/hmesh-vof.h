@@ -104,6 +104,25 @@
   ..
   .. Returns that count, or -1 if m is not D - 1. The elements outside the
   .. domain are left out.
+  ..
+  .. From a function: hm_vof_function (M, f, c)
+  .. -----------------------------------------
+  ..
+  .. The same c for a mesh made from f (hmesh-march.h; f <= 0 in the phase),
+  .. remeshed or not, before a flow moves it. M may be partitioned: each
+  .. process fills the cells of its own leaves and sends nothing
+  .. (doc/hmesh.tex, "c from f").
+  ..
+  ..   - each cell cut: hm_vof_box ()
+  ..   - the others: 1 if f <= 0 at their centre, else 0. Nothing spreads
+  ..     from cell to cell, and a domain with no interface gets its phase
+  ..
+  .. Returns the cells of this process not cut where the mesh just beyond a
+  .. face has the other phase than f: f's is kept. 0 on a mesh as marched;
+  .. more, where the remeshing damaged it (a film thinner than half a cell).
+  .. 0 is no proof that the mesh is right. -1 if m is not D - 1, or c is
+  .. HM_NO_VOF. f is called on OpenMP threads, once a cell not cut: no static
+  .. state in it. hm_vof_mark () and hm_vof_update () keep c from there on.
   */
 
   /*
@@ -191,6 +210,7 @@
   */
 
   #include "hmesh.h"
+  #include "hmesh-implicit.h"
 
   #define HM_VOF_EPS 1e-12
   #define HM_NO_VOF  (-1)              /* in the place of c: no scalar's id */
@@ -206,6 +226,7 @@
   int    hm_vof_inside (const Hmesh * M, const double * x,
                         const uint32_t * elem, uint32_t n);
   long   hm_vof (Hmesh * M, scalar c);
+  long   hm_vof_function (Hmesh * M, HmFunction f, scalar c);
   typedef struct HmVofMark HmVofMark;
   HmVofMark * hm_vof_mark (Hmesh * M);
   int    hm_vof_update (Hmesh * M, HmVofMark * K, scalar c);

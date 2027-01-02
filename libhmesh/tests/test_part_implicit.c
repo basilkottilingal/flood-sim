@@ -25,6 +25,11 @@
 ..       split and remeshed, both ways the same, and as on one process but
 ..       for the edges' directions. Refused on every process: a
 ..       bound too small, a tree not partitioned
+..   G5  hm_vof_function () (hmesh-vof.h): against hm_vof () of the whole
+..       mesh, every cell; remeshed, and moved a step with c updated; the
+..       cells, the volume and the count returned the same as on one process
+..       (HM_REF); a domain all in the phase and one all out of it; a thin
+..       film; the ball's function with its sign turned: counted
 .. Build with cwrap -DEULERIAN_LAGRANGIAN -D_MPI (tests/mpi-fork), run on
 .. 1, 2, 3 ... processes (MPI_FORK_NP).
 */
@@ -44,6 +49,7 @@
 #include "hmesh-cubes.h"
 #include "hmesh-output.h"
 #include "hmesh-remesh.h"
+#include "hmesh-vof.h"
 
 static int fails = 0;
 
@@ -891,6 +897,312 @@ static void test_part_refused (void)
   tree_destroy ();
 }
 
+/* -------- c from the function -------- */
+
+static double eta_film;      /* the lattice's cube */
+
+#if D == 2
+# define HERE  (x + y)
+#else
+# define HERE  (x + y + z)
+#endif
+
+static double all_in (ARGS)
+{
+  return -1. + 0.*HERE;
+}
+
+static double all_out (ARGS)
+{
+  return 1. + 0.*HERE;
+}
+
+/* a film across the domain, thinner than a cube of the lattice */
+static double film (ARGS)
+{
+#if D == 2
+  return fabs (0.8*(x - 0.21) + 0.6*(y - 0.19)) - 0.15 * eta_film;
+#else
+  return fabs (0.6*(x - 0.21) + 0.48*(y - 0.19) + 0.64*(z - 0.2)) -
+    0.15 * eta_film;
+#endif
+}
+
+/* the ball's phases exchanged: not the mesh's function */
+static double turned (ARGS)
+{
+#if D == 2
+  return -ball (x, y);
+#else
+  return -ball (x, y, z);
+#endif
+}
+
+/* f at the centre, in the phase */
+static int centre_in (HmFunction f, double x, double y, double z)
+{
+#if D == 2
+  (void) z;
+  return f (x, y) <= 0;
+#else
+  return f (x, y, z) <= 0;
+#endif
+}
+
+typedef struct {
+  double   volume;
+  uint64_t cells;                      /* a hash of the cells of 0 or 1 */
+  long     bad, other, outside;        /* cells not f's; c not in [0, 1] */
+} Sums;
+
+static Sums sums_of (scalar c, HmFunction f, long bad)
+{
+  Sums S = { 0., 0, bad, 0, 0 };
+  double v = 0.;
+  long other = 0, outside = 0, h = 0;
+#if D == 2
+  foreach (reduction (+:v) reduction (+:other) reduction (+:outside)
+           reduction (+:h)) {
+    double w = c[], z3 = 0.;
+#else
+  foreach (reduction (+:v) reduction (+:other) reduction (+:outside)
+           reduction (+:h)) {
+    double w = c[], z3 = z;
+#endif
+    v += w * pow (Delta, D);
+    outside += !(w >= 0 && w <= 1);
+    if (w == 0 || w == 1) {
+      other += (w == 1) != centre_in (f, x, y, z3);
+      double p[3] = { x, y, z3 };
+      uint64_t k = 7 + (uint64_t) w;
+      for (int d = 0; d < 3; d++) {
+        uint64_t b;
+        memcpy (&b, &p[d], sizeof b);
+        k = mix (k ^ b) + (uint64_t) d;
+      }
+      h += (long) (k >> 24);           /* no overflow in the sum */
+    }
+  }
+  S.volume = v, S.other = other, S.outside = outside;
+  S.cells = (uint64_t) h;
+  MPI_Allreduce (&bad, &S.bad, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+  return S;
+}
+
+/* as one process left them (HM_REF) */
+static void same_sums (const Sums * S, const char * name, const char * when)
+{
+  const char * ref = getenv ("HM_REF");
+  if (!ref || tree_rank ())
+    return;
+  char path[512];
+  snprintf (path, sizeof path, "%s-%s-%s.sums", ref, name, when);
+  Sums was;
+  FILE * f = fopen (path, tree_npe () == 1 ? "wb" : "rb");
+  CHECK (f, "%s: not opened", path);
+  if (!f)
+    return;
+  if (tree_npe () == 1)
+    CHECK (fwrite (S, sizeof (Sums), 1, f) == 1, "%s: not written", path);
+  else
+    CHECK (fread (&was, sizeof (Sums), 1, f) == 1 &&
+           was.cells == S->cells && was.bad == S->bad &&
+           fabs (was.volume - S->volume) <= 1e-13,
+           "%s, %s: not one process's: volume off by %g, count %ld, not %ld",
+           name, when, S->volume - was.volume, S->bad, was.bad);
+  fclose (f);
+}
+
+/* the elements of near whose box meets [lo, lo + h]^D, into in */
+static uint32_t meeting (Hmesh * M, const uint32_t * near, uint32_t n,
+                         const double * lo, double h, uint32_t * in)
+{
+  uint32_t k = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    int meets = 1;
+    for (int d = 0; d < D; d++) {
+      double a = HUGE_VAL, b = -HUGE_VAL;
+      for (int j = 0; j < D; j++) {
+        double x = hm_x (M, d)[hm_vertex (M, D - 1, near[i], j)];
+        a = fmin (a, x), b = fmax (b, x);
+      }
+      meets &= b >= lo[d] - 1e-12 && a <= lo[d] + h + 1e-12;
+    }
+    if (meets)
+      in[k++] = near[i];
+  }
+  return k;
+}
+
+/* does the surface come into the boxes of a quarter of the smaller cell
+   beyond a face of the cell at x, of side h, not cut itself? By trying
+   every element; the neighbour's size from the tree */
+static int beside (Hmesh * M, const uint32_t * all, uint32_t n,
+                   uint32_t * near, uint32_t * in, const double * x, double h)
+{
+  double lo[3], big[3], o[3] = { 0, 0, 0 };
+  int known = 0;
+  for (int d = 0; d < 3; d++)
+    lo[d] = x[d] - 0.5 * h, big[d] = lo[d] - h;
+  for (int d = 0; d < D; d++)
+    o[d] = tree_get_origin (d);
+  uint32_t m = meeting (M, all, n, big, 3 * h, near);
+  hm_vof_box (M, lo, h, in, meeting (M, near, m, lo, h, in), &known);
+  if (known || !m)
+    return 0;
+  for (int a = 0; a < D; a++)
+    for (int s = -1; s < 2; s += 2) {
+      double y[3] = { x[0], x[1], x[2] };
+      y[a] += 0.6 * s * h;
+      if (y[a] < o[a] || y[a] > o[a] + tree_get_size ())
+        continue;
+      double b = 0.25 * fmin (h, hm_tree_cell_size (M, y));
+      int k = (int) lround (h / b), boxes = D == 2 ? k : k * k;
+      for (int i = 0; i < boxes; i++) {
+        double q[3] = { 0, 0, 0 };
+        int c = (a + 1) % D, e = (a + 2) % D;
+        q[a] = s > 0 ? lo[a] + h : lo[a] - b;
+        q[c] = lo[c] + i % k * b;
+        if (D == 3)
+          q[e] = lo[e] + i / k * b;
+        hm_vof_box (M, q, b, in, meeting (M, near, m, q, b, in), &known);
+        if (known)
+          return 1;
+      }
+    }
+  return 0;
+}
+
+/* the cells hm_vof_function () is to count on this process if its f is the
+   ball's with the phases exchanged */
+static long all_beside (Hmesh * M)
+{
+  uint32_t n = 0, * all = malloc ((hm_count (M, D - 1) + 1) * sizeof (* all)),
+    * near = malloc ((hm_count (M, D - 1) + 1) * sizeof (* all)),
+    * in = malloc ((hm_count (M, D - 1) + 1) * sizeof (* all));
+  hm_foreach (M, D - 1, s)
+    all[n++] = s;
+  long count = 0;
+  const TreeCaches * tc = tree_caches ();
+  int m = tree_get_block_m ();
+  for (int q = 0; q < tc->nowned; q++) {
+    Index p = tc->owned[q].p;
+    double w = tree_get_size () / (double) (1L << p.level), h = w / m;
+    int at[3] = { p.i, p.j, 0 };
+#if D == 3
+    at[2] = p.k;
+#endif
+    for (int i = 0; i < (D == 2 ? m * m : m * m * m); i++) {
+      int c[3] = { i % m, i / m % m, i / m / m };
+      double x[3] = { 0, 0, 0 };
+      for (int d = 0; d < D; d++)
+        x[d] = tree_get_origin (d) + at[d] * w + (c[d] + 0.5) * h;
+#if D == 2
+      double r = ball (x[0], x[1]);
+#else
+      double r = ball (x[0], x[1], x[2]);
+#endif
+      if (fabs (r) < 2.5 * h)          /* the others are too far */
+        count += beside (M, all, n, near, in, x, h);
+    }
+  }
+  free (all), free (near), free (in);
+  return count;
+}
+
+/* thin: a film the remeshing may damage, and hm_vof () guess wrong */
+static void test_fractions (const char * name, HmFunction f, int thin)
+{
+  tree_replicated (DEPTH_LOW + 2, 4);
+  int rank = tree_rank (), npe = tree_npe ();
+  refine_corner (DEPTH_LOW);
+  eta_film = tree_get_size () / hm_tree_lattice_side ();
+  double eta = eta_film;
+  int none = f == all_in || f == all_out;
+
+  /* the whole mesh, hm_vof () on every process */
+  Hmesh * A = hmesh_new (D - 1);
+  long na = hm_tree_march (A, f, 0, NULL);
+  CHECK (none ? na == 0 : na > 0, "%s: the whole", name);
+  scalar was = scalar_new (), c = scalar_new ();
+  hm_vof (A, was);
+  hmesh_free (A);
+  CHECK (partition_coarse () == 0, "the tree partitioned");
+
+  Hmesh * M = hmesh_new (D - 1);
+  HmPart * P = hm_part_from_function (M, f, 0);
+  CHECK (P != NULL, "%s: no partition", name);
+  CHECK (hm_vof_function (M, f, HM_NO_VOF) == -1, "%s: no scalar", name);
+  foreach ()
+    c[] = (Real) 5.;
+  long bad = hm_vof_function (M, f, c);
+  Sums S = sums_of (c, f, bad);
+  CHECK (S.bad == 0 && S.other == 0 && S.outside == 0, "%s: %ld counted, %ld "
+         "not f's, %ld outside [0, 1]", name, S.bad, S.other, S.outside);
+  if (none)
+    CHECK (fabs (S.volume - (f == all_in ? pow (tree_get_size (), D) : 0.)) <
+           1e-12, "%s: volume %g", name, S.volume);
+  else if (!thin) {
+    double e = 0.;
+    foreach (reduction (max:e))
+      e = fmax (e, fabs (c[] - was[]));
+    CHECK (e <= 1e-13, "%s: c off hm_vof () by %g", name, e);
+  }
+  same_sums (&S, name, "marched");
+
+  if (!none) {
+    long left = hm_remesh_function (M, 1.4*eta, 3, f, NULL);
+    CHECK (left >= 0, "%s: remeshed: %ld", name, left);
+    bad = hm_vof_function (M, f, c);
+    S = sums_of (c, f, bad);
+    CHECK (S.other == 0 && S.outside == 0 && (thin || !S.bad),
+           "%s, remeshed: %ld counted, %ld not f's, %ld outside [0, 1]", name,
+           S.bad, S.other, S.outside);
+    same_sums (&S, name, "remeshed");
+    if (f == ball) {                   /* the count: all along the surface */
+      scalar c2 = scalar_new ();
+      bad = hm_vof_function (M, turned, c2);
+      long want = all_beside (M);
+      CHECK (bad == want, "turned, rank %d: %ld counted, not %ld", rank, bad,
+             want);
+      Sums T = sums_of (c2, turned, bad);
+      CHECK (T.other == 0 && T.bad > 20, "turned: %ld counted", T.bad);
+      same_sums (&T, name, "turned");
+      if (rank == 0)
+        printf ("c from f, %s's phases exchanged: %ld cells counted\n", name,
+                T.bad);
+      scalar_free (c2);
+    }
+    if (rank == 0)
+      printf ("c from f, %s: volume %.10f, %ld cells counted\n", name,
+              S.volume, S.bad);
+  }
+  if (!none && !thin) {                /* a step: c kept from there on */
+    face_vector uf;
+    fill (uf);
+    HmVofMark * K = hm_vof_mark (M);
+    CHECK (hm_part_advect (P, uf, HM_NO_VOF, 0.3 * 2. * eta / 1.2, uf, 0.) >=
+           0, "%s: the step", name);
+    CHECK (hm_vof_update (M, K, c) == 0, "%s: the update", name);
+    S = sums_of (c, f, 0);
+    S.other = 0;                       /* f's no more */
+    CHECK (S.outside == 0, "%s, moved: c outside [0, 1]", name);
+    same_sums (&S, name, "moved");
+    if (npe == 1) {
+      hm_vof (M, was);
+      double e = 0.;
+      foreach (reduction (max:e))
+        e = fmax (e, fabs (c[] - was[]));
+      CHECK (e <= 1e-13, "%s, moved: c off hm_vof () by %g", name, e);
+    }
+  }
+  hm_part_free (P);
+  hmesh_free (M);
+  scalar_free (c), scalar_free (was);
+  tree_partition_free ();
+  tree_destroy ();
+}
+
 int main (void)
 {
   test_lattice ();
@@ -904,6 +1216,12 @@ int main (void)
   test_part ("wave", wave, 1.1, 0);
   test_part ("drop", drop, 0, 0);
   test_part_refused ();
+  test_fractions ("ball", ball, 0);
+  test_fractions ("wave", wave, 0);
+  test_fractions ("drop", drop, 0);
+  test_fractions ("all-in", all_in, 0);
+  test_fractions ("all-out", all_out, 0);
+  test_fractions ("film", film, 1);
   int rank, npe, all = 0;
   MPI_Comm_rank (MPI_COMM_WORLD, &rank);
   MPI_Comm_size (MPI_COMM_WORLD, &npe);

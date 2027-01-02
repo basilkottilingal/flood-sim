@@ -1494,6 +1494,88 @@ static void phase_mark (int p)
 #define HM_PHASE(p)
 #endif
 
+/* -------- c from a function -------- */
+
+#if D == 1
+#define F_AT(f, x)  (f) ((x)[0])
+#elif D == 2
+#define F_AT(f, x)  (f) ((x)[0], (x)[1])
+#else
+#define F_AT(f, x)  (f) ((x)[0], (x)[1], (x)[2])
+#endif
+
+/* does the mesh beyond a face of cell cc of leaf q, which it does not cut,
+   give another phase than st (beyond ())? now: the cells with elements */
+static int contradicted (const Grid * G, const CellMap * now, uint32_t q,
+                         uint32_t cc, int st, Near * B)
+{
+  int ijk[3] = { 0, 0, 0 };
+  uint32_t stride = 1, rest = cc;
+  for (int d = 0; d < D; d++)
+    ijk[d] = (int) (rest % (uint32_t) G->m), rest /= (uint32_t) G->m;
+  for (int a = 0; a < D; a++, stride *= (uint32_t) G->m)
+    for (int s = 0; s < 2; s++) {
+      uint32_t qn = q, cn;
+      if (ijk[a] + (s ? 1 : -1) >= 0 && ijk[a] + (s ? 1 : -1) < G->m)
+        cn = s ? cc + stride : cc - stride;
+      else if (!neighbour (G, q, cc, a, s, &qn, &cn))
+        continue;
+      /* a finer neighbour is one of several: all tried below */
+      if (G->level[qn] <= G->level[q] &&
+          cellmap_find (now, (uint64_t) qn * G->ncell + cn) == SIZE_MAX)
+        continue;
+      if (beyond (G, q, cc, a, s, qn, st, B) == 1 - st)
+        return 1;
+    }
+  return 0;
+}
+
+long hm_vof_function (Hmesh * M, HmFunction f, scalar c)
+{
+  if (M->dim != D - 1 || D < 2 || c < 0)
+    return -1;
+  Grid G;
+  CellMap now = { NULL, NULL, NULL, 0, NULL, 0 };
+  grid_leaves (&G, M);
+  grid_bin (&G);
+  grid_cells (&G, visit_cut, NULL, &now);
+  BlockShape sh = tree_block_shape ();
+  long bad = 0;
+  HM_PRAGMA (omp parallel reduction (+:bad))
+  {
+    Near B = { NULL, 0, NULL, 0, { NULL, 0, 0 } };
+    HM_PRAGMA (omp for schedule (dynamic, 1))  /* a leaf an iteration */
+    for (uint32_t q = 0; q < G.nl; q++) {
+      if (!own_leaf (q))
+        continue;
+      size_t j = now.first[q], end = now.first[q + 1];
+      for (uint32_t cc = 0; cc < G.ncell; cc++) {
+        while (j < end && now.key[j] < (uint64_t) q * G.ncell + cc)
+          j++;
+        double v;
+        if (j < end && now.key[j] == (uint64_t) q * G.ncell + cc &&
+            now.st[j] == 1)
+          v = now.f[j];
+        else {
+          double x[3], h;
+          cell_box (&G, q, cc, x, &h);
+          for (int d = 0; d < D; d++)
+            x[d] += 0.5 * h;
+          int in = F_AT (f, x) <= 0;
+          bad += contradicted (&G, &now, q, cc, in, &B);
+          v = in;
+        }
+        *cell_value (c, q, cc, G.m, sh) = (Real) v;
+      }
+    }
+    free (B.elem), free (B.in), free (B.S.p);
+  }
+  ghosts_mark_dirty (c);
+  cellmap_free (&now);
+  grid_free (&G);
+  return bad;
+}
+
 struct HmVofMark {
   Hmesh    * M;
   Grid       G;              /* the leaves */

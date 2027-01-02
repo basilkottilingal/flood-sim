@@ -4354,7 +4354,7 @@ depend on nothing but $x$, as the lattice asks already.
     \State \Call{Connect}{$E$}; $E$ freed
     \State \Call{RemeshOnto}{$f$, $L$, \textit{iterations}}
       \Comment{algorithm~\ref{alg:remeshonto}}
-    \State \textsc{InitialC} (algorithm~\ref{alg:initc}, its branch for $f$)
+    \State \fn{hm\_vof\_function (M, f, c)} (algorithm~\ref{alg:voff})
   \end{algorithmic}
 \end{algorithm}
 
@@ -4532,15 +4532,115 @@ says nothing of the walls), so there a merge cuts a curved contact line by the
 sagitta of the edge, second order in its length. \fn{hm\_remesh\_function}
 slides them back to $f = 0$.
 
-\textbf{$c$ agrees with the mesh.} A cell's centre is a node of the lattice,
-so the marched mesh and the sign of $f$ at the centre are the same datum: a
-drop so small that no node is in it gives neither a triangle nor a full
-cell. After the remeshing they still agree if it took the surface less than
-half a cell, as in proposition~\ref{prop:centre}.
-
 \textbf{On one process} the same path is run. The marched mesh is the same on
 any number of processes, positions bit for bit, and the remeshing keeps
 that as it does today: its keys are lengths and positions, not ids.
+
+\subsubsection*{$c$ from $f$}
+\label{sec:vof-f}
+
+\fn{hm\_vof} spreads 0 or 1 from the cut cells to the others, so on a
+partition the states would have to cross the processes. Where $f$ is at hand
+each cell has its own answer: the sign of $f$ at its centre $x_C$. ``Cut''
+means, as in \fn{hm\_vof}, that a piece of an element is strictly inside the
+cell.
+
+\begin{proposition}[the sign at the centre]
+  \label{prop:signc}
+  Let $C$ be a leaf's cell that the mesh does not cut.
+  \begin{enumerate}[label=(\alph*)]
+    \item If the mesh is as marched, the fraction of $C$ is 1 if $f (x_C) \le
+      0$, else 0.
+    \item The same holds after a remeshing, if it ends nearer than $h/2$ to
+      every point of $C$ that it passed through ($h$ the size of $C$).
+  \end{enumerate}
+\end{proposition}
+\begin{proof}
+  (a) $h$ is an even number of $\eta$, and $C$ has its corners on the lattice,
+  so $x_C$ is a node of it. The table keeps every in corner ($f \le 0$) on
+  the phase's side of the pieces in each of its cubes, every out corner on
+  the other, and no point is nearer than $\tau \eta$ to a node (\fn{HM\_MARCH\_TAU}). So
+  $x_C$ is in the phase the mesh bounds if and only if $f (x_C) \le 0$. That
+  holds for stitched sheets too: the cubes' signs are all the march sees.
+  $C$, not cut, has one phase, that of $x_C$. (b) The phase of $x_C$ at the
+  march is given by (a); proposition~\ref{prop:centre}, the mark taken
+  there, gives the rest.
+\end{proof}
+
+A drop so small that no node is in it gives neither a triangle nor a full
+cell. Where no interface is near, in a process's part or in the whole domain,
+the sign still tells: \fn{hm\_vof} leaves such a domain at 0, whatever the
+phase.
+
+\begin{algorithm}[H]
+  \caption{\fn{hm\_vof\_function (M, f, c)}, on process $r$}
+  \label{alg:voff}
+  \begin{algorithmic}[1]
+    \Require the mesh made from $f$, remeshed or not, not moved by a flow
+    \State bin the held elements to the cells \Comment{\fn{grid\_bin ()}}
+    \State $bad \gets 0$
+    \For{each cell $C$ of $\mathcal{L}_r$} \Comment{on threads}
+      \If{$C$ is cut}
+        \State $c[C] \gets$ its exact fraction \Comment{\fn{hm\_vof\_box ()}}
+      \Else
+        \State $c[C] \gets 1$ if $f (x_C) \le 0$, else 0
+        \State $bad \gets bad + 1$ if \Call{Across}{$C$, $c[C]$}
+      \EndIf
+    \EndFor
+    \State the ghosts of $c$ marked stale
+    \State \Return $bad$ \Comment{this process's; no message}
+    \Statex
+    \Function{Across}{$C$, $\phi$} \Comment{1 if a cut neighbour contradicts
+        $\phi$}
+      \For{each face $F$ of $C$ inside the domain, $C'$ the cell beyond}
+        \State $d \gets \frac14 \min (h (C), h (C'))$
+        \For{each box $Q$ of side $d$ beyond $F$, one face of it on $F$}
+          \State $S \gets$ the pieces of the elements in $Q$
+          \If{a piece lies on $F$, or none is strictly inside $Q$}
+            \State next $Q$ \Comment{it does not tell}
+          \EndIf
+          \State turn the axis of $F$ so that $F$ is $u = 1$; $N, V, W$ of
+            $S$ along it
+          \State next $Q$ if $|N| \le \epsilon W$ and $|V| \le \epsilon W$
+          \State \Return 1 if \fn{far\_state} $(N, V, W) \ne \phi$
+            \Comment{algorithm~\ref{alg:vof-far}}
+        \EndFor
+      \EndFor
+      \State \Return 0
+    \EndFunction
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[local, and the same on any partition]
+  \label{prop:voflocal}
+  Process $r$ holds every element algorithm~\ref{alg:voff} needs. So $c$ and
+  the sum of $bad$ over the processes do not depend on the partition.
+\end{proposition}
+\begin{proof}
+  An element that cuts $C \in \mathcal{L}_r$ is in $\mathcal{A}_r$
+  (definition~\ref{def:held}). Let $s$ have a point $y$ in $Q$. $y$ is within
+  $d \le h (C') / 4$ an axis of $C$. The points of $s$ are in leaves that
+  touch or are the leaf of $y$, so in cells of $h (C') / 2$ or more (2:1).
+  The code grows the box of $s$ by half the largest cell at its points, $h
+  (C') / 4$ at least: the box meets the leaf of $C$, and $s$ is held.
+\end{proof}
+
+\textbf{What the count tells.} $F$ is whole, as no piece is inside $C$; its
+state from $Q$ is exact (proposition~\ref{prop:vof-far}), with no guess from
+the closest element. The mesh has one phase on each side of it, so a
+contradiction says that the mesh and $f$ disagree at $C$: the surface went
+too far, or the mesh is damaged (a film thinner than $\eta$, remeshed). $f$'s
+sign is kept. 0 is no proof: only the quarter cells beyond the faces of uncut
+cells are looked at. By (a) it is 0 on a mesh as marched.
+
+\textbf{When.} After \fn{hm\_part\_from\_function} or
+\fn{hm\_remesh\_function}, before the first step: once the interface has
+moved, $f$ no longer tells where it is. The steps keep $c$ by
+\fn{hm\_vof\_mark} and \fn{hm\_vof\_update}. $c$ after an adaptation of the
+tree is not made here.
+
+\textbf{The cost.} $f$ once in each uncut cell of the process, the exact
+fractions in the cut ones, no message.
 
 \subsubsection*{What the lattice misses}
 
@@ -4644,7 +4744,8 @@ grows, like a ghost layer's.
     \textsc{RemeshOnto}:
     (built): the edges left above $4L/3$, $-1$ on a fault; \fn{counts.off}, new in
     \fn{HmRemeshCounts}: the points left off $f = 0$ at the end \\
-  \fn{hm\_vof\_function (M, f, c)} & \textsc{InitialC}, its branch for $f$ \\
+  \fn{hm\_vof\_function (M, f, c)} & $c$ of the process's cells
+    (algorithm~\ref{alg:voff}); the cells where $f$ and the mesh disagree \\
   \bottomrule
 \end{tabularx}
 \end{center}
@@ -4695,8 +4796,8 @@ process, water everywhere else) has nothing to spread from.
   \begin{algorithmic}[1]
     \State $c \gets$ the exact fraction in every cut cell \Comment{local}
     \If{the mesh came from a function $f$}
-      \State each uncut cell: $c \gets 1$ if $f < 0$ at its centre, else 0
-        \Comment{no communication}
+      \State each uncut cell: $c \gets 1$ if $f \le 0$ at its centre, else 0
+        \Comment{algorithm~\ref{alg:voff}, no message}
     \Else \Comment{a distributed flood fill}
       \Repeat
         \State spread known states across faces, within the process

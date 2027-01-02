@@ -45,7 +45,8 @@
 #   test_part_implicit.c  the interface from a function on a distributed
 #                  tree: one lattice, the same mesh on every process; then
 #                  hm_tree_march (), each process its part, and
-#                  hm_part_from_function (), its partition; 1-4
+#                  hm_part_from_function (), its partition, and
+#                  hm_vof_function (), its volume fractions; 1-4
 #   test_onto.c    the points put back on f = 0 (hm_project_function ()),
 #                  and the remeshing that does it (hm_remesh_function ()),
 #                  2D, 3D, 1 to 4 processes, and with OpenMP
