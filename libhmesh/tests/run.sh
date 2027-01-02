@@ -47,6 +47,7 @@
 #                  hm_tree_march (), each process its part, and
 #                  hm_part_from_function (), its partition; 1-4
 #   test_onto.c    the points put back on f = 0 (hm_project_function ()),
+#                  and the remeshing that does it (hm_remesh_function ()),
 #                  2D, 3D, 1 to 4 processes, and with OpenMP
 #   test_part.c    the partitioned mesh (hmesh-mpi.h): held sets, owners,
 #                  cofaces against brute force; then steps
@@ -200,7 +201,7 @@ for d in $([ "$FROM" = part ] || echo ${DIMS:-1 2 3}); do
   fi
 done
 # the partitioned mesh: on 1 to 4 processes forked by libb-amr's stand-in
-psrc="$tsrc $lib/hmesh-march.c $lib/hmesh-cubes.c $amr/tree-mpi.c $amr/tests/mpi-fork/mpi.c $lib/hmesh-mpi.c $lib/hmesh-output.c $lib/hmesh-remesh.c"
+psrc="$tsrc $lib/hmesh-march.c $lib/hmesh-quality.c $lib/hmesh-cubes.c $amr/tree-mpi.c $amr/tests/mpi-fork/mpi.c $lib/hmesh-mpi.c $lib/hmesh-output.c $lib/hmesh-remesh.c"
 for d in 2 3; do
   case " ${DIMS:-1 2 3} " in *" $d "*) ;; *) continue ;; esac
   for np in 1 2 3 4; do

@@ -336,7 +336,14 @@ hm_part_advect (P, uf, HM_NO_VOF, dt, uf, 0.);
   slide along them. Returns the points moved; `off` counts those left off f
   = 0 (beyond reach, in a crease, the move refused). f is called on OpenMP
   threads, 7 to 11 times a point: no static state in it. Partitioned or
-  not. `hm_remesh ()` does not call it yet (G4).
+  not.
+- **Remeshed** (G4): `hm_remesh_function (M, L, iterations, f, &counts)` is
+  `hm_remesh ()`'s loop with that projection, and once more after the last
+  splits. For a marched mesh L = 1.4 eta (0.7 of the finest cell) and three
+  iterations. Returns the edges left above 4L/3; `counts.off`, the points
+  left off f = 0. An edge with an end on the surface's boundary is never
+  collapsed, in `hm_remesh ()` too: slivers of the march stay along the
+  box's faces (G4b).
 - **No volume fractions yet** (G5): `HM_NO_VOF` until then.
 - **Limits.** n below 2^20 cubes a side in 3D (depth 14 with blocks of 16).
   Features thinner than `eta` may be missed, and two facing sheets less
@@ -389,6 +396,29 @@ back.
 Nine bugs made on purpose are caught: no limit, walls not held or skipped,
 the slope's sign, no root found, one line only, f called outside the box,
 no test for a point there already, one step taken for the root.
+
+`hm_remesh_function ()` (`tests/test_onto.c` too), L = 1.4 eta, three
+iterations, 3D, one process's mesh:
+
+| interface | edges marched | after | smallest angle (degrees), no point on a wall | short edges there |
+|---|---|---|---|---|
+| a ball | 22242 | 11541 | 0.1, then 27.6 | 63 |
+| a ball, a level finer | 89010 | 46026 | 0.0, then 21.6 | 441 |
+| two balls joined | 17142 | 8826 | 0.1, then 29.4 | 44 |
+| a wave reaching the walls | 18823 | 11776 | 0.4, then 31.9 | 27 |
+| a small drop | 2316 | 1155 | 0.1, then 32.0 | 5 |
+
+| case | result |
+|---|---|
+| all of these, 2D and 3D | points on f = 0 or counted in `off`; no triangle against the slope; the same Euler characteristic; no edge above 4L/3 but those returned |
+| the ball's volume, eta and eta / 2 | the error 3.98 times smaller (2D and 3D) |
+| on 1-4 processes | the same points and triangles, bit for bit |
+| no iteration, L = 0.5 eta: the last splits alone | their midpoints on f = 0, on the walls too |
+| `hm_remesh ()` before and after it shares the loop | the same bits, with the volume kept or not, partitioned or not |
+
+Seven bugs made on purpose are caught: no last projection (on a partition
+only, too), the walls skipped, `off` or the shares not set, collapses at half
+the length, a mesh not in the tree accepted.
 
 ## Edges shorter than the cells (-DEULERIAN_LAGRANGIAN)
 
@@ -1973,7 +2003,8 @@ else in memory.
   function, in parallel"; steps G0 to G6 in `PLANS.md`). G0 is done: one
   lattice, from the finest level over all processes. Before, each took the
   depth it held, and on a distributed tree made its own mesh
-  (`tests/test_part_implicit.c`). G1 to G3 too: `hm_part_from_function ()`, `hm_project_function ()`,
+  (`tests/test_part_implicit.c`). G1 to G4 too: `hm_part_from_function ()`, `hm_project_function ()`,
+  `hm_remesh_function ()`,
   each process its own part.
 - **The interface from a function, remeshed to the grid's band** (with
   `-DEULERIAN_LAGRANGIAN`). The marched mesh keeps the upper end of the

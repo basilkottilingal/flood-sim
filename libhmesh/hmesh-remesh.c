@@ -1446,8 +1446,8 @@ static long part_smooth (HmPart * P, double lambda,
                          const unsigned char * keep);
 static long part_project (HmPart * P, HmTarget T,
                           const unsigned char * keep, long * off);
-static long part_smooth_project (HmPart * P, double lambda,
-                                 const HmRef * R, const unsigned char * keep,
+static long part_smooth_project (HmPart * P, double lambda, HmTarget T,
+                                 const unsigned char * keep,
                                  long * projected);
 #endif
 
@@ -1805,19 +1805,6 @@ int hm_ref_closest (const HmRef * R, const double * x, double * q)
   return 0;
 }
 
-long hm_smooth_project (Hmesh * M, double lambda, const HmRef * R,
-                        const unsigned char * keep, long * projected)
-{
-#ifdef EULERIAN_LAGRANGIAN
-  if (M->part)
-    return part_smooth_project (M->part, lambda, R, keep, projected);
-#endif
-  long s = hm_smooth (M, lambda, keep), p = hm_project (M, R, keep);
-  if (projected)
-    *projected = p;
-  return s;
-}
-
 /* the closest point of a reference (an HmTarget's of) */
 static int ref_target (const void * ctx, const double * x, int faces,
                        double * to)
@@ -1829,6 +1816,20 @@ static int ref_target (const void * ctx, const double * x, int faces,
 static HmTarget onto_ref (const HmRef * R)
 {
   return (HmTarget) { ref_target, R, 0 };
+}
+
+long hm_smooth_project (Hmesh * M, double lambda, const HmRef * R,
+                        const unsigned char * keep, long * projected)
+{
+#ifdef EULERIAN_LAGRANGIAN
+  if (M->part)
+    return part_smooth_project (M->part, lambda, onto_ref (R), keep,
+                                projected);
+#endif
+  long s = hm_smooth (M, lambda, keep), p = hm_project (M, R, keep);
+  if (projected)
+    *projected = p;
+  return s;
 }
 
 /* the targets, on threads (a point's target depends on its own position
@@ -1967,16 +1968,16 @@ static long project_keep_volume (Hmesh * M, const HmRef * R, double * unb)
 /* -------- the loop -------- */
 
 #ifdef EULERIAN_LAGRANGIAN
-static long part_remesh (HmPart * P, double L, int iterations, int volume,
-                         HmRemeshCounts * c);
+static long part_remesh (HmPart * P, double L, int iterations, HmTarget T,
+                         int volume, int last, HmRemeshCounts * c);
 #endif
 
-long hm_remesh (Hmesh * M, double L, int iterations, int volume,
-                HmRemeshCounts * c)
+long hm_remesh_to (Hmesh * M, double L, int iterations, HmTarget T,
+                   int volume, int last, HmRemeshCounts * c)
 {
 #ifdef EULERIAN_LAGRANGIAN
   if (M->part)
-    return part_remesh (M->part, L, iterations, volume, c);
+    return part_remesh (M->part, L, iterations, T, volume, last, c);
 #endif
   HmRemeshCounts z;
   memset (&z, 0, sizeof z);
@@ -1986,25 +1987,35 @@ long hm_remesh (Hmesh * M, double L, int iterations, int volume,
   if (M->dim < 1 || M->dim > 2 || !(L > 0))
     return -1;
   double lmax = 4 * L / 3, lmin = HM_REMESH_LMIN * L;
-  HmRef * R = hm_ref_new (M);
   for (int it = 0; it < iterations; it++) {
     c->split += hm_split_long (M, lmax);
     c->collapse += loop (M, 0, lmin, lmax, volume && encloses (M));
     c->flip += flip_sweeps (M, 10, volume && encloses (M));
     c->smooth += hm_smooth (M, 0.5, NULL);
     c->project += volume && encloses (M) ?
-      project_keep_volume (M, R, &c->unbalanced) : hm_project (M, R, NULL);
+      project_keep_volume (M, T.ctx, &c->unbalanced) :
+      hm_project_to (M, T, NULL, NULL);
   }
   /* smoothing and projection may have stretched an edge: the bound
      again */
   c->split += hm_split_long (M, lmax);
-  hm_ref_free (R);
+  if (last)
+    c->project += hm_project_to (M, T, NULL, &c->off);
   c->mine.split = c->split, c->mine.collapse = c->collapse;
   c->mine.flip = c->flip, c->mine.smooth = c->smooth;
   c->mine.project = c->project;
   long over = 0;
   hm_foreach (M, 1, e)
     over += edge_length (M, e) > lmax;
+  return over;
+}
+
+long hm_remesh (Hmesh * M, double L, int iterations, int volume,
+                HmRemeshCounts * c)
+{
+  HmRef * R = L > 0 ? hm_ref_new (M) : NULL;
+  long over = hm_remesh_to (M, L, iterations, onto_ref (R), volume, 0, c);
+  hm_ref_free (R);
   return over;
 }
 
@@ -2884,8 +2895,8 @@ static long part_project (HmPart * P, HmTarget T,
    smoothed point stays in the grown boxes of its triangles, as held at
    the last refresh: a move below eta / 2, lambda <= 3/4 (a surface) or
    1/2 (a curve); else the two calls */
-static long part_smooth_project (HmPart * P, double lambda,
-                                 const HmRef * R, const unsigned char * keep,
+static long part_smooth_project (HmPart * P, double lambda, HmTarget T,
+                                 const unsigned char * keep,
                                  long * projected)
 {
   Hmesh * M = P->M;
@@ -2894,7 +2905,7 @@ static long part_smooth_project (HmPart * P, double lambda,
       !(lambda <= (M->dim == 2 ? 0.75 : 0.5))) {
     s = part_smooth (P, lambda, keep);
     P->mine_smooth = P->mine - m0;
-    p = s < 0 ? 0 : part_project (P, onto_ref (R), keep, NULL);
+    p = s < 0 ? 0 : part_project (P, T, keep, NULL);
   }
   else {
     hm_part_set_owners (P);
@@ -2903,8 +2914,7 @@ static long part_smooth_project (HmPart * P, double lambda,
     s = ncolour < 0 ? -1 :
       part_smooth_moves (P, lambda, keep, M->colour, ncolour);
     P->mine_smooth = P->mine - m0;
-    p = s < 0 ? -1 : part_project_moves (P, onto_ref (R), keep, M->colour,
-                                      ncolour, NULL);
+    p = s < 0 ? -1 : part_project_moves (P, T, keep, M->colour, ncolour, NULL);
   }
   if (projected)
     *projected = p;
@@ -4975,8 +4985,8 @@ static long part_split_long (HmPart * P, double lmax)
    colouring, no refresh between) where the volume is not kept. The
    counts summed over the processes; the edges left above 4L/3 too; -1
    if a call went wrong */
-static long part_remesh (HmPart * P, double L, int iterations, int volume,
-                         HmRemeshCounts * c)
+static long part_remesh (HmPart * P, double L, int iterations, HmTarget T,
+                         int volume, int last, HmRemeshCounts * c)
 {
   Hmesh * M = P->M;
   HmRemeshCounts z;
@@ -4988,7 +4998,6 @@ static long part_remesh (HmPart * P, double L, int iterations, int volume,
     return -1;
   int keep = volume && encloses (M);
   double lmax = 4 * L / 3, lmin = HM_REMESH_LMIN * L, unb = 0;
-  HmRef * R = hm_ref_new (M);
   /* the volume owed back by each point, a field so that it is carried
      and renumbered with the point (zero between the calls) */
   int owe = keep ? hm_field_new (M, 0, "hm_remesh owe", 1,
@@ -5018,7 +5027,7 @@ static long part_remesh (HmPart * P, double L, int iterations, int volume,
     if (!bad && !keep) {
       long projected = 0;
       m = P->mine;
-      bad |= (n = part_smooth_project (P, 0.5, R, NULL, &projected)) < 0;
+      bad |= (n = part_smooth_project (P, 0.5, T, NULL, &projected)) < 0;
       c->smooth += n, c->project += projected;
       c->mine.smooth += P->mine_smooth;
       c->mine.project += P->mine - m - P->mine_smooth;
@@ -5029,7 +5038,7 @@ static long part_remesh (HmPart * P, double L, int iterations, int volume,
       bad |= (n = part_smooth (P, 0.5, NULL)) < 0, c->smooth += n;
       c->mine.smooth += P->mine - m, m = P->mine;
       if (!bad)
-        n = part_project_volume (P, R, owe, &pb), c->project += n;
+        n = part_project_volume (P, T.ctx, owe, &pb), c->project += n;
       c->mine.project += P->mine - m;
       bad |= pb || n < 0;
       if (!bad)
@@ -5049,7 +5058,11 @@ static long part_remesh (HmPart * P, double L, int iterations, int volume,
     hm_part_set_owners (P);
     bad |= hm_part_refresh (P) != 0;
   }
-  hm_ref_free (R);
+  if (!bad && last) {                /* the last splits' midpoints too */
+    m = P->mine;
+    bad |= (n = part_project (P, T, NULL, &c->off)) < 0, c->project += n;
+    c->mine.project += P->mine - m;
+  }
   if (bad)
     return -1;
   long over = 0;

@@ -49,6 +49,12 @@
   ..                                 *off (may be NULL) the points left: no
   ..                                 target, or the move refused; over every
   ..                                 process, -1 on a fault
+  ..   hm_remesh_to (M, L, iterations, T, volume, last, counts)
+  ..                                 hm_remesh ()'s loop, projecting onto T;
+  ..                                 with last, once more after the last
+  ..                                 splits, counts->off the points left.
+  ..                                 With volume T is a reference mesh (ctx
+  ..                                 an HmRef). Returns as hm_remesh ()
   .. T.of is called on OpenMP threads, and by the point's owner: it must
   .. depend on nothing but its arguments.
   */
@@ -68,6 +74,8 @@
   } HmTarget;
   long     hm_project_to (Hmesh * M, HmTarget T, const unsigned char * keep,
                           long * off);
+  long     hm_remesh_to (Hmesh * M, double L, int iterations, HmTarget T,
+                         int volume, int last, HmRemeshCounts * counts);
 
   #if defined (HM_REMESH_TRACE) && defined (EULERIAN_LAGRANGIAN)
     #include "hmesh-mpi.h"

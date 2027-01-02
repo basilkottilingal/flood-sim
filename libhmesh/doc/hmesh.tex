@@ -3810,8 +3810,8 @@ same holds for splits, collapses and flips.
 \label{sec:part-implicit}
 
 Agreed 2027-01-01; built so far: the one lattice, in today's generator
-too, the table of the cubes, the march, the connection and the projection
-onto $f = 0$. \fn{hm\_tree\_from\_function}
+too, the table of the cubes, the march, the connection, the projection
+onto $f = 0$ and the remeshing. \fn{hm\_tree\_from\_function}
 (section~\ref{sec:implicit}) evaluates $f$ over the whole domain on every
 process, and each holds the whole mesh until it is distributed. Here each
 process makes the part it will hold, and no other:
@@ -4350,7 +4350,7 @@ depend on nothing but $x$, as the lattice asks already.
 
 \begin{algorithm}[H]
   \caption{\textsc{RemeshOnto} ($f$, $L$, \textit{iterations}):
-    \fn{hm\_remesh\_function ()} (planned)}
+    \fn{hm\_remesh\_function ()}, \fn{hmesh-march.c}}
   \label{alg:remeshonto}
   \begin{algorithmic}[1]
     \State $T \gets$ the target $x \mapsto$ \Call{Onto}{$f$, $x$}, points on
@@ -4372,8 +4372,8 @@ depend on nothing but $x$, as the lattice asks already.
 
 \textbf{One loop.} \fn{hm\_remesh} without the volume is the same loop with
 another target, the closest point of a reference mesh, and without the last
-projection. Both are to call one internal loop, on one process and on a
-partition; \fn{hm\_remesh}'s results stay as they are, bit for bit. Here there
+projection. Both call one internal loop (\fn{hm\_remesh\_to}), on one process
+and on a partition; \fn{hm\_remesh}'s results stayed as they were, bit for bit. Here there
 is no reference to copy or to search, and the volume is not kept: $f$ tells
 where the surface is.
 
@@ -4406,7 +4406,8 @@ h_{\min}$; the smallest angle in degrees:
 \end{tabular}
 \end{center}
 Every point ended on $f = 0$, no triangle faced against $\nabla f$, and no edge
-was left above $4L/3$.
+was left above $4L/3$. As built, a ball of four times the triangles ends at
+21.6 degrees after three (\fn{tests/test\_onto.c}).
 
 \textbf{The limit: walls.} A collapse is refused if an end is on the
 surface's boundary, so the slivers the march leaves along the box's faces stay,
@@ -4527,7 +4528,7 @@ grows, like a ghost layer's.
     \textsc{Onto} (built); \textit{off}: those left off $f = 0$ \\
   \fn{hm\_remesh\_function (M, L, iterations, f, \&counts)} &
     \textsc{RemeshOnto}:
-    the edges left above $4L/3$, $-1$ on a fault; \fn{counts.off}, new in
+    (built): the edges left above $4L/3$, $-1$ on a fault; \fn{counts.off}, new in
     \fn{HmRemeshCounts}: the points left off $f = 0$ at the end \\
   \fn{hm\_vof\_function (M, f, c)} & \textsc{InitialC}, its branch for $f$ \\
   \bottomrule

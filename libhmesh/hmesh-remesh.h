@@ -291,6 +291,8 @@
   typedef struct {
     long   split, collapse, flip, smooth, project;   /* all processes */
     double unbalanced;                 /* volume not given back */
+    long   off;                        /* hm_remesh_function () (hmesh-
+                                          march.h): points left off f = 0 */
     struct {                           /* this process's share: the */
       long split, collapse, flip, smooth, project;   /* owner's ops */
     } mine;

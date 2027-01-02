@@ -17,6 +17,13 @@
 ..   - the reach: a surface 0.3 eta away is reached, one eta away not,
 ..     and no point moves; keep; a mesh not partitioned, the same result as
 ..     a partitioned one; a mesh not in the tree refused
+.. hm_remesh_function () ("The whole"), on marched interfaces:
+..   - every point on f = 0 or counted, no triangle against grad f, the
+..     topology and the walls as marched, the edges above 4L/3 as returned;
+..     away from the walls angles above 15 degrees and few short edges
+..   - the last splits' midpoints on f = 0 too (no iteration, small edges)
+..   - the volume's error a quarter on a lattice twice as fine
+..   - one process's mesh, bit for bit; a drop most processes never see
 .. Build with cwrap -DEULERIAN_LAGRANGIAN -D_MPI (tests/mpi-fork), run on
 .. 1, 2, 3 ... processes (MPI_FORK_NP).
 */
@@ -34,6 +41,7 @@
 #include "hmesh-mpi.h"
 #include "hmesh-march.h"
 #include "hmesh-remesh.h"
+#include "hmesh-quality.h"
 
 static int fails = 0;
 
@@ -101,6 +109,11 @@ static double wave (ARGS)
 static double slant (ARGS)
 {
   return x + y - 1. + 0. * z;
+}
+
+static double drop (ARGS)
+{
+  return radius (PASS) - (D == 2 ? 0.02 : 0.05);
 }
 
 static double shifted = 0;             /* set before f is called */
@@ -328,6 +341,154 @@ static double frand (unsigned * seed)      /* in [-1, 1] */
   return (double) (*seed >> 8) / (1 << 23) - 1.;
 }
 
+/* owned simplices: the Euler characteristic, the edges above 4L/3, the
+   shorter than 2L/3 and the smallest angle away from the box's faces, the
+   volume inside (of a closed mesh) */
+typedef struct { long chi, over, small, edges; double angle, volume; } Form;
+
+static Form form (Hmesh * M, HmPart * P, double L)
+{
+  Form s = { 0, 0, 0, 0, 180., 0. };
+  for (int k = 0; k < D; k++)
+    hm_foreach (M, k, t)
+      s.chi += mine (P, k, t) ? (k & 1 ? -1 : 1) : 0;
+  hm_foreach (M, 1, e) {
+    if (!mine (P, 1, e))
+      continue;
+    HmShape q;
+    hm_shape (M, 1, e, &q);
+    s.edges++, s.over += q.measure > 4 * L / 3;
+    s.small += q.measure < 2 * L / 3 &&
+      !hm_domain_faces (M, 0, hm_vertex (M, 1, e, 0)) &&
+      !hm_domain_faces (M, 0, hm_vertex (M, 1, e, 1));
+  }
+  hm_foreach (M, D - 1, t) {
+    if (!mine (P, D - 1, t))
+      continue;
+    double p[3][3] = { { 0 } };
+    int wall = 0;
+    for (int j = 0; j < D; j++) {
+      uint32_t v = hm_vertex (M, D - 1, t, j);
+      wall |= hm_domain_faces (M, 0, v);
+      for (int d = 0; d < D; d++)
+        p[j][d] = hm_x (M, d)[v] - 0.5;
+    }
+#if D == 2
+    s.volume += (p[0][0] * p[1][1] - p[0][1] * p[1][0]) / 2;
+#else
+    for (int d = 0; d < 3; d++) {
+      int e = (d + 1) % 3, h = (d + 2) % 3;
+      s.volume += p[0][d] * (p[1][e] * p[2][h] - p[1][h] * p[2][e]) / 6;
+    }
+    HmShape q;
+    hm_shape (M, 2, t, &q);
+    if (!wall)
+      s.angle = fmin (s.angle, q.angle_min);
+#endif
+  }
+  long n[4] = { s.chi, s.over, s.small, s.edges }, m[4];
+  double v = s.volume, a = s.angle;
+  MPI_Allreduce (n, m, 4, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+  MPI_Allreduce (&v, &s.volume, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+  MPI_Allreduce (&a, &s.angle, 1, MPI_DOUBLE, MPI_MIN, MPI_COMM_WORLD);
+  s.chi = m[0], s.over = m[1], s.small = m[2], s.edges = m[3];
+  return s;
+}
+
+static long nleft = 0;                 /* the points left off, in all */
+
+/* f's interface made, remeshed (L in eta) and looked at; the volume */
+static double test_remesh (const char * name, HmFunction f, int depth,
+                           double L, int iterations, int part, int may)
+{
+  tree_replicated (depth + 1, 4);
+  refine_corner (depth);
+  double eta = tree_get_size () / hm_tree_lattice_side ();
+  CHECK (!part || tree_mpi_partition (NULL) == 0, "the tree partitioned");
+  Hmesh * M = hmesh_new (D - 1);
+  HmPart * P = NULL;
+  if (part)
+    P = hm_part_from_function (M, f, 0);
+  else
+    hm_tree_march (M, f, 0, NULL);
+  L *= eta;
+  Form a = form (M, P, L), b;
+  Seen s = look (M, P, f, eta), t;
+  HmRemeshCounts c;
+  long over = hm_remesh_function (M, L, iterations, f, &c);
+  b = form (M, P, L), t = look (M, P, f, eta);
+  int npe = part ? 1 : tree_npe ();          /* look () and form () sum */
+  if (tree_rank () == 0)
+    printf ("remesh, %s%s: %ld edges, then %ld (%ld split, %ld collapsed, "
+            "%ld flipped), %ld short, %ld long; angles from %.1f, then %.1f; "
+            "%ld left off\n", name, part ? "" : ", no partition",
+            a.edges / npe, b.edges / npe, c.split, c.collapse, c.flip,
+            b.small / npe, over, a.angle, b.angle, c.off);
+  CHECK (s.n > 0, "%s: no mesh", name);
+  CHECK (over >= 0 && over * npe == b.over, "%s: %ld edges above 4L/3, %ld "
+         "returned", name, b.over, over);
+  CHECK (1000 * over * npe <= b.edges, "%s: %ld edges above 4L/3", name,
+         over);
+  CHECK (c.off * npe == t.off && 1000 * t.off <= may * t.n,
+         "%s: %ld off f = 0, %ld counted", name, t.off, c.off);
+  CHECK (t.against == 0, "%s: %ld against the slope", name, t.against);
+  CHECK (a.chi == b.chi, "%s: Euler %ld, then %ld", name, a.chi, b.chi);
+  CHECK ((s.walls > 0) == (t.walls > 0), "%s: %ld points on walls, then %ld",
+         name, s.walls, t.walls);
+  CHECK (c.mine.project >= 0 && (!part ||
+         sum (c.mine.project) == c.project), "%s: the shares", name);
+  if (iterations) {
+    CHECK (b.angle > 15, "%s: an angle of %g", name, b.angle);
+    CHECK (50 * b.small <= b.edges, "%s: %ld short edges of %ld", name,
+           b.small, b.edges);
+    CHECK (c.collapse > 0, "%s: no collapse", name);
+  }
+  else
+    CHECK (c.split > s.n / 2 / npe, "%s: %ld splits", name, c.split);
+  CHECK (hm_check (M) == 0, "%s: the invariants", name);
+  if (part) {
+    char ref[64];
+    snprintf (ref, sizeof ref, "re-%s-%d-%d", name, depth, iterations);
+    same_as_one (hash (M, P), ref);
+  }
+  hm_part_free (P), hmesh_free (M);
+  tree_partition_free (), tree_destroy ();
+  nleft += c.off;
+  return b.volume / npe;
+}
+
+static void test_remeshes (void)
+{
+  const int d = D == 2 ? 5 : 2;
+  double v = D == 2 ? M_PI * 0.31 * 0.31 : 4. / 3. * M_PI * 0.31*0.31*0.31;
+  double fine = test_remesh ("ball", ball, d, 1.4, 3, 1, 0);
+  double coarse = test_remesh ("ball", ball, d - 1, 1.4, 3, 1, 0);
+  double ratio = (coarse - v) / (fine - v);
+  if (tree_rank () == 0)
+    printf ("remesh, ball: the volume off by %.2e, %.2e of it, ratio %.2f\n",
+            coarse / v - 1, fine / v - 1, ratio);
+  CHECK (ratio > 3 && ratio < 5, "the volume: a ratio of %g", ratio);
+  test_remesh ("ball", ball, d - 1, 1.4, 3, 0, 0);
+  test_remesh ("joined", joined, D == 2 ? d : d - 1, 1.4, 3, 1, 5);
+  test_remesh ("wave", wave, D == 2 ? d : d - 1, 1.4, 3, 1, 0);
+  test_remesh ("drop", drop, d, 1.4, 3, 1, 0);
+  /* the splits alone: every new point a last split's */
+  test_remesh ("wave", wave, d - 1, 0.5, 0, 1, 0);
+  test_remesh ("ball", ball, d - 1, 0.5, 0, 0, 0);
+  /* along edges of the box: the points that stay there are counted */
+  long off = nleft;
+  test_remesh ("slant", slant, d - 1, 0.5, 0, 1, 20);
+  CHECK (nleft > off, "slant: none left off");
+
+  tree_replicated (d, 4);
+  Hmesh * M = hmesh_new (D - 1);
+  CHECK (hm_remesh_function (M, 0.01, 3, ball, NULL) == -1,
+         "a mesh not in the tree");
+  CHECK (hm_tree_march (M, ball, 0, NULL) > 0, "a march");
+  CHECK (hm_remesh_function (M, 0., 3, ball, NULL) == -1, "no length");
+  hmesh_free (M), tree_destroy ();
+}
+
 static void test_loose (void)
 {
   tree_replicated (DEPTH + 2, 4);
@@ -433,6 +594,7 @@ int main (void)
   test_onto ("slant", slant, 1, 5);
   test_loose ();
   test_reach ();
+  test_remeshes ();
   int rank, npe, all = 0;
   MPI_Comm_rank (MPI_COMM_WORLD, &rank);
   MPI_Comm_size (MPI_COMM_WORLD, &npe);

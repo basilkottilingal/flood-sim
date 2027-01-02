@@ -439,11 +439,9 @@ static int onto (const void * ctx, const double * x, int faces, double * y)
   return -1;
 }
 
-long hm_project_function (Hmesh * M, HmFunction f,
-                          const unsigned char * keep, long * off)
+/* f and the box, for onto (). Collective */
+static Onto onto_new (const Hmesh * M, HmFunction f)
 {
-  if (!M->domain)
-    return -1;
   Onto C = { .f = f, .eta = tree_get_size () / hm_tree_lattice_side () };
   double far = 0;
   for (int d = 0; d < D; d++) {
@@ -451,7 +449,26 @@ long hm_project_function (Hmesh * M, HmFunction f,
     far = fmax (far, fmax (fabs (C.lo[d]), fabs (C.hi[d])));
   }
   C.tol = fmax (1e-12 * C.eta, 8 * DBL_EPSILON * far);
+  return C;
+}
+
+long hm_project_function (Hmesh * M, HmFunction f,
+                          const unsigned char * keep, long * off)
+{
+  if (!M->domain)
+    return -1;
+  Onto C = onto_new (M, f);
   return hm_project_to (M, (HmTarget) { onto, &C, 1 }, keep, off);
+}
+
+long hm_remesh_function (Hmesh * M, double L, int iterations, HmFunction f,
+                         HmRemeshCounts * counts)
+{
+  if (!M->domain)
+    return -1;
+  Onto C = onto_new (M, f);
+  return hm_remesh_to (M, L, iterations, (HmTarget) { onto, &C, 1 }, 0, 1,
+                       counts);
 }
 
 #ifdef EULERIAN_LAGRANGIAN

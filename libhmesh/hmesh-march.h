@@ -100,8 +100,31 @@
   .. points HM_MARCH_TAU eta apart may turn a triangle over; collapse first.
   */
 
+  /*
+  .. hm_remesh_function (M, L, iterations, f, counts): the remeshing of an
+  .. interface made from f. hm_remesh ()'s loop (hmesh-remesh.h: splits
+  .. above 4L/3, collapses below HM_REMESH_LMIN L, flips, smoothing), its
+  .. projection hm_project_function ()'s: no reference mesh, the volume not
+  .. kept, as f tells where the surface is. After the last splits it
+  .. projects once more, so that their midpoints are on f = 0 too. Collective;
+  .. M bound to the tree, partitioned or not (not the same mesh then, as
+  .. with hm_remesh ()); f as for hm_project_function ().
+  ..
+  .. For a marched mesh L = 1.4 eta (0.7 of the finest cell) and three
+  .. iterations: about half of the triangles go, and the smallest
+  .. angle, near 0 before, is 18 to 28 degrees after, but at the walls.
+  ..
+  .. Returns the edges left above 4L/3 (the last projection may stretch one
+  .. a little), or -1: M not bound, L <= 0, or a fault. counts (may be NULL)
+  .. as hm_remesh ()'s, and off: the points left off f = 0 at the end.
+  ..
+  .. The limit: an edge with an end on the surface's boundary is never
+  .. collapsed, so slivers of the march stay along the box's faces.
+  */
+
   #include "hmesh.h"
   #include "hmesh-tree.h"
+  #include "hmesh-remesh.h"
 
   #define HM_MARCH_TAU   1e-3
   #define HM_ONTO_REACH  0.5
@@ -111,6 +134,8 @@
                       uint64_t ** key);
   long hm_project_function (Hmesh * M, HmFunction f,
                             const unsigned char * keep, long * off);
+  long hm_remesh_function (Hmesh * M, double L, int iterations,
+                           HmFunction f, HmRemeshCounts * counts);
 
   #ifdef EULERIAN_LAGRANGIAN
   #include "hmesh-mpi.h"
