@@ -4409,14 +4409,118 @@ Every point ended on $f = 0$, no triangle faced against $\nabla f$, and no edge
 was left above $4L/3$. As built, a ball of four times the triangles ends at
 21.6 degrees after three (\fn{tests/test\_onto.c}).
 
-\textbf{The limit: walls.} A collapse is refused if an end is on the
-surface's boundary, so the slivers the march leaves along the box's faces stay,
-however many the iterations (the last two rows). \fn{hm\_remesh} has the same
-limit wherever the interface meets a wall. Decided 2027-01-01: stated here, and
-mended after as a step of its own, before $c$ (G5), in the collapses on one
-process and in their rounds: two points of a wall merge along it, and an inner
-point merges into the wall's. Until then the projection of a mesh from the
-march has no proof there that it turns no triangle; none was seen.
+\textbf{At the walls.} The march leaves slivers along the box's faces, and a
+collapse used to be refused if an end was on the surface's boundary: they
+stayed, however many the iterations (the last two rows, from before). Decided 2027-01-02
+(G4b): collapses at a wall, in every loop that collapses, \fn{hm\_remesh}'s
+too, with no switch. Let $F(v)$ be the faces of the box that $v$ is on, for a
+point $v$ of the surface's boundary; a point inside the surface has none here,
+even where the surface touches the box. A \emph{wall point} is a point of the
+boundary, at no junction, all of whose boundary edges lie on faces of the box.
+\begin{center}
+\small
+\begin{tabularx}{0.98\textwidth}{@{}>{\raggedright}p{0.4\textwidth}X@{}}
+  \toprule
+  $e = ab$ & the point $x_0$ that $a$ and $b$ merge to \\
+  \midrule
+  $a$ and $b$ inside & the midpoint, as before, bit for bit \\
+  $a$ inside, $b$ a wall point & $x_b$: $b$ stays in its place \\
+  both wall points, $e$ a boundary edge, $F(a) = F(b)$ & the midpoint: on
+    those faces exactly, as $\frac12 (c + c) = c$ \\
+  the same, $F(a) \subset F(b)$ & $x_b$: the point where the walls meet \\
+  both wall points, $e$ not a boundary edge & refused: a pinch \\
+  both wall points, neither of $F(a)$, $F(b)$ in the other & refused: the
+    point would leave a wall \\
+  a point of the boundary that is no wall point & refused \\
+  a curve: both its ends & refused: it would vanish \\
+  \bottomrule
+\end{tabularx}
+\end{center}
+The other tests (\fn{remesh.tex}, ``Collapses'') stay, with these counts. For a
+boundary edge, one triangle $(a, b, c)$, and the points adjacent to both ends
+are $c$ alone. Where an end is a wall point, $c$ (and $d$) keep two edges if on
+the boundary, three inside, and $a$ keeps two.
+
+\begin{proposition}[the topology at a wall]
+  \label{prop:walllink}
+  These collapses keep the surface a manifold of the same topology, and its
+  boundary on the same faces of the box.
+\end{proposition}
+\begin{proof}
+  Close each loop of the boundary by a cone to a new point $\omega$: a surface
+  without boundary, where the link condition \cite{dey} applies. \emph{$a$
+  inside, $b$ on the boundary:} $\omega$ is in $\mathrm{Lk}(b)$ only, so the
+  condition is that of an inner edge, the common neighbours $c$ and $d$.
+  \emph{$e$ on the boundary:} its triangles are $(a, b, c)$ and $(a, b,
+  \omega)$, so $\mathrm{Lk}(e) = \{c, \omega\}$: no common neighbour but $c$. A
+  common edge $(\omega, w)$ of both links needs $w$ next to $a$ and to $b$ along
+  the boundary, so $w = c$, both of its edges there on the boundary: $c$ has two
+  edges, and the count refuses it. \emph{$e$ across, both ends on the boundary:}
+  $\omega \in \mathrm{Lk}(a) \cap \mathrm{Lk}(b)$ but not in $\mathrm{Lk}(e)$:
+  refused. The boundary edges made are $(a, u)$ for $(a, u)$ or $(b, u)$ before,
+  on a face $u$ shares with $a$ or $b$; $x_0$ is on every face of $F(a) \cup
+  F(b)$, so they are on it still.
+\end{proof}
+
+\textbf{The volume kept.} With \fn{volume} the merged point moves from $x_0$ to
+where the volume is unchanged, as inside (\fn{hm\_collapse\_point}).
+\begin{proposition}[the volume at a wall]
+  \label{prop:wallvol}
+  Let the surface with the box's faces enclose the volume $V$. With every
+  position taken from $x_0$, the change of $V$ by a collapse at a wall to $y$
+  is that of $\frac16 \sum \det [x_1, x_2, x_3]$ over the triangles at $a$ and
+  $b$. It is linear in $y$: $\Delta V (y) = \Delta V (x_0) + g \cdot (y - x_0)$.
+\end{proposition}
+\begin{proof}
+  $V$ is the sum over the surface's triangles and over the parts of the faces
+  that close it. Only parts on the faces of $F(a) \cup F(b)$ change, as the
+  boundary edges at $a$ and $b$ are on those. $x_0$ is on each of them, and a
+  flat part seen from a point of its plane has volume 0. Each triangle left has
+  $y$ once, so the sum is linear.
+\end{proof}
+So, with $g_w$ the gradient without its components across the faces of $F(a)
+\cup F(b)$,
+\[
+  y = x_0 - \frac{\Delta V (x_0)}{|g_w|^2}\, g_w ,
+\]
+on the same faces exactly. Refused if $|y - x_0| > |e| / 2$ (an interface
+nearly along its wall, where $g_w$ is small) or $g_w = 0$ (a corner of the box),
+unless $\Delta V (x_0) = 0$. On a curve in 2D the same with $\frac12 \sum
+(x_i y_j - x_j y_i)$.
+
+\begin{proposition}[in the rounds]
+  \label{prop:wallrounds}
+  The rounds of collapses (\fn{remesh.tex}, ``Collapses without a fetch'') need
+  no other message for these, and give one process's mesh bit for bit.
+\end{proposition}
+\begin{proof}
+  \emph{The tests} read, besides, the faces the points are on, and the triangles
+  on the edges at $c$ and $d$: $\mathrm{St}(c)$ and $\mathrm{St}(d)$, which the
+  decider holds whole. They change only with those stars, so a result is kept as
+  before. \emph{The record} holds $x_a$ after and one or two opposite points; the
+  map $b \to a$ is the same. An edge $(a, u)$ with two preimages has $u$ next to
+  both, so $u \in \{c, d\}$; a triangle with two, $(a, c, d)$, makes a closed fan
+  of three triangles about $c$, which is then inside with three edges: refused.
+  \emph{The receivers:} $x_0$ is on the segment $ab$, in the boxes of the tops on
+  $e$, so its owner is told. $y$ is within $|e| / 2$ of $x_0$, so within
+  $\frac32\, l_{\min} < 0.71\, h_{\min}$ of the end its decider owns: in a leaf
+  that is that end's or touches it, so its owner is a peer, and gets the
+  closures of the tops at $y$ (each top's holders are made from its positions
+  after). \emph{The tags} are on $N[a] \cup N[b]$, whatever $x_0$ is.
+\end{proof}
+
+Tried by a script (not in the repository) on one process, 3D, three iterations,
+the smallest angle of the triangles with a point on the box before and after the
+rule: a wave $0.9 \to 28$ degrees, a tilted plane $0.1 \to 31$, a diagonal one
+$0.0 \to 17$, a ball cut by three faces $1.9 \to 30$.
+As built (\fn{tests/test\_remesh.c}, \fn{test\_onto.c}) the held sets are as
+proposition~\ref{prop:wallrounds} says after every round, and the volume under
+the wave is kept to $7 \cdot 10^{-17}$.
+
+\textbf{What is left.} \fn{hm\_remesh} projects no wall point (its reference
+says nothing of the walls), so there a merge cuts a curved contact line by the
+sagitta of the edge, second order in its length. \fn{hm\_remesh\_function}
+slides them back to $f = 0$.
 
 \textbf{$c$ agrees with the mesh.} A cell's centre is a node of the lattice,
 so the marched mesh and the sign of $f$ at the centre are the same datum: a

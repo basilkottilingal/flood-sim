@@ -1732,6 +1732,301 @@ static void test_project_faces (void)
   hmesh_free (M), hmesh_free (S);
 }
 
+/* collapses at the box's faces: a grid that fills the box's section [0, 6]^2
+   (3D: lifted to z = 3 + w (x, y), walls at x, y = 0, 6) */
+static int on_box (Hmesh * M, uint32_t a, uint32_t b, const double * want,
+                   const char * what)
+{
+  uint32_t v = hm_collapse (M, find_edge (M, a, b), NULL, 0);
+  CHECK (v != HM_NONE, "walls, %s: refused", what);
+  if (v == HM_NONE)
+    return -1;
+  double x[3];
+  xyz (M, v, x);
+  CHECK (x[0] == want[0] && x[1] == want[1], "walls, %s: at %g %g, not "
+         "%g %g", what, x[0], x[1], want[0], want[1]);
+  CHECK (hm_check (M) == 0, "walls, %s: the invariants", what);
+  return 0;
+}
+
+static void not_on_box (Hmesh * M, uint32_t a, uint32_t b, const double * x,
+                        const char * what)
+{
+  Snap S = snap (M);
+  CHECK (hm_collapse (M, find_edge (M, a, b), x, 0) == HM_NONE,
+         "walls, %s: made", what);
+  unchanged (M, &S, what);
+  free (S.w);
+}
+
+static void test_collapse_walls (void)
+{
+  uint32_t id[49];
+  #define AT(i, j) id[(j) * 7 + (i)]
+  Hmesh * M = grid (6, id);
+  double o[3] = { 0, 0, -3 };
+  double c0 = content (M);
+  not_on_box (M, AT (2, 0), AT (3, 0), NULL, "no box");
+  CHECK (hm_set_domain (M, o, 6) == 0, "walls: the box");
+  double off[3] = { 2.5, 0.1, 0 }, in[3] = { 1, 2.9, 0 };
+  not_on_box (M, AT (2, 0), AT (3, 0), off, "along, to a point off it");
+  not_on_box (M, AT (0, 3), AT (1, 3), in, "onto, to a point off it");
+  on_box (M, AT (2, 0), AT (3, 0), (double[]) { 2.5, 0 }, "along");
+  on_box (M, AT (0, 3), AT (1, 3), (double[]) { 0, 3 }, "onto");
+  on_box (M, AT (6, 3), AT (5, 3), (double[]) { 6, 3 }, "onto, the far one");
+  on_box (M, AT (5, 6), AT (6, 6), (double[]) { 6, 6 }, "onto a corner");
+  if (D == 2)
+    CHECK (fabs (content (M) - c0) < 1e-12, "walls: the area %g, then %g",
+           c0, content (M));
+  hmesh_free (M);
+
+  /* across: the ends on two walls, or on one, by an edge inside; a corner's
+     triangle */
+  M = hmesh_new (2);
+  double p[6][3] = { { 0, 0 }, { 6, 0 }, { 6, 6 }, { 0, 6 }, { 3, 0 },
+                     { 6, 3 } };
+  uint32_t v[6];
+  for (int i = 0; i < 6; i++)
+    v[i] = hm_vertex_add (M, p[i]);
+  uint32_t t[4][3] = { { v[0], v[4], v[3] }, { v[4], v[5], v[3] },
+                       { v[5], v[2], v[3] }, { v[4], v[1], v[5] } };
+  for (int i = 0; i < 4; i++)
+    hm_add (M, 2, t[i]);
+  CHECK (hm_set_domain (M, o, 6) == 0, "walls, across: the box");
+  not_on_box (M, v[4], v[5], NULL, "across, two walls");
+  not_on_box (M, v[4], v[3], NULL, "across, a wall and a corner");
+  not_on_box (M, v[0], v[3], NULL, "along, from a corner to a corner");
+  hmesh_free (M);
+
+  /* a triangle alone in a corner: it would vanish */
+  M = hmesh_new (2);
+  double c[3][3] = { { 0, 0 }, { 1, 0 }, { 0, 1 } };
+  for (int i = 0; i < 3; i++)
+    v[i] = hm_vertex_add (M, c[i]);
+  hm_add (M, 2, v);
+  CHECK (hm_set_domain (M, o, 6) == 0, "walls, alone: the box");
+  not_on_box (M, v[0], v[1], NULL, "along, a triangle alone");
+  hmesh_free (M);
+
+#if D == 3
+  /* across a strip that lies on a wall: both ends on it, a pinch; and a
+     contact line from wall to wall by a single edge: it would leave one */
+  for (int bent = 0; bent < 2; bent++) {
+    uint32_t s[2][5];
+    M = hmesh_new (2);
+    for (int i = 0; i < 5; i++) {
+      s[0][i] = hm_vertex_add (M, bent ? (double[]) { 0, 2, i } :
+                               (double[]) { 1 + i, 2, 0 });
+      s[1][i] = hm_vertex_add (M, bent ? (double[]) { 2, 0, i } :
+                               (double[]) { 1 + i, 3, 0 });
+    }
+    for (int i = 0; i < 4; i++) {
+      hm_add (M, 2, (uint32_t[]) { s[0][i], s[0][i + 1], s[1][i + 1] });
+      hm_add (M, 2, (uint32_t[]) { s[0][i], s[1][i + 1], s[1][i] });
+    }
+    CHECK (hm_set_domain (M, (double[]) { 0, 0, 0 }, 6) == 0,
+           "walls, a strip: the box");
+    if (bent)
+      not_on_box (M, s[0][0], s[1][0], NULL, "along, from wall to wall");
+    else
+      not_on_box (M, s[0][2], s[1][2], NULL, "across, one wall");
+    hmesh_free (M);
+  }
+#endif
+
+  /* an open surface whose edge meets the box at a point: that edge is the
+     surface's own, and stays */
+  M = grid (6, id);
+  double big[3] = { 0, -3, -6 };
+  CHECK (hm_set_domain (M, big, 12) == 0, "walls, open: the box");
+  not_on_box (M, AT (0, 0), AT (1, 0), NULL, "an open edge's end");
+  not_on_box (M, AT (0, 0), AT (0, 1), NULL, "along, an open edge at it");
+  not_on_box (M, AT (2, 0), AT (3, 0), NULL, "an open edge");
+  on_box (M, AT (0, 2), AT (0, 3), (double[]) { 0, 2.5 }, "along, beside");
+  hmesh_free (M);
+  #undef AT
+}
+
+/* a mesh that touches the box with no boundary there: its points are inside
+   ones, merged at the midpoint as anywhere, on the face or off it */
+static void test_touch_walls (void)
+{
+  double o[3] = { 0, 0, 0 }, q[6][3] = { { 1, 3 }, { 2, 1 }, { 2.6, 0 },
+    { 3.4, 0 }, { 4, 1 }, { 5, 3 } };
+  for (int off = 0; off < 2; off++) {  /* 1: an end off the face */
+    Hmesh * M = hmesh_new (1);
+    uint32_t v[6];
+    for (int i = 0; i < 6; i++)
+      v[i] = hm_vertex_add (M, q[i]);
+    for (int i = 0; i < 5; i++)
+      hm_add (M, 1, (uint32_t[]) { v[i], v[i + 1] });
+    CHECK (hm_set_domain (M, o, 6) == 0, "touch, a curve: the box");
+    on_box (M, v[off ? 1 : 2], v[off ? 2 : 3], off ? (double[]) { 2.3, 0.5 } :
+            (double[]) { 3, 0 }, "touch, a curve");
+    hmesh_free (M);
+  }
+#if D == 3
+  for (int off = 0; off < 2; off++) {
+    uint32_t id[49];
+    Hmesh * M = grid (6, id);
+    for (int i = 0; i < 49; i++) {     /* a dent down to z = 0 */
+      double x[3];
+      xyz (M, id[i], x);
+      x[2] = i == 3 * 7 + 2 || i == 3 * 7 + 3 ? 0 : 0.3;
+      hm_vertex_move (M, id[i], x);
+    }
+    CHECK (hm_set_domain (M, o, 6) == 0, "touch: the box");
+    uint32_t a = id[3 * 7 + 3], b = id[3 * 7 + (off ? 4 : 2)];
+    CHECK (hm_domain_faces (M, 0, a) && off == !hm_domain_faces (M, 0, b),
+           "touch: the points' faces");
+    uint32_t s = hm_collapse (M, find_edge (M, a, b), NULL, 0);
+    CHECK (s != HM_NONE, "touch: refused");
+    if (s != HM_NONE) {
+      double x[3];
+      xyz (M, s, x);
+      CHECK (x[0] == (off ? 3.5 : 2.5) && x[1] == 3 &&
+             x[2] == (off ? 0.5 * 0.3 : 0), "touch: at %g %g %g", x[0], x[1],
+             x[2]);
+      CHECK (hm_count (M, 2) == 70 && hm_check (M) == 0, "touch: %u "
+             "triangles", hm_count (M, 2));
+    }
+    hmesh_free (M);
+  }
+#endif
+}
+
+static void test_curve_walls (void)
+{
+  /* volume 2: too steep by the wall, the point that keeps the area farther
+     than half the edge */
+  for (int volume = 0; volume < (D == 2 ? 3 : 1); volume++) {
+    Hmesh * M = hmesh_new (1);
+    double o[3] = { 0, 0, 0 }, q[5][3] = { { 0, 1 },
+      { 0.2, volume == 2 ? 1.3 : 1.1 }, { 1, 1.1 }, { 1.9, 1.05 }, { 2, 1 } };
+    uint32_t v[5];
+    for (int i = 0; i < 5; i++)
+      v[i] = hm_vertex_add (M, q[i]);
+    for (int i = 0; i < 4; i++)
+      hm_add (M, 1, (uint32_t[]) { v[i], v[i + 1] });
+    CHECK (hm_set_domain (M, o, 2) == 0, "curve walls: the box");
+    double x[3];
+    if (volume == 2) {
+      CHECK (hm_collapse_point (M, find_edge (M, v[0], v[1]), x) == -1,
+             "curve walls: a point too far");
+      hmesh_free (M);
+      continue;
+    }
+    double under[2] = { 0, 0 };          /* the area between it and y = 0 */
+    for (int pass = 0; pass < 2; pass++) {
+      hm_foreach (M, 1, e) {
+        double a[3], b[3];
+        xyz (M, hm_vertex (M, 1, e, 0), a), xyz (M, hm_vertex (M, 1, e, 1), b);
+        under[pass] += 0.5 * (a[1] + b[1]) * (b[0] - a[0]);
+      }
+      if (pass)
+        break;
+      uint32_t e = find_edge (M, v[0], v[1]), s;
+      if (volume)
+        CHECK (hm_collapse_point (M, e, x) == 0, "curve walls: no point");
+      s = hm_collapse (M, e, volume ? x : NULL, 0);
+      CHECK (s != HM_NONE, "curve walls: refused");
+      if (s != HM_NONE) {
+        xyz (M, s, x);
+        CHECK (x[0] == 0 && (volume ? x[1] != 1 : x[1] == 1), "curve walls: "
+               "at %g %g", x[0], x[1]);
+      }
+      e = find_edge (M, v[4], v[3]);
+      if (volume)
+        CHECK (hm_collapse_point (M, e, x) == 0, "curve walls: no point");
+      s = hm_collapse (M, e, volume ? x : NULL, 0);
+      CHECK (s != HM_NONE, "curve walls, the far end: refused");
+    }
+    if (volume)
+      CHECK (fabs (under[1] - under[0]) < 1e-15, "curve walls: the area %g, "
+             "then %g", under[0], under[1]);
+    CHECK (hm_count (M, 1) == 2 && hm_check (M) == 0, "curve walls: %u "
+           "edges", hm_count (M, 1));
+    /* down to one segment, no further */
+    hm_collapse_short (M, 10, 0);
+    CHECK (hm_count (M, 1) == 1, "curve walls: %u edges at the end",
+           hm_count (M, 1));
+    hmesh_free (M);
+  }
+}
+
+#if D == 3
+/* the volume between the surface and z = 0: the integral of z n_z, to
+   which walls of constant x or y give nothing */
+static double below (const Hmesh * M)
+{
+  double v = 0;
+  hm_foreach (M, 2, t) {
+    double p[3][3];
+    for (int j = 0; j < 3; j++)
+      xyz (M, hm_vertex (M, 2, t, j), p[j]);
+    v += (p[0][2] + p[1][2] + p[2][2]) / 6 *
+      ((p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) -
+       (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]));
+  }
+  return v;
+}
+
+static void test_volume_walls (void)
+{
+  uint32_t id[49];
+  for (int loop = 0; loop < 2; loop++) {
+    Hmesh * M = grid (6, id);
+    hm_foreach (M, 0, v) {
+      double x[3];
+      xyz (M, v, x);
+      x[2] = 3 + 0.4 * sin (1.1 * x[0] + 0.3) * cos (0.8 * x[1]) +
+        0.1 * x[1];
+      hm_vertex_move (M, v, x);
+    }
+    double o[3] = { 0, 0, 0 }, V = below (M), x[3];
+    CHECK (hm_set_domain (M, o, 6) == 0, "volume walls: the box");
+    int made = 0, slid = 0;
+    if (!loop)
+      for (int i = 1; i < 6; i += 2)
+        for (int side = 0; side < 4; side++) {
+          int a = side == 0 ? i : side == 1 ? 42 + i : side == 2 ? 7 * i :
+            7 * i + 6;
+          int b = i < 5 ? (side < 2 ? a + 1 : a + 7) :
+            side == 0 ? a + 7 : side == 1 ? a - 7 : side == 2 ? a + 1 : a - 1;
+          if (!hm_alive (M, 0, id[a]) || !hm_alive (M, 0, id[b]))
+            continue;
+          uint32_t e = find_edge (M, id[a], id[b]);
+          if (e == HM_NONE || hm_collapse_point (M, e, x))
+            continue;
+          uint32_t s = hm_collapse (M, e, x, 0);
+          made += s != HM_NONE;
+          double d = side == 0 ? x[1] : side == 1 ? x[1] - 6 :
+            side == 2 ? x[0] : x[0] - 6;
+          CHECK (d == 0, "volume walls: %g off its wall", d);
+          slid += s != HM_NONE && fabs (below (M) - V) < 1e-12;
+        }
+    else {
+      HmRemeshCounts c;
+      uint32_t n = hm_count (M, 0);
+      long over = hm_remesh (M, 1.8, 3, 1, &c);
+      made = c.unbalanced == 0 && over == 0 ? 9 : 0, slid = made;
+      int walls = 0;
+      hm_foreach (M, 0, v)
+        walls += hm_domain_faces (M, 0, v) != 0;
+      CHECK (c.collapse > 0 && walls < 24 && walls >= 4 &&
+             hm_count (M, 0) < n, "volume walls, remesh: %ld collapses, %d "
+             "points on walls", c.collapse, walls);
+    }
+    CHECK (made > 7 && slid == made, "volume walls: %d made, %d kept the "
+           "volume", made, slid);
+    CHECK (fabs (below (M) - V) < 1e-12 * V, "volume walls: %.17g from "
+           "%.17g", below (M), V);
+    CHECK (hm_check (M) == 0, "volume walls: the invariants");
+    hmesh_free (M);
+  }
+}
+#endif
+
 /* where there is no volume: a boundary edge, a planar surface */
 static void test_no_volume (void)
 {
@@ -1758,6 +2053,12 @@ int main (void)
   test_split_pair ();
   test_split_junction ();
   test_collapse_grid ();
+  test_collapse_walls ();
+  test_curve_walls ();
+  test_touch_walls ();
+#if D == 3
+  test_volume_walls ();
+#endif
   test_flip_pair ();
   test_flip_valence ();
   test_smooth_grid ();

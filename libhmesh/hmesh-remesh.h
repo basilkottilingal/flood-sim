@@ -35,6 +35,15 @@
   ..              edges or more, a keeps three or more
   ..   a curve:   a and b have two edges each; their other neighbours are
   ..              different and not already joined to a
+  ..   at a wall  (a mesh in a box, hm_set_domain ()) a or b on the
+  ..              surface's boundary, all boundary edges at it on faces of
+  ..              the box: an inner point goes onto the wall's, which stays
+  ..              in its place; two points of a wall, e a boundary edge, to
+  ..              the midpoint, or to the one on more faces (a corner).
+  ..              Refused if e crosses the surface, or the point would
+  ..              leave a face; x, if given, must be on the faces. c and d
+  ..              on the boundary, and a, keep two edges or more. A curve's
+  ..              end likewise (doc/hmesh.tex, "At the walls")
   ..   both:      no triangle turns (normals as for a split), no new or
   ..              moved edge at a longer than lmax (lmax <= 0: no bound),
   ..              each fits its cells (-DEULERIAN_LAGRANGIAN), x in the
@@ -147,7 +156,11 @@
   ..                              so the midpoint moved along the change's
   ..                              gradient (Lindstrom and Turk); give it to
   ..                              hm_collapse (). -1 where there is no
-  ..                              volume, or a or b is not inside
+  ..                              volume, or a or b is neither inside
+  ..                              nor at a wall. At a wall the volume is
+  ..                              the one between the surface and the
+  ..                              box, and the point slides along the
+  ..                              wall: -1 if farther than half of e
   ..
   .. hm_smooth () moves a point that has a gradient in the plane of its
   .. gradient at the moment the move is made (its neighbours moved before

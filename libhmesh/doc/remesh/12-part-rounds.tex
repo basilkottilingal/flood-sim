@@ -562,8 +562,10 @@ collapse, and the mesh is left bit for bit.
     & the point must stay in the tree \\
   1 & $a$ and $b$ are inner points (\fn{inside\_point}): a surface, three
     edges or more, each with exactly two triangles; a curve, exactly two
-    edges
-    & no boundary (after a clip), junction or open star is collapsed onto
+    edges; or, since 2027-01-02, points of a wall of the box
+    (\fn{collapse\_kind}; \fn{hmesh.tex}, ``At the walls'', with the counts
+    of 2 to 5 and the point $\bar x$ there)
+    & no junction, open star or boundary off the walls is collapsed onto
     or away \\
   \midrule
   \multicolumn{3}{@{}l}{\emph{a surface ($m = 2$): $e$ in the triangles

@@ -112,14 +112,11 @@
   ..
   .. For a marched mesh L = 1.4 eta (0.7 of the finest cell) and three
   .. iterations: about half of the triangles go, and the smallest
-  .. angle, near 0 before, is 18 to 28 degrees after, but at the walls.
+  .. angle, near 0 before, is 17 to 30 degrees after, at the walls too.
   ..
   .. Returns the edges left above 4L/3 (the last projection may stretch one
   .. a little), or -1: M not bound, L <= 0, or a fault. counts (may be NULL)
   .. as hm_remesh ()'s, and off: the points left off f = 0 at the end.
-  ..
-  .. The limit: an edge with an end on the surface's boundary is never
-  .. collapsed, so slivers of the march stay along the box's faces.
   */
 
   #include "hmesh.h"

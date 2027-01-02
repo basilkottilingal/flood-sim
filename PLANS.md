@@ -11,7 +11,7 @@
 |---|---|---|
 | GPU advection (`doc/gpu-plan.md`) | M0, baseline | M1 kernel on the host, M2 OpenMP target, M3 CUDA, M4 measurements, M5 documents. Stretch: M6 point cache in CUDA, M7 cut cells on the device |
 | MPI + OpenMP (`remesh.tex` §10.3) | H0, H1, H2, H6, threaded moves and binning | H3 batch layer, H4 rounds on threads, H5 threads in the partitioned rounds |
-| Parallel mesh generation (below) | the one-process generator (`hm_tree_from_function ()`); partitioned remeshing; G0 to G4 (`hm_part_from_function ()`, `hm_project_function ()`, `hm_remesh_function ()`) | G4b to G6 |
+| Parallel mesh generation (below) | the one-process generator (`hm_tree_from_function ()`); partitioned remeshing; G0 to G4b (`hm_part_from_function ()`, `hm_project_function ()`, `hm_remesh_function ()`) | G5, G6 |
 
 - **GPU:** M0 caps the gain from a displacement kernel at 1.12x a step in
   2D and 1.18x in 3D. A larger gain needs M7.
@@ -19,7 +19,7 @@
 
 **Parallel mesh generation from an implicit function** (agreed
 2027-01-01; algorithms in `doc/hmesh.tex`, "The interface from a function,
-in parallel"; G0 to G4 built, no code yet for the rest). Today every process evaluates f over
+in parallel"; G0 to G4b built, no code yet for the rest). Today every process evaluates f over
 the whole domain at half the finest cell and holds the whole mesh until it
 is distributed: at depth 10 in 3D, some 3.5e13 evaluations. Instead, each
 process makes its own part:
@@ -42,10 +42,9 @@ process makes its own part:
 - **G4, remeshing:** `hm_remesh ()`'s loop with G3 as its projection, the
   volume not kept, and a last projection: `hm_remesh_function ()`. Three
   iterations recommended. Done 2027-01-01.
-- **G4b, collapses at the walls** (before G5): an edge with an end on the
-  surface's boundary is never collapsed, so slivers stay along the box's
-  faces, in `hm_remesh ()` too. Two points of a wall to merge along it, an
-  inner point into the wall's; on one process and in the rounds.
+- **G4b, collapses at the walls:** an inner point onto the wall's, two
+  points of a wall along it, in every collapse, the volume kept too. Done
+  2027-01-02.
 - **G5, c:** cut cells exact; in the others the sign of f at the centre, so
   that no flood fill crosses the processes.
 - **G6, warnings:** features too small for the lattice, counted and

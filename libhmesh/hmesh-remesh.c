@@ -423,6 +423,92 @@ static uint32_t third (const Hmesh * M, uint32_t t, uint32_t a, uint32_t b)
   return HM_NONE;
 }
 
+/* a point of the boundary (an edge at it with one triangle, or a curve's
+   end), and the faces of the box it is on: HM_WALL_IN inside, HM_WALL_NO at
+   a junction, or where a boundary edge at it lies on no face */
+enum { HM_WALL_NO = -1, HM_WALL_IN = 0 };
+
+static int wall_faces (const Hmesh * M, uint32_t v)
+{
+  if (inside_point (M, v))
+    return HM_WALL_IN;
+  int faces = hm_domain_faces (M, 0, v);
+  if (!faces)
+    return HM_WALL_NO;
+  Ids E = { NULL, 0, 0 }, T = { NULL, 0, 0 };
+  edges_at (M, v, &E, NULL);
+  if (M->dim == 1 && E.n != 1)
+    faces = HM_WALL_NO;
+  for (uint32_t i = 0; faces > 0 && M->dim == 2 && i < E.n; i++) {
+    triangles_on (M, E.v[i], &T);
+    if (T.n != 2 && (T.n != 1 || !hm_domain_faces (M, 1, E.v[i])))
+      faces = HM_WALL_NO;
+  }
+  free (E.v), free (T.v);
+  return faces;
+}
+
+/* where a collapse of e = (a, b) may go (doc/hmesh.tex, "At the walls"):
+   CO_INSIDE a and b inside, CO_ONTO one of them on the box's faces, CO_ALONG
+   both, e a boundary edge; CO_REFUSED. x0: the midpoint, or the point of
+   the walls it goes to; *faces those it is to stay on */
+typedef enum { CO_REFUSED, CO_INSIDE, CO_ONTO, CO_ALONG } Collapse;
+
+static Collapse collapse_kind (const Hmesh * M, uint32_t e, uint32_t a,
+                               uint32_t b, double * x0, int * faces)
+{
+  double xa[3], xb[3];
+  point_of (M, a, xa), point_of (M, b, xb);
+  for (int d = 0; d < 3; d++)
+    x0[d] = 0.5 * (xa[d] + xb[d]);
+  *faces = 0;
+  int fa = wall_faces (M, a), fb = wall_faces (M, b);
+  if (fa == HM_WALL_NO || fb == HM_WALL_NO)
+    return CO_REFUSED;
+  if (!fa && !fb)
+    return CO_INSIDE;
+  *faces = fa | fb;
+  if (fa != fb) {
+    if (*faces != fa && *faces != fb)
+      return CO_REFUSED;               /* it would leave a face */
+    memcpy (x0, *faces == fa ? xa : xb, sizeof (xa));
+  }
+  if (!fa || !fb)
+    return CO_ONTO;
+  if (M->dim == 1)
+    return CO_REFUSED;                 /* the curve would vanish */
+  Ids T = { NULL, 0, 0 };
+  triangles_on (M, e, &T);
+  int along = T.n == 1;
+  free (T.v);
+  return along ? CO_ALONG : CO_REFUSED;
+}
+
+/* x0 alone: with neither end on a face, the midpoint, whatever they are */
+static void collapse_to (const Hmesh * M, uint32_t e, double * x0)
+{
+  uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1);
+  int faces;
+  if (hm_domain_faces (M, 0, a) || hm_domain_faces (M, 0, b)) {
+    collapse_kind (M, e, a, b, x0, &faces);
+    return;
+  }
+  double xa[3], xb[3];
+  point_of (M, a, xa), point_of (M, b, xb);
+  for (int d = 0; d < 3; d++)
+    x0[d] = 0.5 * (xa[d] + xb[d]);
+}
+
+/* x on the box's faces, exactly */
+static int on_faces (const Hmesh * M, const double * x, int faces)
+{
+  for (int d = 0; d < D; d++)
+    if (((faces >> (2 * d)) & 1 && x[d] != M->origin[d]) ||
+        ((faces >> (2 * d + 1)) & 1 && x[d] != M->origin[d] + M->size))
+      return 0;
+  return 1;
+}
+
 /* the tests of a collapse of e = (a, b) to x, before anything changes */
 static int collapse_allowed (const Hmesh * M, uint32_t e, uint32_t a,
                              uint32_t b, const double * xx, double lmax)
@@ -433,32 +519,36 @@ static int collapse_allowed (const Hmesh * M, uint32_t e, uint32_t a,
     Tb = { NULL, 0, 0 };
   edges_at (M, a, &Ea, &Na);
   edges_at (M, b, &Eb, &Nb);
-  if (!inside_point (M, a) || !inside_point (M, b))
-    ok = 0;
+  double x0[3];
+  int faces;
+  Collapse kind = collapse_kind (M, e, a, b, x0, &faces);
+  uint32_t nt = kind == CO_ALONG ? 1 : 2;   /* the triangles on e */
+  ok = kind != CO_REFUSED && on_faces (M, xx, faces);
   uint32_t opp[2] = { HM_NONE, HM_NONE };
   if (ok && M->dim == 2) {
     triangles_on (M, e, &T);
-    ok = T.n == 2;
-    if (ok) {
-      opp[0] = third (M, T.v[0], a, b), opp[1] = third (M, T.v[1], a, b);
-      ok = opp[0] != opp[1];
-    }
-    /* the link condition: the common neighbours are c and d */
+    ok = T.n == nt;
+    for (uint32_t i = 0; ok && i < nt; i++)
+      opp[i] = third (M, T.v[i], a, b);
+    ok = ok && opp[0] != opp[1];
+    /* the link condition: the common neighbours are c and d (c alone for
+       a boundary edge) */
     uint32_t common = 0;
     for (uint32_t i = 0; ok && i < Na.n; i++)
       if (Na.v[i] != b && ids_has (&Nb, Na.v[i])) {
         common++;
         ok = Na.v[i] == opp[0] || Na.v[i] == opp[1];
       }
-    ok = ok && common == 2;
-    /* c and d keep three edges, a three */
+    ok = ok && common == nt;
+    /* c and d keep three edges, a three; at a wall a two, and c and d two
+       on the boundary */
     Ids Ec = { NULL, 0, 0 };
-    for (int i = 0; ok && i < 2; i++) {
+    for (uint32_t i = 0; ok && i < nt; i++) {
       edges_at (M, opp[i], &Ec, NULL);
-      ok = Ec.n >= 4;
+      ok = Ec.n >= (kind == CO_INSIDE || inside_point (M, opp[i]) ? 4 : 3);
     }
     free (Ec.v);
-    ok = ok && Ea.n + Eb.n >= 4 + 3;
+    ok = ok && Ea.n + Eb.n >= 2 + nt + (kind == CO_INSIDE ? 3 : 2);
     /* no triangle turns */
     if (ok) {
       triangles_at (M, a, &Ta), triangles_at (M, b, &Tb);
@@ -482,8 +572,9 @@ static int collapse_allowed (const Hmesh * M, uint32_t e, uint32_t a,
     }
   }
   if (ok && M->dim == 1) {
-    uint32_t u = Nb.v[0] == a ? Nb.v[1] : Nb.v[0];
-    uint32_t w = Na.v[0] == b ? Na.v[1] : Na.v[0];
+    /* at a curve's end there is no u, or no w */
+    uint32_t u = Nb.n < 2 ? HM_NONE : Nb.v[0] == a ? Nb.v[1] : Nb.v[0];
+    uint32_t w = Na.n < 2 ? HM_NONE : Na.v[0] == b ? Na.v[1] : Na.v[0];
     ok = u != w && u != a && !ids_has (&Na, u);
   }
   /* the edges at a after: to every neighbour of a or b */
@@ -620,8 +711,10 @@ static uint32_t collapse_core (Hmesh * M, uint32_t e, const double * x,
   uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1);
   double xa[3], xb[3], xx[3];
   point_of (M, a, xa), point_of (M, b, xb);
+  if (!x)
+    collapse_to (M, e, xx);
   for (int d = 0; d < 3; d++)
-    xx[d] = d < D ? (x ? x[d] : 0.5 * (xa[d] + xb[d])) : 0.;
+    xx[d] = d >= D ? 0. : x ? x[d] : xx[d];
   double pd[D];
   for (int d = 0; d < D; d++)
     pd[d] = xx[d];
@@ -1102,15 +1195,15 @@ int hm_collapse_point (const Hmesh * M, uint32_t e, double * x)
   if (!encloses (M) || !hm_alive (M, 1, e))
     return -1;
   uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1);
-  double xa[3], xb[3], mid[3], N[3] = { 0, 0, 0 }, dv0 = 0;
-  point_of (M, a, xa), point_of (M, b, xb);
-  for (int d = 0; d < 3; d++)
-    mid[d] = 0.5 * (xa[d] + xb[d]);
+  double mid[3], N[3] = { 0, 0, 0 }, dv0 = 0;
+  int faces;
+  /* at a wall mid is on it: what closes the surface there adds nothing */
+  Collapse kind = collapse_kind (M, e, a, b, mid, &faces);
+  if (kind == CO_REFUSED)
+    return -1;
   /* the change of the volume, linear in the point y (from mid): dv0 at
      y = 0, its gradient N; every position taken from mid */
   if (M->dim == 2) {
-    if (point_kind (M, a) || point_kind (M, b))
-      return -1;
     Ids Ta = { NULL, 0, 0 }, Tb = { NULL, 0, 0 }, Te = { NULL, 0, 0 },
       U = { NULL, 0, 0 };
     triangles_at (M, a, &Ta), triangles_at (M, b, &Tb);
@@ -1151,7 +1244,7 @@ int hm_collapse_point (const Hmesh * M, uint32_t e, double * x)
     edges_at (M, b, &E, NULL);
     for (uint32_t i = 0; i < E.n; i++)
       ids_push_new (&U, E.v[i]);
-    if (U.n != 3) {
+    if (U.n != (kind == CO_ONTO ? 2 : 3)) {
       free (E.v), free (U.v);
       return -1;
     }
@@ -1173,7 +1266,18 @@ int hm_collapse_point (const Hmesh * M, uint32_t e, double * x)
     }
     free (E.v), free (U.v);
   }
+  for (int d = 0; d < D; d++)          /* it slides along its walls */
+    if ((faces >> (2 * d)) & 3)
+      N[d] = 0;
   double nn = dot3 (N, N);
+  if (faces) {
+    double xa[3], xb[3];
+    point_of (M, a, xa), point_of (M, b, xb);
+    if (dv0 == 0)
+      nn = 1;                          /* mid as it is */
+    else if (!(fabs (dv0) <= 0.5 * dist3 (xa, xb) * sqrt (nn)))
+      return -1;                       /* too far */
+  }
   if (!(nn > 0))
     return -1;
   for (int d = 0; d < 3; d++)
@@ -3966,10 +4070,8 @@ static long part_collapse_short (HmPart * P, double lmin, double lmax,
         continue;
       if (st[e] != ST_PASSED) {
         uint32_t a = hm_vertex (M, 1, e, 0), b = hm_vertex (M, 1, e, 1);
-        double xa[3], xb[3], xx[3], pd[D];
-        point_of (M, a, xa), point_of (M, b, xb);
-        for (int d = 0; d < 3; d++)
-          xx[d] = 0.5 * (xa[d] + xb[d]);
+        double xx[3], pd[D];
+        collapse_to (M, e, xx);
         int nopoint = volume && hm_collapse_point (M, e, xx);
         for (int d = 0; d < D; d++)
           pd[d] = xx[d];

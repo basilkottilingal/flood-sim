@@ -341,9 +341,14 @@ hm_part_advect (P, uf, HM_NO_VOF, dt, uf, 0.);
   `hm_remesh ()`'s loop with that projection, and once more after the last
   splits. For a marched mesh L = 1.4 eta (0.7 of the finest cell) and three
   iterations. Returns the edges left above 4L/3; `counts.off`, the points
-  left off f = 0. An edge with an end on the surface's boundary is never
-  collapsed, in `hm_remesh ()` too: slivers of the march stay along the
-  box's faces (G4b).
+  left off f = 0.
+- **Collapses at the walls** (G4b), in `hm_remesh ()` and every collapse: an
+  inner point merges onto a wall's, which stays in its place; two points of
+  a wall along it, to their midpoint or to the corner; an edge across the
+  surface is refused. With the volume kept the point slides along its wall.
+  A closed surface off the walls is remeshed bit for bit as before.
+  `hm_remesh ()` projects no wall point, so a curved contact line loses the
+  edge's sagitta at each merge; `hm_remesh_function ()` puts them back.
 - **No volume fractions yet** (G5): `HM_NO_VOF` until then.
 - **Limits.** n below 2^20 cubes a side in 3D (depth 14 with blocks of 16).
   Features thinner than `eta` may be missed, and two facing sheets less
@@ -416,7 +421,35 @@ iterations, 3D, one process's mesh:
 | no iteration, L = 0.5 eta: the last splits alone | their midpoints on f = 0, on the walls too |
 | `hm_remesh ()` before and after it shares the loop | the same bits, with the volume kept or not, partitioned or not |
 
-Seven bugs made on purpose are caught: no last projection (on a partition
+Collapses at the walls (`tests/test_remesh.c`, one process, 2D and 3D;
+`tests/test_onto.c`, 1-4 processes), a wave that reaches the walls, 3D,
+`hm_remesh ()`, three iterations:
+
+| | marched | without the rule | with it | with it, volume kept |
+|---|---|---|---|---|
+| smallest angle (degrees) | 0.4 | 0.9 | 28.2 | 28.2 |
+| points on walls | 320 | 320 | 240 | 241 |
+| edges below 2L/3 | | 166 | 46 | 43 |
+| the volume, by another integral | | 5.8e-7 off | 5.7e-7 off | 6.9e-17 off |
+
+| case | result |
+|---|---|
+| onto a wall, onto a corner, along a wall | the point where it should be, exactly |
+| across, from wall to wall, a surface's own open edge, a triangle alone, a point off the wall | refused, the mesh unchanged |
+| a curve by its ends | the same, down to one segment |
+| a surface or a curve that only touches a wall | its points merge at the midpoint, as anywhere inside |
+| the volume point, steep by the wall | refused beyond half the edge |
+| on 1-4 processes, the held sets checked each round | the same points and triangles, bit for bit |
+| closed surfaces | the same bits as before the rule, 1 and 3 processes |
+
+Eight bugs made on purpose are caught (the midpoint instead of the wall's
+point, on a partition too; an edge across; an open edge; a point off the
+wall; no slide along the wall; a slide too far; a point that touches a
+wall taken for one of its contact line); three more change nothing,
+as a second test refuses the same collapse.
+
+Seven bugs made on purpose in `hm_remesh_function ()` are caught: no last
+projection (on a partition
 only, too), the walls skipped, `off` or the shares not set, collapses at half
 the length, a mesh not in the tree accepted.
 
@@ -1046,7 +1079,7 @@ Tested (`tests/test_remesh.c`, 1D to 3D, double and float, and with
 | splits of edges longer than their cells (`-DEULERIAN_LAGRANGIAN`): a triangle with two (1.05, 1.02, 0.6 cells), one whose medians do not fit (1.9, 1.5, 1.5) | `hm_split_long`: every edge within `lmax`, `hm_check ()`, the area (2D); `hm_split` of the second refused, bit for bit | yes |
 | collapse: a grid's inside edge, an octahedron, a curve, a loop of four | counts, Euler, `hm_check`, orientation, the midpoint, the planar area kept (2D) | yes |
 | collapse fields | the point's linear field, each `(b, u)`'s tag on `(a, u)` | yes |
-| collapse refused: a boundary edge, an edge at the boundary, a turn, `lmax`, a tetrahedron (every edge), a triangular bipyramid's equator, a tube of rings of three, a loop of three, a curve's end, new edges not fitting their cells | bit for bit | unchanged |
+| collapse refused: a boundary edge, an edge at the boundary (no box), a turn, `lmax`, a tetrahedron (every edge), a triangular bipyramid's equator, a tube of rings of three, a loop of three, a curve's end, new edges not fitting their cells | bit for bit | unchanged |
 | the loops: an icosahedron split to `lmax` 0.3 (390 splits), onto the sphere, split again, collapsed below 0.18 (62) | every edge within `lmax`; volume kept by the splits to 1e-13; Euler 2; no triangle turned in | yes |
 | flip: a pair, then back; refused on a boundary edge, a concave quad, a fold, a tetrahedron, a squashed tetrahedron, onto an edge of another triangle | counts, Euler, orientation, the edge `c d` and its field, the area (2D); refusals bit for bit | yes |
 | `hm_flip_valence`: a grid with diagonals turned; the sphere | the energy counted by the test from the tuples; converged: every inside edge whose flip would lower it tried by `hm_flip` (and undone) | grid: below the perturbed energy, none left; sphere 1050 to 102 (160 flips) |
@@ -1121,9 +1154,9 @@ volume to 1.0e-14 against 3.1e-4. The results are bit for bit the
 same as before these speed-ups (a hash of every simplex and coordinate
 after the sweeps and after `hm_remesh`, the volume kept or not).
 
-Not yet: points on a boundary, junction or feature collapsed onto them
-(and the volume where a surface meets the box: its points there kept,
-not given back), the rounds for threads, a GPU and MPI (a flip's give-back reaches `c`'s and
+Not yet: points on a junction, a feature or a boundary off the walls
+collapsed onto them, points on the walls smoothed or projected by
+`hm_remesh ()`, the rounds for threads, a GPU and MPI (a flip's give-back reaches `c`'s and
 `d`'s stars: its region for conflicts grows to them).
 
 A future option for the loops' queue: an **indexed heap** (each edge's
