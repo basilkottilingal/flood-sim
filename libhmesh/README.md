@@ -122,6 +122,7 @@ top simplices alone.
 | `hm_clip (M, origin, size)`, `hm_tree_clip (M)` | the mesh cut to the box, which then holds |
 | `hm_domain_faces (M, k, s)`, `hm_half_on_domain (M, k, h)` | the faces of the box a simplex, or a boundary half's facet, lies on |
 | `hm_vof (M, c)` | the volume fraction of every leaf cell in the scalar `c` (`m = D - 1`) |
+| `hm_check_function (M, f, lipschitz, &report)` | the features of `f` too small for the lattice: sheets joined, pieces lost (`hmesh-march.h`) |
 | `hm_vof_function (M, f, c)` | the same for a mesh made from `f`, partitioned or not, no message; the cells where the two disagree |
 | `manifold_advect (M, uf, c, dt, uf_prev, dt_prev)` | the points moved by a face velocity, `c` updated near the interface; no `c` with `HM_NO_VOF` |
 | `hm_vof_mark (M)`, `hm_vof_update (M, K, c)`, `hm_vof_mark_free (K)` | `c` updated once after any change of the mesh: marked before, updated after |
@@ -361,8 +362,23 @@ hm_part_advect (P, uf, HM_NO_VOF, dt, uf, 0.);
   than `sqrt (D) eta` apart (3D: 0.87 of the finest cell) may be joined: the
   mesh is still closed and passes `hm_check ()`, but its shape is wrong.
   Seen for flat films up to 1.3 `eta` thick, for gaps between two phases
-  up to 0.9 `eta` (`doc/hmesh.tex`, "What the lattice misses"). No warning
-  yet (G6); the cure is a finer grid there.
+  up to 0.9 `eta` (`doc/hmesh.tex`, "What the lattice misses"). The
+  cure is a finer grid there.
+- **The check** (G6): `hm_check_function (M, f, lipschitz, &report)`, after
+  the march, looks for both: `stitched`, the simplices with opposed slopes of
+  f at two points; `missed`, the lattice's cubes where f changes sign between
+  the nodes and no simplex is near (-1, not looked at, with no bound on f's
+  slope). Each with its first place, the same on any number of processes. It
+  changes nothing and prints nothing. None is stitched on a smooth surface
+  whose radius, and half its distance to the next sheet, is above 1.23 `eta`
+  (2D: `eta`); each missed one is a true loss. What it cannot tell:
+  - **nothing found is no proof.** A drop or a hole below 0.44 `eta` in
+    radius (2D: 0.36) can be lost with no warning: of drops of 0.3 `eta`, 5
+    in 24 were, of 0.1 `eta`, 23 in 24;
+  - **a sharp edge is counted.** An edge of the phase sharper than a right
+    angle is reported as stitched, even if it is wanted;
+  - **with no bound on f's slope** (`lipschitz` 0) lost pieces are not looked
+    for: `missed` is -1, and the return value counts the stitched only.
 
 Tested (`tests/test_part_implicit.c`, 2D and 3D, 1-4 processes, leaves of
 levels 1 to 5 in 2D, 1 to 3 in 3D):
@@ -442,6 +458,23 @@ taken for cut, a leaf left out, the axis not turned, no neighbour in another
 leaf (3D), no count, boxes of a whole cell: the count then depends on the
 partition); f at a corner of the cell instead of its centre changes nothing,
 as a cell not cut has one phase.
+
+`hm_check_function ()` (`tests/test_part_implicit.c`, 1-4 processes):
+
+| case | result |
+|---|---|
+| a ball, a wave, a film 2 `eta` thick, marched and remeshed | nothing found |
+| a film 0.3 `eta` thick: the triangles with points on both its sheets | 515 (2D), 10175 (3D), all counted |
+| a film 0.1 `eta` thick: every cube of the lattice tried, no bound used | 405 missed (2D), 693 (3D), the same |
+| 16 drops and holes, radius 0.45 `eta` | 5 lost (2D), 10 (3D), all reported, at their place; the others' stitched pieces as by the exact normals |
+| 1-4 processes; the whole mesh or a partitioned one | the same counts and places |
+| a bound that f contradicts; M not bound | refused on every process |
+
+Eleven bugs made on purpose are caught (cubes beside the surface counted, too
+few neighbours looked at, cubes skipped too soon, middles left out, two wrong
+limits on the cosine, a pair of points left out (3D), a simplex or a cube
+counted by several processes, twice over on a tree not partitioned, the
+first place mixed from two).
 
 Collapses at the walls (`tests/test_remesh.c`, one process, 2D and 3D;
 `tests/test_onto.c`, 1-4 processes), a wave that reaches the walls, 3D,
@@ -2065,9 +2098,10 @@ else in memory.
   function, in parallel"; steps G0 to G6 in `PLANS.md`). G0 is done: one
   lattice, from the finest level over all processes. Before, each took the
   depth it held, and on a distributed tree made its own mesh
-  (`tests/test_part_implicit.c`). G1 to G5 too:
+  (`tests/test_part_implicit.c`). G1 to G6 too:
   `hm_part_from_function ()`, `hm_project_function ()`,
-  `hm_remesh_function ()`, `hm_vof_function ()`, each process its own part.
+  `hm_remesh_function ()`, `hm_vof_function ()`, `hm_check_function ()`, each
+  process its own part.
 - **The interface from a function, remeshed to the grid's band** (with
   `-DEULERIAN_LAGRANGIAN`). The marched mesh keeps the upper end of the
   band (E) of doc/hmesh.tex already: an edge lies in one lattice simplex

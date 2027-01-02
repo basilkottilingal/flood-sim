@@ -63,6 +63,11 @@
   .. remeshed and written as any partitioned one. Its volume fractions:
   .. hm_vof_function () (hmesh-vof.h).
   ..
+  .. Features of f thinner than a cube (eta) can be lost, and two sheets
+  .. closer than sqrt (D) eta joined, with no warning here and a mesh that
+  .. passes hm_check (): hm_check_function () (below) looks for both, within
+  .. the limits it states.
+  ..
   .. NULL on every process if one of them failed: what hm_tree_march ()
   .. refuses, a tree on several processes not partitioned, a point left
   .. without a global id (a bug); M is then to be freed. A process no
@@ -119,6 +124,39 @@
   .. as hm_remesh ()'s, and off: the points left off f = 0 at the end.
   */
 
+  /*
+  .. hm_check_function (M, f, lipschitz, report): the features of f too small
+  .. for the lattice, looked for after the march. Collective; M made from f
+  .. and bound to the tree, partitioned or not. Changes nothing and prints
+  .. nothing: what to do with the answer is the caller's (doc/hmesh.tex,
+  .. "The check").
+  ..
+  ..   stitched   the simplices with two points where grad f is opposed: two
+  ..              facing sheets joined, of a film, a gap, a neck, a drop
+  ..              about a cube (eta) thin. None on a smooth surface whose
+  ..              radius, and half its distance to the next sheet, is above
+  ..              1.23 eta (0.62 of the finest cell; 2D: eta); an edge of
+  ..              the phase sharper than a right angle is counted
+  ..   missed     the lattice's cubes where f changes sign between the nodes
+  ..              and no simplex is near: a piece of the phase, or a hole in
+  ..              it, lost. -1, not looked at, with lipschitz 0 (the bound
+  ..              on f's slope, as for hm_tree_march ()). After a remeshing
+  ..              the same: it looks at f, not at the mesh
+  ..   at_stitched, at_missed
+  ..              the first place of each (the lowest x, then y, z)
+  ..
+  .. Returns stitched plus missed, over every process, the same on any number
+  .. of them; or -1 on every one: M not bound or not m = D - 1, bound < 0 or
+  .. contradicted by f. 0 is no proof: a drop of a radius below 0.44 eta (2D:
+  .. 0.36) can be lost unseen. The cure for what is found is a finer grid
+  .. there. f is evaluated 2 D times a point, and up to 19 times (2D: 5) a
+  .. cube near f = 0 with no piece in it.
+  */
+  typedef struct {
+    long   stitched, missed;
+    double at_stitched[3], at_missed[3];
+  } HmFunctionReport;
+
   #include "hmesh.h"
   #include "hmesh-tree.h"
   #include "hmesh-remesh.h"
@@ -133,6 +171,8 @@
                             const unsigned char * keep, long * off);
   long hm_remesh_function (Hmesh * M, double L, int iterations,
                            HmFunction f, HmRemeshCounts * counts);
+  long hm_check_function (Hmesh * M, HmFunction f, double lipschitz,
+                          HmFunctionReport * report);
 
   #ifdef EULERIAN_LAGRANGIAN
   #include "hmesh-mpi.h"

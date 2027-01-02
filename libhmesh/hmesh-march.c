@@ -45,6 +45,9 @@ typedef struct {
   int         fail;
   int         centre[D], ncentres;     /* the last block centre tried */
   double      at_centre;               /* f there */
+  long        missed;      /* hm_check_function (): count, do not march */
+  double      at[3];       /* the first place */
+  int         check;
   /* the leaf marched: if it is another process's, the own leaves about it */
   Box         near[NEAR_MAX];
   int         own, nnear, reach;
@@ -143,6 +146,8 @@ static int add (March * C, const uint32_t * v)
 }
 
 /* the cubes of the block at lo, w wide, f at all its nodes first */
+static void check_block (March * C, const int * lo, int w);
+
 static void march_block (March * C, const int * lo, int w)
 {
   int s = w + 1, nodes = D == 2 ? s * s : s * s * s;
@@ -214,7 +219,7 @@ static void march_box (March * C, const int * lo, int w)
       return;
   }
   if (w <= (C->lipschitz > 0 ? BLOCK_MIN : BLOCK_MAX)) {
-    march_block (C, lo, w);
+    (C->check ? check_block : march_block) (C, lo, w);
     return;
   }
   for (int c = 0; c < 1 << D; c++) {
@@ -469,6 +474,194 @@ long hm_remesh_function (Hmesh * M, double L, int iterations, HmFunction f,
   Onto C = onto_new (M, f);
   return hm_remesh_to (M, L, iterations, (HmTarget) { onto, &C, 1 }, 0, 1,
                        counts);
+}
+
+/* -------- the check -------- */
+
+#define MIDDLES  (D == 2 ? 9 : 27)     /* and corners: 3^D */
+#define OPPOSED  (-0.01)               /* the cosine of two slopes */
+
+/* x before y: by x, then y, z */
+static int before (const double * x, const double * y)
+{
+  for (int d = 0; d < D; d++)
+    if (x[d] != y[d])
+      return x[d] < y[d];
+  return 0;
+}
+
+/* f at the point i / 2 of the lattice */
+static double f_half (const March * C, const int * i)
+{
+  double x[D];
+  for (int d = 0; d < D; d++)
+    x[d] = C->o[d] + 0.5 * i[d] * C->eta;
+  return eval (C->f, x);
+}
+
+/* the cubes that touch cube i, which has all its corners in or all out,
+   have theirs the same: no piece in any */
+static int alone (const March * C, const int * i, int in)
+{
+  for (int c = 0; c < 1 << (2 * D); c++) {
+    int k[D], inside = 1;
+    for (int d = 0; d < D; d++) {
+      k[d] = i[d] - 1 + (c >> (2 * d) & 3);
+      inside &= k[d] >= 0 && k[d] <= C->n;
+    }
+    if (inside && (f_at (C, k) <= 0) != in)
+      return 0;
+  }
+  return 1;
+}
+
+/* march_block ()'s counterpart: the cubes with no piece near where f has
+   the other sign between the nodes */
+static void check_block (March * C, const int * lo, int w)
+{
+  int s = w + 1, nodes = D == 2 ? s * s : s * s * s;
+  for (int c = 0; c < nodes; c++) {
+    int i[D];
+    for (int d = 0, r = c; d < D; d++, r /= s)
+      i[d] = lo[d] + r % s;
+    C->val[c] = f_at (C, i);
+  }
+  int step[3] = { 1, s, s * s }, cubes = D == 2 ? w * w : w * w * w;
+  double far = C->lipschitz * sqrt (D) / 2. * C->eta * (1 + 1e-9);
+  for (int c = 0; c < cubes; c++) {
+    int i[D], at = 0, n = 0;
+    double least = HUGE_VAL;
+    for (int d = 0, r = c; d < D; d++, r /= w) {
+      i[d] = lo[d] + r % w;
+      at += r % w * step[d];
+    }
+    for (int a = 0; a < 1 << D; a++) {
+      int node = at;
+      for (int d = 0; d < D; d++)
+        node += (a >> d & 1) * step[d];
+      n += C->val[node] <= 0;
+      least = fmin (least, fabs (C->val[node]));
+    }
+    if ((n && n != 1 << D) || least > far)
+      continue;
+    int found = 0;
+    double first[3] = { 0, 0, 0 };
+    for (int a = 0; a < MIDDLES; a++) {
+      int k[D], mid = 0;
+      for (int d = 0, r = a; d < D; d++, r /= 3) {
+        k[d] = 2 * i[d] + r % 3;
+        mid |= r % 3 == 1;
+      }
+      if (!mid || (f_half (C, k) <= 0) == (n > 0))
+        continue;
+      double x[3] = { 0, 0, 0 };
+      for (int d = 0; d < D; d++)
+        x[d] = C->o[d] + 0.5 * k[d] * C->eta;
+      if (!found++ || before (x, first))
+        memcpy (first, x, sizeof (first));
+    }
+    if (found && alone (C, i, n > 0)) {
+      if (!C->missed++ || before (first, C->at))
+        memcpy (C->at, first, sizeof (first));
+    }
+  }
+}
+
+/* the simplices of this process's with opposed slopes at two points; the
+   first place in at */
+static long stitched (Hmesh * M, const Onto * C, double * at)
+{
+  const TreeCaches * tc = tree_caches ();
+  uint32_t end = hm_end (M, 0);
+  double (* g)[D] = grow (NULL, end, sizeof (*g));
+  char * have = grow (NULL, end, 1);
+  memset (have, 0, end);
+  long n = 0;
+  hm_foreach (M, D - 1, s) {
+    double x[D][3] = { { 0 } };
+    int low = 0, bad = 0;
+    for (int j = 0; j < D; j++) {
+      point_of (M, hm_vertex (M, D - 1, s, j), x[j]);
+      if (before (x[j], x[low]))
+        low = j;
+    }
+    uint32_t q = hm_tree_locate (M, x[low]);
+    if (q == HM_NONE || !is_own (tc->leaves[q].p))
+      continue;
+    for (int j = 0; j < D; j++) {
+      uint32_t v = hm_vertex (M, D - 1, s, j);
+      if (have[v])
+        continue;
+      double l = slope (C, x[j], 0, g[v]);
+      for (int d = 0; d < D && l > 0; d++)
+        g[v][d] /= l;
+      have[v] = 1;
+    }
+    for (int j = 0; j < D; j++) {
+      const double * a = g[hm_vertex (M, D - 1, s, j)],
+        * b = g[hm_vertex (M, D - 1, s, (j + 1) % D)];
+      double c = 0;
+      for (int d = 0; d < D; d++)
+        c += a[d] * b[d];
+      bad |= c < OPPOSED;
+    }
+    if (bad && (!n++ || before (x[low], at)))
+      memcpy (at, x[low], 3 * sizeof (double));
+  }
+  free (g), free (have);
+  return n;
+}
+
+/* a count over the processes, and the first of their first places; on a
+   tree not partitioned each has counted everything */
+static void over_all (long * n, double * at)
+{
+  int one = tree_npe () > 1 && !tree_get_partition (), mine = *n > 0;
+  tree_reduce (n, TREE_LONG, one ? TREE_MAX : TREE_SUM);
+  for (int d = 0; d < 3; d++) {
+    double x = mine ? at[d] : HUGE_VAL, least = x;
+    tree_reduce (&least, TREE_DOUBLE, TREE_MIN);
+    mine &= x == least;
+    at[d] = *n > 0 ? least : 0.;
+  }
+}
+
+long hm_check_function (Hmesh * M, HmFunction f, double lipschitz,
+                        HmFunctionReport * report)
+{
+  HmFunctionReport R = { 0, -1, { 0, 0, 0 }, { 0, 0, 0 } };
+  March C = { .M = M, .f = f, .lipschitz = lipschitz, .check = 1, .own = 1 };
+  C.n = hm_tree_lattice_side ();
+  C.fail = M->dim != D - 1 || !M->domain || !(lipschitz >= 0);
+  tree_reduce (&C.fail, TREE_INT, TREE_MAX);
+  if (C.fail)
+    return -1;
+  for (int d = 0; d < D; d++)
+    C.o[d] = tree_get_origin (d);
+  C.eta = tree_get_size () / C.n;
+  Onto O = onto_new (M, f);
+  R.stitched = stitched (M, &O, R.at_stitched);
+  over_all (&R.stitched, R.at_stitched);
+  if (lipschitz > 0) {
+    size_t s = BLOCK_MAX + 1;
+    C.val = grow (NULL, D == 2 ? s * s : s * s * s, sizeof (double));
+    const TreeCaches * tc = tree_caches ();
+    for (int q = 0; q < tc->nleaves; q++)
+      if (is_own (tc->leaves[q].p)) {
+        Box b = leaf_box (tc->leaves[q].p, C.n);
+        march_box (&C, b.lo, b.w);
+      }
+    free (C.val);
+    tree_reduce (&C.fail, TREE_INT, TREE_MAX);
+    if (C.fail)
+      return -1;
+    R.missed = C.missed;
+    over_all (&R.missed, C.at);
+    memcpy (R.at_missed, C.at, sizeof (R.at_missed));
+  }
+  if (report)
+    *report = R;
+  return R.stitched + (R.missed > 0 ? R.missed : 0);
 }
 
 #ifdef EULERIAN_LAGRANGIAN

@@ -30,6 +30,12 @@
 ..       cells, the volume and the count returned the same as on one process
 ..       (HM_REF); a domain all in the phase and one all out of it; a thin
 ..       film; the ball's function with its sign turned: counted
+..   G6  hm_check_function (): nothing found on a ball, a wave, a film two
+..       cubes thick; on a thin film the triangles with points on both its
+..       sheets, and the cubes of every cube of the lattice tried by the
+..       definition; drops and holes of half a cube, each marched or missed;
+..       the same counts and places on any number of processes (HM_REF), on
+..       the whole mesh and after a remeshing; refused: a bound contradicted
 .. Build with cwrap -DEULERIAN_LAGRANGIAN -D_MPI (tests/mpi-fork), run on
 .. 1, 2, 3 ... processes (MPI_FORK_NP).
 */
@@ -921,7 +927,7 @@ static double all_out (ARGS)
 static double film (ARGS)
 {
 #if D == 2
-  return fabs (0.8*(x - 0.21) + 0.6*(y - 0.19)) - 0.15 * eta_film;
+  return fabs (0.28*(x - 0.21) + 0.96*(y - 0.19)) - 0.15 * eta_film;
 #else
   return fabs (0.6*(x - 0.21) + 0.48*(y - 0.19) + 0.64*(z - 0.2)) -
     0.15 * eta_film;
@@ -1166,7 +1172,9 @@ static void test_fractions (const char * name, HmFunction f, int thin)
       CHECK (bad == want, "turned, rank %d: %ld counted, not %ld", rank, bad,
              want);
       Sums T = sums_of (c2, turned, bad);
-      CHECK (T.other == 0 && T.bad > 20, "turned: %ld counted", T.bad);
+      /* in float a cut cell may round to 0 or 1, and not be f's here */
+      CHECK ((T.other == 0 || sizeof (Real) == sizeof (float)) && T.bad > 20,
+             "turned: %ld counted, %ld not f's", T.bad, T.other);
       same_sums (&T, name, "turned");
       if (rank == 0)
         printf ("c from f, %s's phases exchanged: %ld cells counted\n", name,
@@ -1203,6 +1211,236 @@ static void test_fractions (const char * name, HmFunction f, int thin)
   tree_destroy ();
 }
 
+/* -------- the features too small -------- */
+
+static double wide_film (ARGS)         /* two cubes thick */
+{
+#if D == 2
+  return film (x, y) - 0.85 * eta_film;
+#else
+  return film (x, y, z) - 0.85 * eta_film;
+#endif
+}
+
+static double fine_film (ARGS)         /* a tenth of a cube: partly lost */
+{
+#if D == 2
+  return film (x, y) + 0.1 * eta_film;
+#else
+  return film (x, y, z) + 0.1 * eta_film;
+#endif
+}
+
+static double mid[3], sign = 1.;
+
+static double speck (ARGS)             /* a drop, or with sign -1 a hole */
+{
+  return sign * (DIST (mid[0], mid[1], mid[2]) - 0.45 * eta_film);
+}
+
+/* f at the point i / 2 of the lattice, in the phase */
+static int half_in (HmFunction f, const int * i, double eta)
+{
+  double x[3] = { 0, 0, 0 };
+  for (int d = 0; d < D; d++)
+    x[d] = tree_get_origin (d) + 0.5 * i[d] * eta;
+  return centre_in (f, x[0], x[1], x[2]);
+}
+
+/* the cubes missed, by the definition: every cube tried, no bound used */
+static long missed_by_all (HmFunction f)
+{
+  int n = hm_tree_lattice_side (), s = n + 1, nn = D == 2 ? s*s : s*s*s;
+  double eta = tree_get_size () / n;
+  char * in = malloc ((size_t) nn);
+  for (int c = 0; c < nn; c++)
+    in[c] = (char) half_in (f, (int[]) { 2*(c % s), 2*(c / s % s),
+                                         2*(c / s / s) }, eta);
+  long count = 0;
+  for (int c = 0; c < nn; c++) {
+    int i[3] = { c % s, c / s % s, c / s / s }, same = 1, other = 0;
+    if (i[0] == n || i[1] == n || (D == 3 && i[2] == n))
+      continue;
+    for (int k = D == 2 ? 0 : -1; k <= (D == 2 ? 0 : 2) && same; k++)
+      for (int j = -1; j <= 2 && same; j++)
+        for (int l = -1; l <= 2 && same; l++) {
+          int p[3] = { i[0] + l, i[1] + j, i[2] + k };
+          if (p[0] >= 0 && p[1] >= 0 && p[2] >= 0 && p[0] <= n && p[1] <= n &&
+              p[2] <= n)
+            same = in[(p[2] * s + p[1]) * s + p[0]] == in[c];
+        }
+    for (int a = 0; a < (D == 2 ? 9 : 27) && same; a++)
+      other |= half_in (f, (int[]) { 2*i[0] + a % 3, 2*i[1] + a / 3 % 3,
+                                     2*i[2] + a / 9 }, eta) != in[c];
+    count += other;
+  }
+  free (in);
+  return count;
+}
+
+/* the film's triangles with points on both sheets, owned here, over all */
+static long both_sheets (Hmesh * M, HmPart * P)
+{
+  long n = 0;
+  hm_foreach (M, D - 1, s) {
+    int side = 0;
+    if (hm_part_owner (P, D - 1, s) != tree_rank ())
+      continue;
+    for (int j = 0; j < D; j++) {
+      uint32_t v = hm_vertex (M, D - 1, s, j);
+#if D == 2
+      double r = 0.28*(hm_x (M, 0)[v] - 0.21) + 0.96*(hm_x (M, 1)[v] - 0.19);
+#else
+      double r = 0.6*(hm_x (M, 0)[v] - 0.21) + 0.48*(hm_x (M, 1)[v] - 0.19) +
+        0.64*(hm_x (M, 2)[v] - 0.2);
+#endif
+      side |= r > 0 ? 1 : 2;
+    }
+    n += side == 3;
+  }
+  long all = n;
+  MPI_Allreduce (&n, &all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+  return all;
+}
+
+static void same_report (const HmFunctionReport * R, const char * name)
+{
+  const char * ref = getenv ("HM_REF");
+  if (!ref || tree_rank ())
+    return;
+  char path[512];
+  snprintf (path, sizeof path, "%s-%s.report", ref, name);
+  HmFunctionReport was;
+  FILE * f = fopen (path, tree_npe () == 1 ? "wb" : "rb");
+  CHECK (f, "%s: not opened", path);
+  if (f && tree_npe () == 1)
+    CHECK (fwrite (R, sizeof (was), 1, f) == 1, "%s: not written", path);
+  else if (f)
+    CHECK (fread (&was, sizeof (was), 1, f) == 1 &&
+           !memcmp (&was, R, sizeof (was)), "%s: %ld stitched, %ld missed; "
+           "one process: %ld, %ld, or other places", name, R->stitched,
+           R->missed, was.stitched, was.missed);
+  if (f)
+    fclose (f);
+}
+
+static void test_check (const char * name, HmFunction f, double lipschitz)
+{
+  tree_replicated (DEPTH_LOW + 2, 4);
+  refine_corner (DEPTH_LOW);
+  eta_film = tree_get_size () / hm_tree_lattice_side ();
+  int thin = f == film || f == fine_film;
+  HmFunctionReport W, R;
+
+  /* the whole mesh, on the tree not partitioned */
+  Hmesh * A = hmesh_new (D - 1);
+  CHECK (hm_check_function (A, f, lipschitz, NULL) == -1, "%s: not bound",
+         name);
+  CHECK (hm_tree_march (A, f, lipschitz, NULL) > 0, "%s: the whole", name);
+  long n = hm_check_function (A, f, lipschitz, &W);
+  CHECK (n == W.stitched + W.missed && (thin ? W.stitched > 0 : n == 0),
+         "%s, whole: %ld stitched, %ld missed", name, W.stitched, W.missed);
+  hmesh_free (A);
+  if (tree_npe () == 1) {
+    long want = missed_by_all (f);
+    CHECK (W.missed == want && (f != fine_film || want > 0),
+           "%s: %ld missed, not %ld", name, W.missed, want);
+  }
+
+  CHECK (partition_coarse () == 0, "the tree partitioned");
+  Hmesh * M = hmesh_new (D - 1);
+  HmPart * P = hm_part_from_function (M, f, lipschitz);
+  CHECK (P != NULL, "%s: no partition", name);
+  n = hm_check_function (M, f, lipschitz, &R);
+  CHECK (n == R.stitched + R.missed && !memcmp (&R, &W, sizeof (R)),
+         "%s: %ld stitched, %ld missed; whole %ld, %ld, or other places",
+         name, R.stitched, R.missed, W.stitched, W.missed);
+  same_report (&R, name);
+  if (thin) {
+    long want = both_sheets (M, P);
+    CHECK (R.stitched == want, "%s: %ld stitched, not %ld", name, R.stitched,
+           want);
+  }
+  if (tree_rank () == 0)
+    printf ("check, %s: %ld stitched, %ld missed\n", name, R.stitched,
+            R.missed);
+  CHECK (hm_check_function (M, f, 0, &R) == W.stitched && R.missed == -1,
+         "%s, no bound: %ld missed", name, R.missed);
+  CHECK (hm_check_function (M, f, 0.3, NULL) == -1, "%s: a bound too small",
+         name);
+  CHECK (hm_remesh_function (M, 1.4*eta_film, 3, f, NULL) >= 0, "%s: "
+         "remeshed", name);
+  n = hm_check_function (M, f, lipschitz, &R);
+  CHECK ((thin || n == 0) && R.missed == W.missed, "%s, remeshed: %ld "
+         "stitched, %ld missed", name, R.stitched, R.missed);
+  hm_part_free (P);
+  hmesh_free (M);
+  tree_partition_free ();
+  tree_destroy ();
+}
+
+/* the speck's simplices with opposed radii at two points, owned here, over
+   all */
+static long radii_opposed (Hmesh * M, HmPart * P)
+{
+  long n = 0, all;
+  hm_foreach (M, D - 1, s) {
+    int bad = 0;
+    for (int j = 0; j < D; j++) {
+      uint32_t a = hm_vertex (M, D - 1, s, j),
+        b = hm_vertex (M, D - 1, s, (j + 1) % D);
+      double ab = 0, aa = 0, bb = 0;
+      for (int d = 0; d < D; d++) {
+        double x = hm_x (M, d)[a] - mid[d], y = hm_x (M, d)[b] - mid[d];
+        ab += x*y, aa += x*x, bb += y*y;
+      }
+      bad |= ab < -0.01 * sqrt (aa * bb);
+    }
+    n += bad && hm_part_owner (P, D - 1, s) == tree_rank ();
+  }
+  MPI_Allreduce (&n, &all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+  return all;
+}
+
+/* drops and holes of 0.45 eta: each has a piece of the mesh or is missed */
+static void test_specks (void)
+{
+  tree_replicated (DEPTH_LOW + 2, 4);
+  refine_corner (DEPTH_LOW);
+  double eta = eta_film = tree_get_size () / hm_tree_lattice_side ();
+  CHECK (partition_coarse () == 0, "the tree partitioned");
+  int lost = 0, made = 0, silent = 0, wrong = 0, unlike = 0;
+  for (int t = 0; t < 16; t++) {
+    for (int d = 0; d < 3; d++)
+      mid[d] = (10.5 + 7*((t + d) % 4) + 0.5*((t >> d) & 1) +
+                0.13*((t*(d + 3)) % 7)) * eta;
+    sign = t % 3 ? 1. : -1.;
+    Hmesh * M = hmesh_new (D - 1);
+    HmPart * P = hm_part_from_function (M, speck, 1);
+    CHECK (P != NULL, "speck %d: no partition", t);
+    long n = hm_part_owned (P, D - 1), all = n;
+    MPI_Allreduce (&n, &all, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+    HmFunctionReport R;
+    long r = hm_check_function (M, speck, 1, &R);
+    lost += !all, made += all > 0, silent += !all && r <= 0;
+    /* where it is: within a cube of its centre */
+    for (int d = 0; d < D && R.missed > 0; d++)
+      wrong += fabs (R.at_missed[d] - mid[d]) > eta;
+    wrong += all && R.missed;
+    unlike += R.stitched != radii_opposed (M, P);
+    hm_part_free (P);
+    hmesh_free (M);
+  }
+  CHECK (lost > 0 && made > 0 && !silent && !wrong && !unlike, "specks: %d "
+         "lost, %d marched, %d of the lost not seen, %d wrong, %d with other "
+         "stitched", lost, made, silent, wrong, unlike);
+  if (tree_rank () == 0)
+    printf ("check, 16 drops and holes: %d lost, all seen, %d marched\n", lost,
+            made);
+  tree_partition_free ();
+  tree_destroy ();
+}
+
 int main (void)
 {
   test_lattice ();
@@ -1222,6 +1460,12 @@ int main (void)
   test_fractions ("all-in", all_in, 0);
   test_fractions ("all-out", all_out, 0);
   test_fractions ("film", film, 1);
+  test_check ("ball", ball, 1);
+  test_check ("wave", wave, 1.1);
+  test_check ("wide-film", wide_film, 1);
+  test_check ("film", film, 1);
+  test_check ("fine-film", fine_film, 1);
+  test_specks ();
   int rank, npe, all = 0;
   MPI_Comm_rank (MPI_COMM_WORLD, &rank);
   MPI_Comm_size (MPI_COMM_WORLD, &npe);

@@ -11,7 +11,7 @@
 |---|---|---|
 | GPU advection (`doc/gpu-plan.md`) | M0, baseline | M1 kernel on the host, M2 OpenMP target, M3 CUDA, M4 measurements, M5 documents. Stretch: M6 point cache in CUDA, M7 cut cells on the device |
 | MPI + OpenMP (`remesh.tex` §10.3) | H0, H1, H2, H6, threaded moves and binning | H3 batch layer, H4 rounds on threads, H5 threads in the partitioned rounds |
-| Parallel mesh generation (below) | the one-process generator (`hm_tree_from_function ()`); partitioned remeshing; G0 to G5 (`hm_part_from_function ()`, `hm_project_function ()`, `hm_remesh_function ()`, `hm_vof_function ()`) | G6 |
+| Parallel mesh generation (below) | the one-process generator (`hm_tree_from_function ()`); partitioned remeshing; G0 to G6 (`hm_part_from_function ()`, `hm_project_function ()`, `hm_remesh_function ()`, `hm_vof_function ()`, `hm_check_function ()`) | done |
 
 - **GPU:** M0 caps the gain from a displacement kernel at 1.12x a step in
   2D and 1.18x in 3D. A larger gain needs M7.
@@ -19,9 +19,9 @@
 
 **Parallel mesh generation from an implicit function** (agreed
 2027-01-01; algorithms in `doc/hmesh.tex`, "The interface from a function,
-in parallel"; G0 to G5 built, no code yet for the rest). Today every process evaluates f over
-the whole domain at half the finest cell and holds the whole mesh until it
-is distributed: at depth 10 in 3D, some 3.5e13 evaluations. Instead, each
+in parallel"; G0 to G6 built). Before, every process evaluated f over
+the whole domain at half the finest cell and held the whole mesh until it
+was distributed: at depth 10 in 3D, some 3.5e13 evaluations. Instead, each
 process makes its own part:
 
 - **G0, the lattice:** one spacing everywhere, half the finest cell, from
@@ -48,10 +48,10 @@ process makes its own part:
 - **G5, c:** cut cells exact; in the others the sign of f at the centre, so
   that no flood fill crosses the processes. Done 2027-01-02,
   `hm_vof_function ()`.
-- **G6, warnings:** features too small for the lattice, counted and
-  reported. Also facing sheets joined by mistake, possible when they are
-  less than sqrt (D) of a lattice cube apart: a simplex whose points have
-  opposing gradients of f.
+- **G6, warnings:** facing sheets joined (simplices with opposed slopes of
+  f) and pieces lost between the nodes, counted, with the first place of
+  each; no proof that nothing is lost. Done 2027-01-02,
+  `hm_check_function ()`.
 
 Tests: the same mesh bit for bit on any number of processes, before and
 after the remeshing; closed (Euler characteristic); points on f = 0; memory
@@ -65,8 +65,7 @@ and time a process against the number of processes.
 - `c` in a cell the interface has left is not assured at a level jump, or
   if the remeshing takes the surface far (nothing bounds it).
 - `hm_tree_from_function ()` doesn't scale; `hm_part_from_function ()` does
-  not hold the whole mesh. Neither warns about features too small for the
-  grid (G6).
+  not hold the whole mesh.
 - After a remeshing in 3D, the direction of a few edges depends on the
   number of processes, however the mesh was made; points and triangles do
   not. So the `.hmesh` file differs by those, and a field on edges with a

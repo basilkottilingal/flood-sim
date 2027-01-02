@@ -4689,25 +4689,132 @@ ambiguous face are kept apart: the rule breaks a thin film and keeps a thin
 gap open. The remeshing works along the edges there are: it stitches no
 separate sheets, and undoes no stitch.
 
-Three counts, summed over the processes over their own leaves and returned with
-the first place of each (none is built yet):
+\subsubsection*{The check}
+\label{sec:check}
+
+A separate call, \fn{hm\_check\_function}, looks for both faults after the
+march. The march stays as it is, and the program decides what to do with the
+answer. Two counts:
 \begin{itemize}
-  \item \textbf{thin:} cubes with an ambiguous face or more than one loop
-    ($thin[S]$, algorithm~\ref{alg:cubetable}):
-    two sheets may be close there. It misses some stitches (the table
-    above);
   \item \textbf{stitched:} simplices with two points $a$, $b$ where
-    $\nabla f (x_a) \cdot \nabla f (x_b) < 0$: on two facing sheets the
+    $\cos (\nabla f (x_a), \nabla f (x_b)) < -0.01$: on two facing sheets the
     gradients are opposite. $\nabla f$ by central differences, $2D$
-    evaluations a point, no message. A sheet that turns by more than a right
-    angle within a cube is counted too: it is not resolved either;
-  \item \textbf{missed:} cubes of one sign where $f$ has the other at the
-    middle of an edge, a face or the cube. Only cubes with $\min |f| \le
-    \Lambda \frac{\sqrt D}{2} \eta$ at their corners are tried, as the others
-    hold no zero; without $\Lambda$, all.
+    evaluations a point;
+  \item \textbf{missed:} cubes with no piece in them, nor in any cube that
+    touches them, where $f$ has the other sign at the middle of an edge, a
+    face or the cube. Only with $\Lambda$: then a cube with $\min |f| >
+    \Lambda \frac{\sqrt D}{2} \eta$ at its corners holds no zero, and is not
+    tried. Without it every cube would be, at about 8 times the march's
+    evaluations: the count is then $-1$, not looked at.
 \end{itemize}
-A miss is a sign seen, not a guess; but no miss counted is no proof, as a
-feature below $\eta / 2$ can escape the middles too.
+
+\begin{proposition}[stitched: no false alarm on a smooth surface]
+  \label{prop:nofalse}
+  Let $f$ be a distance to a surface of reach $\rho$ (the largest $\rho$ such
+  that every point nearer than $\rho$ has one closest point: a ball's
+  radius, half a film's thickness or a gap's). If every edge of the mesh is
+  shorter than $\sqrt2\, \rho$, no simplex is counted. For a mesh as marched:
+  if $\rho > \sqrt{D/2}\, \eta$, $1.23\, \eta$ in 3D.
+\end{proposition}
+\begin{proof}
+  For $x$, $y$ on the surface, $|n_x - n_y| \le |x - y| / \rho$ for the unit
+  normals \cite{reach}. $|n_x - n_y|^2 = 2 - 2 \cos (n_x, n_y)$, so
+  $|x - y| < \sqrt2\, \rho$ gives $\cos > 0$. An edge as marched is in one
+  cube: $\sqrt{D}\, \eta$ at most.
+\end{proof}
+The points are on the surface but for those held $\tau \eta$ from a node;
+the $0.01$ is for them and for the differences.
+
+\begin{proposition}[missed: every hit is a loss]
+  \label{prop:missed}
+  (a) A cube counted on a mesh as marched has a point of $f = 0$ in it and
+  no simplex nearer than $\eta$ to it, along each axis. (b) A ball of the
+  phase, or a hole in it, alone and of radius $\frac{\sqrt D}{4} \eta$ or more
+  ($0.44\, \eta$ in 3D, $0.36\, \eta$ in 2D), is marched or counted.
+\end{proposition}
+\begin{proof}
+  (a) $f$ has two signs in the cube, so a zero on the segment between them.
+  A simplex is in one cube, and the cubes that touch this one have none.
+  (b) The nodes and the middles are the lattice of spacing $\eta / 2$, whose
+  points are nowhere farther than $\frac{\sqrt D}{4} \eta$. The ball holds one
+  of them: a node, and a cube has a piece; or only middles, and a cube with
+  one has no piece, nor have those that touch it, as no node is in the ball.
+\end{proof}
+
+\begin{algorithm}[H]
+  \caption{\fn{hm\_check\_function (M, f, $\Lambda$, report)}, on process $r$}
+  \label{alg:check}
+  \begin{algorithmic}[1]
+    \State $s \gets 0$, $m \gets 0$
+    \For{each held top simplex whose lowest point (by $x$, then $y$, $z$) is
+        in a leaf of $\mathcal{L}_r$}
+      \State $s \gets s + 1$ if two of its points have opposing $\nabla f$
+    \EndFor
+    \If{$\Lambda > 0$}
+      \For{each block of cubes of $\mathcal{L}_r$, halved as in
+          \textsc{March}}
+        \State skip it if $|f| > \Lambda \frac{\sqrt D}{2} w \eta$ at its
+          centre, $w$ its side in cubes
+        \For{each cube of it, its corners of one sign, $\min |f| \le \Lambda
+            \frac{\sqrt D}{2} \eta$}
+          \If{$f$ has the other sign at a middle, and the corners of the
+              cubes that touch it have the cube's}
+            \State $m \gets m + 1$
+          \EndIf
+        \EndFor
+      \EndFor
+    \Else
+      \State $m \gets -1$
+    \EndIf
+    \State the sums and the first places: $\textsc{Allreduce}$s
+    \State \Return $s + \max (m, 0)$; $-1$ on a fault ($\Lambda$ contradicted)
+  \end{algorithmic}
+\end{algorithm}
+
+\textbf{The same on any partition.} A simplex is counted once, by the
+process of the leaf its lowest point is in, which holds it
+(definition~\ref{def:held}); a cube is in one leaf; $f$ is evaluated at the
+same points. The \emph{first place} of a count is the lowest, by $x$, then
+$y$, $z$, of the simplices' lowest points, or of the middles with the other
+sign.
+
+\textbf{After a remeshing} the stitched count still holds, with the edges as
+they are ($4L/3 = 1.87\, \eta$: $\rho > 1.32\, \eta$). The missed one looks at
+$f$ on the lattice, not at the mesh, and stays what it was.
+
+\textbf{Tried} by a script (not in the repository), 3D, each shape in 24
+random positions, lengths in $\eta$; how many were counted:
+\begin{center}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+  \toprule
+  & $thin[S]$ & stitched & any middle & missed \\
+  \midrule
+  balls, radius 2 to 12 & 0 & 0 & 7--12 & 0 \\
+  a wave & 24 & 0 & 9 & 0 \\
+  two balls joined; a turned cube & 10 & 0 & 21--22 & 0 \\
+  films 2 and 4 thick & 0 & 0 & 0 & 0 \\
+  \midrule
+  films 0.1 to 0.9 thick & 9--24 & 24 & 0--24 & 0--24 \\
+  rods, radius 0.1 to 1 & 0--24 & 20--24 & 23--24 & 0--24 \\
+  a drop, radius 0.5 & 0 & 12 & 12 & 12, the others \\
+  a drop, radius 0.3 & 0 & 4 & 15 & 15 \\
+  a drop, radius 0.1 & 0 & 1 & 0 & 0 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+So $thin[S]$, the cubes with an ambiguous face, is not reported: a wave has
+them. Nor is every cube with the other sign at a middle: a smooth surface
+bulges a little into the next cube.
+
+As built (\fn{tests/test\_part\_implicit.c}) both counts are those of a
+brute-force search, the same with their places on 1 to 4 processes, and every
+one of 16 drops and holes of radius 0.45 is marched or missed.
+
+\textbf{No count is no proof.} Of the drops of radius 0.3, 5 in 24 gave none
+(proposition~\ref{prop:missed} promises from 0.44), of radius 0.1, 23. An edge
+of the phase sharper than a right angle is counted as stitched, though it
+may be wanted.
 
 \subsubsection*{The cost}
 
@@ -4736,8 +4843,9 @@ grows, like a ghost layer's.
   call & what \\
   \midrule
   \fn{hm\_part\_from\_function (M, f, lipschitz)} & \textsc{March}
-    and \textsc{Connect}: the partition, made with its mesh; the counts to be
-    added with them \\
+    and \textsc{Connect}: the partition, made with its mesh \\
+  \fn{hm\_check\_function (M, f, lipschitz, \&report)} & the features lost or
+    joined (algorithm~\ref{alg:check}) \\
   \fn{hm\_project\_function (M, f, keep, \&off)} & every point not kept to
     \textsc{Onto} (built); \textit{off}: those left off $f = 0$ \\
   \fn{hm\_remesh\_function (M, L, iterations, f, \&counts)} &
@@ -5968,6 +6076,9 @@ point: OpenMP over leaves, after the serial costs, with the GPU plan).
   Geometry Processing, 2007.
 \bibitem{crane} K.~Crane, Discrete differential geometry: an applied
   introduction, course notes, Carnegie Mellon University, 2018.
+\bibitem{reach} J.-D.~Boissonnat, A.~Lieutier, M.~Wintraecken, The reach,
+  metric distortion, geodesic convexity and the variation of tangent spaces,
+  J. Appl. Comput. Topol. 3, 2019, 29--58.
 \end{thebibliography}
 
 \end{document}
